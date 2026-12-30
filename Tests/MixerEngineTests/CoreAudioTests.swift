@@ -57,3 +57,57 @@ import Testing
     #expect(throws: AudioFailure.self) { try backend.openOutput(.device(uid: "MacMeeterTests.nothing")) }
     #expect(throws: AudioFailure.self) { try backend.openInput(uid: "MacMeeterTests.nothing", channels: .mono(0)) }
 }
+
+/// Core Audio waits for some listeners while it takes a device down. If one is on the queue that is making the next
+/// device, each waits for the other, and nothing new can be opened. These devices are private and never started, so
+/// this is silent.
+@Test func listenersNeverHoldUpTheQueueThatOpensDevices() async throws {
+    let system = AudioHardwareSystem.shared
+    let speaker = try system.devices.first {
+        (try? $0.transportType) == kAudioDeviceTransportTypeBuiltIn && (try? $0.outputStreamConfiguration.isEmpty) ==
+            false
+    }
+    // Some Macs, and most build servers, have no speakers.
+    guard let clock = try? speaker?.uid else { return }
+    let queue = DispatchQueue(label: "MacMeeterTests.engine")
+    let slowest: Double = await withCheckedContinuation { continuation in
+        queue.async {
+            var slowest = 0.0
+            var previous: (device: AudioHardwareAggregateDevice, watch: PropertyWatch?)?
+            for _ in 0 ..< 8 {
+                let start = ContinuousClock.now
+                let device = try? system.makeAggregateDevice(description: [
+                    kAudioAggregateDeviceNameKey: "MacMeeter test",
+                    kAudioAggregateDeviceUIDKey: "MacMeeterTests." + UUID().uuidString,
+                    kAudioAggregateDeviceIsPrivateKey: true,
+                    kAudioAggregateDeviceMainSubDeviceKey: clock,
+                    kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: clock]]
+                ])
+                slowest = max(slowest, (ContinuousClock.now - start) / .seconds(1))
+                guard let device else {
+                    slowest = .infinity
+                    break
+                }
+                let watch = PropertyWatch(device.id, PropertyAddress(kAudioDevicePropertyDeviceIsAlive),
+                                          queue: queue) {}
+                // Left in place while the device goes, which is what happens when one is unplugged.
+                if let previous { try? system.destroyAggregateDevice(previous.device) }
+                previous = (device, watch)
+            }
+            if let previous { try? system.destroyAggregateDevice(previous.device) }
+            continuation.resume(returning: slowest)
+        }
+    }
+    #expect(slowest < 0.5)
+}
+
+@Test func cancelledWatchStaysQuiet() {
+    let queue = DispatchQueue(label: "MacMeeterTests.watch")
+    let watch = PropertyWatch(AudioObjectID(kAudioObjectSystemObject), PropertyAddress(kAudioHardwarePropertyDevices),
+                              queue: queue) {}
+    #expect(watch != nil)
+    watch?.cancel()
+    #expect(PropertyWatch(AudioObjectID(999_999), PropertyAddress(kAudioDevicePropertyDeviceIsAlive),
+                          queue: queue) {} ==
+            nil)
+}

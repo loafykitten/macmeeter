@@ -191,6 +191,7 @@ final class ToneApp {
 /// Collects results as Markdown, ready to keep in the repo.
 final class Report {
     private(set) var failures = 0
+    private(set) var skipped = 0
     private var lines: [String] = []
 
     func note(_ text: String) {
@@ -201,6 +202,17 @@ final class Report {
     func check(_ name: String, _ passed: Bool, _ detail: String) {
         if !passed { failures += 1 }
         note("| \(passed ? "Pass" : "**Fail**") | \(name) | \(detail) |")
+    }
+
+    func skip(_ name: String, _ reason: String) {
+        skipped += 1
+        note("| Skipped | \(name) | \(reason) |")
+    }
+
+    /// The last line, which never calls a skipped check a success.
+    func conclude() {
+        let left = skipped == 0 ? "" : " \(skipped) couldn’t be measured."
+        note("\n" + (failures == 0 ? "Everything measured passed." : "\(failures) checks failed.") + left)
     }
 
     func write(to url: URL) throws {

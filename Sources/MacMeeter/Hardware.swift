@@ -82,20 +82,14 @@ struct Hardware: Equatable {
     /// Watch device arrivals and removals without opening any audio streams.
     static func changes() -> AsyncStream<Void> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let system = AudioObjectID(kAudioObjectSystemObject)
-            var address = PropertyAddress(kAudioHardwarePropertyDevices)
-            // Removal matches by block identity. A plain Swift closure becomes a new block on every call.
-            let listener: @convention(block) @Sendable (UInt32, UnsafePointer<AudioObjectPropertyAddress>) -> Void =
-                { _, _ in continuation.yield(()) }
-            let status = AudioObjectAddPropertyListenerBlock(system, &address, .main, listener)
-            guard status == noErr else {
+            nonisolated(unsafe) let watch = PropertyWatch(
+                AudioObjectID(kAudioObjectSystemObject), PropertyAddress(kAudioHardwarePropertyDevices), queue: .main
+            ) { continuation.yield(()) }
+            guard watch != nil else {
                 continuation.finish()
                 return
             }
-            continuation.onTermination = { _ in
-                var address = PropertyAddress(kAudioHardwarePropertyDevices)
-                AudioObjectRemovePropertyListenerBlock(system, &address, .main, listener)
-            }
+            continuation.onTermination = { _ in watch?.cancel() }
         }
     }
 }

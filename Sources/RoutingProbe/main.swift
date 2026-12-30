@@ -7,6 +7,7 @@ import MixerKernel
 //
 //   list                                     show devices and audio apps, without opening anything
 //   run --minutes N --first UID --second UID --report FILE
+//       --loopback                           also measure what the default output really plays, if it can offer that
 //   devices --input UID --outputs UID[;UID…] --minutes N --report FILE
 //                                            real devices only; captures no apps
 //   hold --first UID --second UID            mix until killed, for the force-quit check
@@ -88,7 +89,7 @@ case "run":
         exit(64)
     }
     do {
-        let test = try LiveTest(first: one, second: two)
+        let test = try LiveTest(first: one, second: two, usesLoopback: arguments.contains("--loopback"))
         let minutes = Double(option("--minutes") ?? "1") ?? 1
         let failures = try await test.run(minutes: minutes, to: URL(filePath: file))
         exit(failures == 0 ? 0 : 1)

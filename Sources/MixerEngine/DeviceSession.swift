@@ -58,18 +58,10 @@ final class LiveCapture: CaptureUnit {
 
 /// One running callback on one device, and a watch for changes that would need it reopened.
 final class DeviceSession {
-    private typealias Listener = @convention(block) (UInt32, UnsafePointer<AudioObjectPropertyAddress>) -> Void
-
     private let device: AudioHardwareDevice
     private var procedure: AudioDeviceIOProcID?
     private let queue: DispatchQueue
-    private struct Watch {
-        let object: AudioObjectID
-        let address: AudioObjectPropertyAddress
-        let listener: Listener
-    }
-
-    private var watches: [Watch] = []
+    private var watches: [PropertyWatch] = []
     private(set) var isHealthy = true
 
     /// `inputs` and `outputs` say which streams to use, in order. Nil uses them all.
@@ -96,10 +88,6 @@ final class DeviceSession {
     }
 
     func stop() {
-        for watch in watches {
-            var address = watch.address
-            AudioObjectRemovePropertyListenerBlock(watch.object, &address, queue, watch.listener)
-        }
         watches = []
         guard let procedure else { return }
         AudioDeviceStop(device.id, procedure)
@@ -140,30 +128,26 @@ final class DeviceSession {
             return [rate, (try? device.isAlive) == true ? 1 : 0] + inputs + [-1] + outputs
         }
         let opened = shape()
-        // Removal matches by block identity, so make each block once and keep it.
-        let changed: Listener = { [weak self] _, _ in
-            guard let self, isHealthy, shape() != opened else { return }
-            isHealthy = false
-            onChange()
-        }
-        let stopped: Listener = { [weak self] _, _ in
-            guard let self, isHealthy else { return }
-            isHealthy = false
-            onChange()
-        }
-        let addresses: [(AudioObjectPropertyAddress, Listener)] = [
-            (PropertyAddress(kAudioDevicePropertyDeviceIsAlive), changed),
-            (PropertyAddress(kAudioDevicePropertyNominalSampleRate), changed),
-            (PropertyAddress(kAudioDevicePropertyStreamConfiguration, scope: kAudioObjectPropertyScopeInput), changed),
-            (PropertyAddress(kAudioDevicePropertyStreamConfiguration, scope: kAudioObjectPropertyScopeOutput), changed),
-            (PropertyAddress(kAudioDevicePropertyIOStoppedAbnormally), stopped)
-        ]
-        for (address, listener) in addresses {
-            var address = address
-            if AudioObjectAddPropertyListenerBlock(device.id, &address, queue, listener) == noErr {
-                watches.append(Watch(object: device.id, address: address, listener: listener))
+        let changes = [
+            PropertyAddress(kAudioDevicePropertyDeviceIsAlive),
+            PropertyAddress(kAudioDevicePropertyNominalSampleRate),
+            PropertyAddress(kAudioDevicePropertyStreamConfiguration, scope: kAudioObjectPropertyScopeInput),
+            PropertyAddress(kAudioDevicePropertyStreamConfiguration, scope: kAudioObjectPropertyScopeOutput)
+        ].compactMap { address in
+            PropertyWatch(device.id, address, queue: queue) { [weak self] in
+                if self?.isHealthy == true, shape() != opened { self?.markChanged(onChange) }
             }
         }
+        let stopped = PropertyWatch(device.id, PropertyAddress(kAudioDevicePropertyIOStoppedAbnormally),
+                                    queue: queue) { [weak self] in self?.markChanged(onChange) }
+        watches += changes + [stopped].compactMap(\.self)
+    }
+
+    private func markChanged(_ onChange: () -> Void) {
+        // News can arrive just after this was stopped on purpose.
+        guard isHealthy, procedure != nil else { return }
+        isHealthy = false
+        onChange()
     }
 
     private func check(_ status: OSStatus) throws {

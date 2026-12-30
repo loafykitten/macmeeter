@@ -13,11 +13,13 @@ final class LiveTest {
     private let system = AudioHardwareSystem.shared
     private let status = LockedStatus()
     private let labels: DeviceLabels
+    private let usesLoopback: Bool
     private var ears: [String: Listener] = [:]
 
-    init(first: String, second: String) throws {
+    init(first: String, second: String, usesLoopback: Bool) throws {
         one = first
         two = second
+        self.usesLoopback = usesLoopback
         standard = try AudioHardwareSystem.shared.defaultOutputDevice?.uid ?? ""
         labels = DeviceLabels([first, second, standard])
     }
@@ -30,6 +32,7 @@ final class LiveTest {
         }
         defer { tones.forEach { $0.quit() } }
         await pause(2)
+        guard tones.allSatisfy({ $0.process != nil }) else { throw AudioFailure("A test app didn’t start.") }
         try await checkDirectPlayback("Apps play normally before mixing")
 
         let status = status
@@ -47,7 +50,7 @@ final class LiveTest {
         try await checkForceQuit()
 
         try report.check("Default output unchanged", system.defaultOutputDevice?.uid == standard, name(standard))
-        report.note("\n" + (report.failures == 0 ? "Everything passed." : "\(report.failures) checks failed."))
+        report.conclude()
         try report.write(to: file)
         return report.failures
     }
@@ -62,24 +65,49 @@ final class LiveTest {
         report.note("| Result | Check | Measured |\n| --- | --- | --- |")
     }
 
-    /// All three tones at full level on the default output.
+    /// All three tones at full level on the default output. A tap would hear an app even while it is muted, so this
+    /// proves the most when the device offers its real output back.
     private func checkDirectPlayback(_ title: String) async throws {
-        try listen(mixer: nil)
+        try listen(to: tones.compactMap(\.process))
         await pause(2)
         check(title, on: standard, expected(on: standard, nil))
         stopListening()
+        await checkLoopback(title, expected(on: standard, nil))
+    }
+
+    /// What the default output really plays, with other apps' sound averaged out.
+    private func checkLoopback(_ title: String, _ wanted: [Double]) async {
+        guard usesLoopback, let channels = Loopback.channels(of: standard) else { return }
+        let name = "\(title), as really played"
+        guard let loopback = try? Loopback(backend: backend, uid: standard, channels: channels,
+                                           frequencies: tones.map(\.frequency)) else {
+            report.check(name, false, "the loopback didn’t open")
+            return
+        }
+        defer { loopback.close() }
+        await pause(1)
+        // Other apps may be playing. Wait for a moment quiet enough to tell, but not for ever.
+        for _ in 0 ..< 8 {
+            guard let (measured, noise) = await loopback.levels(seconds: 8), noise < level * 0.1 else { continue }
+            let passed = zip(measured, wanted).allSatisfy { abs($0 - $1) < level * 0.1 + noise }
+            report.check(name, passed, describe(measured) + ", other sound \(decibels(noise))")
+            return
+        }
+        report.skip(name, "other apps were too loud to tell")
     }
 
     private func checkLevels(_ engine: LiveEngine) async throws {
-        try listen(mixer: getpid())
+        try listenToMix(by: getpid())
         await pause(2)
         checkMix("Both at once, each heard once", (0.8, 0.3))
+        await checkLoopback("Both at once, each heard once", expected(on: standard, (0.8, 0.3)))
         engine.apply(plan(one, two, gains: (0.8, 0)), endpoints: nil)
         await pause(1.5)
         checkMix("Second muted", (0.8, 0))
         engine.apply(plan(one, two, gains: (0, 0.3)), endpoints: nil)
         await pause(1.5)
         checkMix("First muted", (0, 0.3))
+        await checkLoopback("First muted", expected(on: standard, (0, 0.3)))
         engine.apply(plan(one, two, gains: (0.5, 0.5), outputs: (0.5, 1)), endpoints: nil)
         await pause(1.5)
         checkMix("Half send at half output is a quarter", (0.25, 0.5))
@@ -100,7 +128,7 @@ final class LiveTest {
         await pause(3)
         watch.observe(engine.statistics(output: .device(uid: two)))
         stopListening()
-        try listen(mixer: getpid())
+        try listenToMix(by: getpid())
         await pause(2)
         checkMix("First relaunched", (0.25, 0.5))
         report.check("Relaunch left the other route alone", watch.interruptions == 0, "\(watch.interruptions)")
@@ -196,7 +224,7 @@ final class LiveTest {
             victim.waitUntilExit()
         }
         await pause(5)
-        try listen(mixer: victim.processIdentifier)
+        try listenToMix(by: victim.processIdentifier)
         await pause(2)
         check("A second mixer process takes over", on: one, expected(on: one, (0.5, 0.5)))
         kill(victim.processIdentifier, SIGKILL)
@@ -207,16 +235,16 @@ final class LiveTest {
 
     // MARK: Measuring
 
-    private func listen(mixer: pid_t?) throws {
-        var processes = Set(tones.compactMap(\.process))
-        if let mixer, let process = try system.process(for: mixer) { processes.insert(process.id) }
+    /// Hear only the mixer and the app it leaves alone. Taps still hear apps the mixer has muted.
+    private func listenToMix(by mixer: pid_t) throws {
+        guard let process = try system.process(for: mixer) else { throw AudioFailure("The mixer isn’t playing.") }
+        try listen(to: [process.id] + [bystander.process].compactMap(\.self))
+    }
+
+    private func listen(to processes: [AudioObjectID]) throws {
         for uid in Set([one, two, standard]) {
-            ears[uid] = try Listener(
-                backend: backend,
-                processes: processes,
-                uid: uid,
-                frequencies: tones.map(\.frequency)
-            )
+            ears[uid] = try Listener(backend: backend, processes: Set(processes), uid: uid,
+                                     frequencies: tones.map(\.frequency))
         }
     }
 

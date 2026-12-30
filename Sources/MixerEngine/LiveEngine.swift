@@ -37,7 +37,7 @@ package final class LiveEngine: @unchecked Sendable {
 
     /// Nil until the profiles have said. Publishing an empty list would take microphones away from apps using them.
     private var endpoints: [Endpoint]?
-    private var watches: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var watches: [PropertyWatch] = []
     private var serverRestarts = 0
     private let pending = Mutex<Request?>(nil)
 
@@ -175,7 +175,7 @@ package final class LiveEngine: @unchecked Sendable {
 
     /// Listeners and process settings don't survive the audio server restarting, so this runs again when it does.
     private func startWatching() {
-        stopWatching()
+        watches = []
         // Open devices normally keep a Mac awake. MacMeeter's are open all day, so leave that to the apps it mixes.
         try? AudioHardwareSystem.shared.setAllowsSleeping(true)
         watch(kAudioHardwarePropertyDevices) { $0.perform(checkingDriver: true) { $0.refresh() } }
@@ -188,25 +188,10 @@ package final class LiveEngine: @unchecked Sendable {
     }
 
     private func watch(_ selector: AudioObjectPropertySelector, _ change: @escaping (LiveEngine) -> Void) {
-        var address = PropertyAddress(selector)
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        let watch = PropertyWatch(system, PropertyAddress(selector), queue: queue) { [weak self] in
             if let self { change(self) }
         }
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        if AudioObjectAddPropertyListenerBlock(system, &address, queue, listener) == noErr {
-            watches.append((address, listener))
-        }
-    }
-
-    private func stopWatching() {
-        for (address, listener) in watches {
-            var address = address
-            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, listener)
-        }
-        watches = []
-    }
-
-    deinit {
-        stopWatching()
+        if let watch { watches.append(watch) }
     }
 }

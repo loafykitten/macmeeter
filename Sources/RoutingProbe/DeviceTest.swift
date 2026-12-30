@@ -40,7 +40,7 @@ final class DeviceTest {
         await checkIndependence(engine)
         await checkLongRun(engine, minutes: minutes)
         engine.shutDown()
-        report.note("\n" + (report.failures == 0 ? "Everything passed." : "\(report.failures) checks failed."))
+        report.conclude()
         try report.write(to: file)
         return report.failures
     }
