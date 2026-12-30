@@ -31,7 +31,7 @@ struct ProfileStore {
             case let .damaged(lost?, _):
                 "\(Self.count(lost)) couldn’t be read. The rest are here, and the original data is kept."
             case .damaged(nil, _):
-                "Your saved profiles couldn’t be read. The original data is kept."
+                "Your saved profiles couldn’t be read, so mixing is stopped. The original data is kept."
             case let .unselected(lost, _):
                 (lost > 0 ? "\(Self.count(lost)) couldn’t be read, including the one in use. " : "")
                     + "Mixing is stopped until you choose a profile and start it. The original data is kept."
@@ -69,7 +69,8 @@ struct ProfileStore {
               let profiles = Profiles(items: saved.items, selected: saved.selected ?? UUID()) else {
             return Loaded(
                 profiles: Profiles(hardware: hardware),
-                notice: .damaged(lost: nil, key: setAside(data, now: now))
+                notice: .damaged(lost: nil, key: setAside(data, now: now)),
+                isSafeToStart: false
             )
         }
         var loaded = Loaded(profiles: ready(profiles, hardware))

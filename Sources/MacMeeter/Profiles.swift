@@ -98,8 +98,12 @@ extension Profiles {
             for case let bus in profile.mix.virtualBuses {
                 guard case let .virtual(id) = bus, !result.contains(where: { $0.id == id }) else { continue }
                 let name = profile.mix.busMix(bus).name
-                let isTaken = result.contains { $0.name.matches(name) }
-                result.append(Endpoint(id: id, name: isTaken ? "\(name) (\(profile.name))" : name))
+                // Compare names as the driver will show them. Shortening can make different ones the same.
+                let candidates = [name.shortened()] + [" (\(profile.name.shortened(to: 40)))"]
+                    .map { name.shortened(adding: $0) }
+                    + (2 ... 99).lazy.map { name.shortened(adding: " \($0)") }
+                let free = candidates.first { candidate in !result.contains { $0.name.matches(candidate) } }
+                result.append(Endpoint(id: id, name: free ?? id))
             }
         }
         return result

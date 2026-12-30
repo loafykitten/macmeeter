@@ -89,6 +89,8 @@ package struct RoutePlan: Equatable {
             if output.sends.contains(where: { output.excluded.contains($0.source) }) {
                 return "An excluded source has a send."
             }
+            if Set(output.sends.map(\.source)).count != output.sends
+                .count { return "A source has two sends to one output." }
             let gains = output.sends.map(\.gain) + [output.gain]
             if gains.contains(where: { !(0 ... 1).contains($0) }) { return "A level is out of range." }
         }

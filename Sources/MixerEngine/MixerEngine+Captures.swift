@@ -5,7 +5,7 @@ import MixerKernel
 extension MixerEngine {
     func openCaptures(for wanted: RoutePlan, processes: [AudioProcess], now: Double) {
         for source in wanted.sources {
-            let runtime = sources[source.id] ?? SourceRuntime(kind: source.kind)
+            let runtime = sources[source.id] ?? SourceRuntime(id: source.id, kind: source.kind)
             runtime.kind = source.kind
             sources[source.id] = runtime
             if case let .app(bundleID, everyCopy) = source.kind {
@@ -50,7 +50,8 @@ extension MixerEngine {
             capture.history.playingSince = isPlaying ? capture.history.playingSince ?? now : nil
         }
 
-        let isLive = shouldMute(runtime, now: now)
+        if runtime.captures.contains(where: { $0.heardAt != nil }) { proven.insert(runtime.id) }
+        let isLive = proven.contains(runtime.id)
         let ids = Set(processes.map(\.id))
         for old in runtime.captures where runtime.retry.isDue(at: now) {
             let isStuck = needsReplacing(old, runtime, now: now)
@@ -69,24 +70,6 @@ extension MixerEngine {
             openTap(on: uncovered, for: runtime, muting: isLive, replacing: nil, now: now)
         }
         runtime.state = appState(of: runtime, now: now)
-    }
-
-    /// Whether to take an app's own playback away. Only when nothing suggests that it would then be lost.
-    private func shouldMute(_ runtime: SourceRuntime, now: Double) -> Bool {
-        if runtime.captures.contains(where: { $0.heardAt != nil }) {
-            runtime.isProven = true
-            runtime.listensOnly = false
-        }
-        guard captureProven else {
-            runtime.isProven = false
-            runtime.listensOnly = false
-            return false
-        }
-        if !runtime.isProven, runtime.captures.contains(where: { $0.isLive && isSilent($0, now: now) }) {
-            // Never heard, although it says it is playing. Its tap may not work, and muting it could lose it for good.
-            runtime.listensOnly = true
-        }
-        return !runtime.listensOnly
     }
 
     @discardableResult
@@ -112,21 +95,22 @@ extension MixerEngine {
 
     private func appState(of runtime: SourceRuntime, now: Double) -> EngineStatus.SourceState {
         if let message = runtime.retry.message { return .failed(message) }
-        if captureProven { return runtime.listensOnly ? .waiting : isQuiet(runtime, now: now) ? .quiet : .running }
+        if proven.contains(runtime.id) { return isQuiet(runtime, now: now) ? .quiet : .running }
         if let allowed = backend.captureAllowed { return allowed ? .waiting : .noSignal }
-        // macOS won't say. An app that has been playing for a while without a sound arriving is the only clue.
-        return runtime.captures.contains { isSilent($0, for: 3, now: now) } ? .noSignal : .waiting
+        // macOS won't say. Another app being heard means capture is allowed. Otherwise the only clue is an app that has
+        // been playing for a while without a sound arriving.
+        return proven.isEmpty && runtime.captures.contains { isSilent($0, for: 3, now: now) } ? .noSignal : .waiting
     }
 
     /// Whether a tap has stopped calling back, or delivers only silence from an app that was heard and is still
     /// playing. macOS 26 has a fault that causes the second. A pause looks the same, so give up after three tries.
-    private func needsReplacing(_ capture: Capture, _ runtime: SourceRuntime, now: Double) -> Bool {
+    private func needsReplacing(_ capture: Capture, _: SourceRuntime, now: Double) -> Bool {
         let history = capture.history
         if let heardAt = capture.heardAt, heardAt > history.rebuiltAt { history.rebuilds = 0 }
         if !capture.unit.isHealthy { return true }
         guard history.rebuilds < 3, now - history.rebuiltAt > 10 else { return false }
         if now - capture.advancedAt > 3 { return true }
-        return capture.isLive && runtime.isProven && isSilent(capture, now: now)
+        return capture.isLive && isSilent(capture, now: now)
     }
 
     /// Nothing has arrived for a while from processes that say they are playing.

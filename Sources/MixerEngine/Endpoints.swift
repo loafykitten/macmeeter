@@ -9,7 +9,7 @@ package struct Endpoint: Hashable {
 
     package init(id: String, name: String) {
         self.id = id
-        self.name = name.fitting(Int(MM_ENDPOINT_NAME_LIMIT))
+        self.name = name.shortened()
     }
 }
 
@@ -75,17 +75,19 @@ package enum VirtualAudio {
     }
 }
 
-private extension String {
+package extension String {
     /// Shortened to at most `limit` UTF-16 units, which is how the driver counts, without splitting a character.
-    func fitting(_ limit: Int) -> String {
-        guard utf16.count > limit else { return self }
+    /// `suffix` is always kept whole.
+    func shortened(to limit: Int = Int(MM_ENDPOINT_NAME_LIMIT), adding suffix: String = "") -> String {
+        let room = limit - suffix.utf16.count
+        guard utf16.count > room else { return self + suffix }
         var result = ""
         var length = 1
         for character in self {
             length += character.utf16.count
-            if length > limit { break }
+            if length > room { break }
             result.append(character)
         }
-        return result + "…"
+        return result + "…" + suffix
     }
 }

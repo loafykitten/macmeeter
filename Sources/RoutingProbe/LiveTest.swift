@@ -92,7 +92,7 @@ final class LiveTest {
 
     private func checkRelaunch(_ engine: LiveEngine) async throws {
         func starts() -> Int {
-            Int(engine.statistics(output: .device(uid: two))?.sends.first?.starts ?? 0)
+            Int(engine.statistics(output: .device(uid: two))?.routes.first?.send.starts ?? 0)
         }
         let before = starts()
         first.quit()
@@ -109,40 +109,54 @@ final class LiveTest {
 
     /// Listen to every sample on both channels of every device for the whole run.
     private func checkLongRun(_ engine: LiveEngine, minutes: Double) async {
-        let begin = Date.now
+        let begin = ContinuousClock.now
         let cpuBefore = cpuSeconds()
         var watches = [one: RouteWatch(), two: RouteWatch()]
-        var wrong = 0, missed = 0, total = 0
-        var worst = 0.0, loudestResidual = 0.0
+        var bad: [String: Int] = [:], lost: [String: Int] = [:]
+        var worstLevel = 0.0, worstResidual = 0.0
         ears.values.forEach { $0.skipToNow() }
-        while Date.now.timeIntervalSince(begin) < minutes * 60 {
-            await pause(0.5)
+        while ContinuousClock.now - begin < .seconds(minutes * 60) {
+            await pause(0.08)
             for uid in [one, two] {
-                watches[uid]?.observe(engine.statistics(output: .device(uid: uid))?.sends)
+                watches[uid]?.observe(engine.statistics(output: .device(uid: uid))?.routes)
             }
             for (uid, ear) in ears {
-                guard let stretches = ear.unread(tones.map(\.frequency)) else {
-                    missed += 1
-                    ear.skipToNow()
+                guard let stretches = ear.unread() else {
+                    lost[uid, default: 0] += 1
+                    ear.catchUp()
                     continue
                 }
+                let wanted = expected(on: uid, (0.25, 0.5))
                 for reading in stretches.flatMap(\.self) {
-                    let error = zip(reading.tones, expected(on: uid, (0.25, 0.5))).map { abs($0 - $1) }.max() ?? 0
-                    worst = max(worst, error / level)
-                    loudestResidual = max(loudestResidual, reading.residual / level)
-                    total += 1
-                    // Half a millisecond of silence in a quarter second leaves a residual of about 3%.
-                    if error > level * 0.03 || reading.residual > level * 0.03 { wrong += 1 }
+                    let error = zip(reading.tones, wanted).map { abs($0 - $1) }.max() ?? 0
+                    worstLevel = max(worstLevel, error / level)
+                    worstResidual = max(worstResidual, reading.residual / level)
+                    if !reading.matches(wanted) { bad[uid, default: 0] += 1 }
                 }
             }
         }
-        let elapsed = max(Date.now.timeIntervalSince(begin), 1)
+        let elapsed = (ContinuousClock.now - begin) / .seconds(1)
         let cpu = (cpuSeconds() - cpuBefore) / elapsed * 100
-        let heardAll = Double(total) >= elapsed * 4 * 2 * Double(ears.count) * 0.95 && missed == 0
-        report.check("Every quarter second was measured", heardAll, "\(total) readings, \(missed) missed")
-        report.check(String(format: "Clean and level for %.0f minutes", elapsed / 60), total > 0 && wrong == 0,
-                     String(format: "%d bad, worst level error %.2f%%, worst residual %.2f%%", wrong, worst * 100,
-                            loudestResidual * 100))
+        for (uid, ear) in ears.sorted(by: { $0.key < $1.key }) {
+            let coverage = ear.coverage
+            // The last stretch may still be filling up.
+            let isWhole = coverage.seconds > elapsed - 1 && lost[uid] == nil && coverage.gaps == 0
+            report.check("All of \(name(uid)) was measured", isWhole,
+                         String(
+                             format: "%.1f of %.1f seconds, %d breaks, lost track %d times",
+                             coverage.seconds,
+                             elapsed,
+                             coverage.gaps,
+                             lost[uid] ?? 0
+                         ))
+            report.check(String(format: "\(name(uid)) is clean and level for %.0f minutes", elapsed / 60),
+                         bad[uid] == nil && coverage.seconds > 0, "\(bad[uid] ?? 0) bad stretches")
+        }
+        report.note(String(
+            format: "| Info | Worst of the run | level off by %.2f%%, residual %.3f%% |",
+            worstLevel * 100,
+            worstResidual * 100
+        ))
         for (label, uid) in [("first", one), ("second", two)] {
             let watch = watches[uid] ?? RouteWatch()
             report.check("No interruptions on the \(label) output", watch.interruptions == 0, "\(watch.interruptions)")
@@ -154,16 +168,20 @@ final class LiveTest {
     }
 
     private func noteStatistics(_ engine: LiveEngine, _ label: String, _ uid: String) {
-        guard let statistics = engine.statistics(output: .device(uid: uid)), let send = statistics.sends.first else {
+        guard let statistics = engine.statistics(output: .device(uid: uid)), let route = statistics.routes.first else {
             report.check("Statistics for the \(label) output", false, "none")
             return
         }
-        let output = statistics.output
-        report.note(String(format: "| Info | Delay in the mixer, %@ output | %.1f ms |", label, send.delay * 1000))
+        let mixer = statistics.mixer
+        report.note(String(
+            format: "| Info | Delay in the mixer, %@ output | %.1f ms |",
+            label,
+            route.send.delay * 1000
+        ))
         let scale = 1e6 / mm_host_ticks_per_second()
-        let average = Double(output.busy_ticks) / Double(max(1, output.callbacks)) * scale
+        let average = Double(mixer.busy_ticks) / Double(max(1, mixer.callbacks)) * scale
         report.note(String(format: "| Info | Mixing time, %@ output | %.1f µs on average, %.1f µs at worst |",
-                           label, average, Double(output.slowest_ticks) * scale))
+                           label, average, Double(mixer.slowest_ticks) * scale))
     }
 
     private func checkForceQuit() async throws {
@@ -172,6 +190,11 @@ final class LiveTest {
         victim.arguments = ["hold", "--first", one, "--second", two]
         victim.standardOutput = FileHandle.nullDevice
         try victim.run()
+        // Whatever happens next, don't leave a second mixer running.
+        defer {
+            if victim.isRunning { kill(victim.processIdentifier, SIGKILL) }
+            victim.waitUntilExit()
+        }
         await pause(5)
         try listen(mixer: victim.processIdentifier)
         await pause(2)
@@ -189,7 +212,12 @@ final class LiveTest {
         var processes = Set(tones.compactMap(\.process))
         if let mixer, let process = try system.process(for: mixer) { processes.insert(process.id) }
         for uid in Set([one, two, standard]) {
-            ears[uid] = try Listener(backend: backend, processes: processes, uid: uid)
+            ears[uid] = try Listener(
+                backend: backend,
+                processes: processes,
+                uid: uid,
+                frequencies: tones.map(\.frequency)
+            )
         }
     }
 
@@ -200,7 +228,7 @@ final class LiveTest {
 
     /// The level of each tone on one device, on whichever channel is further from `wanted`.
     private func heard(on uid: String, wanted: [Double]? = nil) -> [Double] {
-        guard let readings = ears[uid]?.latest(tones.map(\.frequency)) else { return [0, 0, 0] }
+        guard let readings = ears[uid]?.latest() else { return [0, 0, 0] }
         let wanted = wanted ?? expected(on: uid, nil)
         func error(_ reading: Reading) -> Double {
             zip(reading.tones, wanted).map { abs($0 - $1) }.max() ?? 0

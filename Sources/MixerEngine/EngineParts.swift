@@ -47,17 +47,13 @@ final class TapHistory {
 }
 
 final class SourceRuntime {
+    let id: String
     var kind: RoutePlan.Kind
     var captures: [Capture] = []
     var state = EngineStatus.SourceState.idle
     var retry = Retry()
-    /// Whether this app has been heard through any tap. Permission and a working tap are then beyond doubt.
-    var isProven = false
-    /// Its first tap delivered nothing while the app said it was playing. Let the app play normally, and take over
-    /// once it is heard.
-    var listensOnly = false
-
-    init(kind: RoutePlan.Kind) {
+    init(id: String, kind: RoutePlan.Kind) {
+        self.id = id
         self.kind = kind
     }
 
@@ -68,6 +64,8 @@ final class SourceRuntime {
 
 /// One capture feeding one output.
 final class Route {
+    /// Different for every route ever made, so one that was replaced can't pass for the same one.
+    let id: Int
     let source: String
     let capture: Capture
     let send: OpaquePointer
@@ -77,9 +75,10 @@ final class Route {
         didSet { mm_send_set_gain(send, gain) }
     }
 
-    init?(source: String, capture: Capture, output: OutputUnit) {
+    init?(id: Int, source: String, capture: Capture, output: OutputUnit) {
         guard let send = mm_send_create(capture.unit.capture, mm_output_sample_rate(output.mixer))
         else { return nil }
+        self.id = id
         self.source = source
         self.capture = capture
         self.send = send

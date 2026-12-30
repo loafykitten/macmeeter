@@ -5,6 +5,8 @@ import MixerKernel
 /// Everything the engine needs from Core Audio. Tests replace it with devices on simulated clocks.
 package protocol AudioBackend: AnyObject {
     var processes: [AudioProcess] { get }
+    /// The audio server restarted, and what was known about processes no longer applies.
+    func forgetProcesses()
     var microphoneAllowed: Bool { get }
     /// Whether macOS lets MacMeeter capture other apps, or nil if it won't say.
     var captureAllowed: Bool? { get }

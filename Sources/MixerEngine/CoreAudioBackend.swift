@@ -10,6 +10,8 @@ package final class CoreAudioBackend: AudioBackend {
     var onChange: () -> Void = {}
     /// Frames per callback. Smaller is quicker to be heard and costs more CPU. Other apps keep their own size.
     package var bufferFrames = 256
+    /// False while the installed driver isn't the one this version works with.
+    var canUseEndpoints = true
 
     private let queue: DispatchQueue
     private let system = AudioHardwareSystem.shared
@@ -23,6 +25,10 @@ package final class CoreAudioBackend: AudioBackend {
 
     package var processes: [AudioProcess] {
         directory.read()
+    }
+
+    package func forgetProcesses() {
+        directory.forget()
     }
 
     package var microphoneAllowed: Bool {
@@ -59,7 +65,8 @@ package final class CoreAudioBackend: AudioBackend {
     }
 
     package func isConnected(_ destination: RoutePlan.Destination) -> Bool {
-        isConnected(destination.uid)
+        if case .endpoint = destination, !canUseEndpoints { return false }
+        return isConnected(destination.uid)
     }
 
     package func isConnected(input uid: String) -> Bool {
@@ -215,7 +222,9 @@ package final class CoreAudioBackend: AudioBackend {
         let expected = try Int(tap.format.mChannelsPerFrame)
         for _ in 0 ..< 100 {
             let layout = ((try? aggregate.inputStreamConfiguration) ?? []).map { Int($0.mNumberChannels) }
-            let isActive = (try? aggregate.activeSubtaps.contains { $0.id == tap.id }) == true
+            // This device was made with one tap, so an active one is it. That matters only if the clock has inputs that
+            // could be mistaken for it.
+            let isActive = clockInputs == 0 || (try? aggregate.activeSubtaps.count) == 1
             if isActive, layout.count == clockInputs + 1, layout.last == expected, expected > 0 { return expected }
             Thread.sleep(forTimeInterval: 0.01)
         }

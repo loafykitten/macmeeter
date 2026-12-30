@@ -33,13 +33,13 @@ To look around without touching any audio, run the demo:
 
 ## Use it
 
-1. **Add source** lists open apps and connected inputs. A new app goes to your first output at full volume. A new input goes nowhere until you send it somewhere.
-2. macOS asks to capture audio when you add the first app, and for the microphone when you first send an input. An app keeps playing as usual until MacMeeter has heard it once.
+1. **Add source** lists open apps and connected inputs. A new app is sent to your first output at 100%, under that output's own level. A new input goes nowhere until you send it somewhere.
+2. macOS asks to capture audio when you add the first app, and for the microphone when you first send an input. Each app keeps playing as usual until MacMeeter has heard it once.
 3. Click **Send** to put a source in another output. The power button stops that send and remembers its level. Muting a row or column leaves its sends in place.
 4. Use **+** to add outputs. The menu under an output's name switches its device or removes it. An unplugged output stays silent until it returns, and is never sent anywhere else.
 5. **Mixing** in the toolbar stops and starts everything. Closing the window doesn't. When you stop or quit, added apps go straight back to their own volume and output.
 
-**Interfaces with several inputs:** click the input's name to choose one channel or a pair. Loopback channels are never chosen for you.
+**Interfaces with several inputs:** click the input's name to choose one channel or a pair. Channels the device names as loopback are never chosen for you, because they carry your Mac's own sound. A device that doesn't name its channels can't be recognised.
 
 **Virtual microphones** need a small driver. Press **Set up…** under a virtual output. macOS asks for your password, and all sound stops for a moment while it installs. Then choose the microphone by name in any app. In its settings, exclude the app that is listening, so it never hears itself. To remove the driver, use **View options**.
 
@@ -47,7 +47,7 @@ To look around without touching any audio, run the demo:
 
 ## Limits
 
-- Up to three physical outputs per profile, and 32 virtual microphones across all profiles.
+- Up to three physical outputs per profile, and 32 virtual microphones across all your profiles.
 - All tabs in a browser share one level.
 - Recording, effects and automatic routing are not included.
 - Muting here can't mute an app that uses a microphone directly.

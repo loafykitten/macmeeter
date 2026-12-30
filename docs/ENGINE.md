@@ -29,8 +29,8 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 
 ## Rules that keep it safe
 
-- **Capture is proven before anything is muted.** macOS delivers silence, not an error, when capture is denied. Until some app has been heard through a tap, taps only listen and their sends stay silent. If capture is denied, then or later, apps play normally.
-- **An app that can't be heard isn't kept muted.** If its first tap brings nothing for 8 seconds while it says it is playing, it gets its own sound back until it is heard.
+- **Each app is heard before it is muted.** macOS delivers silence, not an error, when capture is denied or a tap doesn't work. So an app's taps only listen at first, and it plays as usual. Once it has been heard, it is muted and its sends open. It stays trusted through relaunches, new helpers and audio server restarts.
+- **Losing permission lets every app go at once**, whether or not another tap can be opened. macOS has no public way to ask. If the private one stops working, a lost permission looks like a pause, and **Reconnect** lets a quiet app play as usual until it is heard again.
 - **Apps are muted only while MacMeeter reads them** (`mutedWhenTapped`). A crash or force quit gives them their sound back.
 - **Nothing is rerouted.** If an output goes away, its mix is silent until it returns. It is never sent to another speaker.
 - **Taking away comes first.** A new plan turns down whatever it allows less of before it opens anything.
@@ -39,19 +39,19 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 - **A bad plan is refused whole**, and the previous mix keeps playing.
 - **A new tap opens before the old one closes**, so an app is never heard twice or let go in between.
 - **A failed question isn't an answer.** If macOS can't list processes, nothing is taken to have quit. If it can't describe a device's inputs, the device isn't opened.
-- **Old sound is never replayed.** When a source stops and returns, sends wait for enough new audio. A reader that was held up drops the block if the history changed underneath it.
+- **Old sound is never replayed.** A send never goes back past what it has played, and one that ran dry skips to what comes after the pause. A reader that was held up drops the block if the history changed underneath it.
 - **The driver never calls the audio server from inside a property setter.** Doing so can hang all audio on the Mac. See [BlackHole issue 910](https://github.com/ExistentialAudio/BlackHole/issues/910).
 
 ## Things macOS does that shaped this
 
 | Behaviour | Response |
 | --- | --- |
-| A tap can't change which processes it covers. | Each new helper process gets its own tap. |
+| A tap can't change which processes it covers. | Helpers found together share a tap. Ones that start later get another. Each tap is judged by its own sound. |
 | Tapping by bundle ID misses Safari's audio process. | Processes are found live and credited to the app responsible for them. |
 | A tap may never run without an output device beside it. | Each tap is clocked by the built-in speakers, which can't be unplugged. Macs without them use the default output, then any other. |
 | macOS 26 taps can go silent after some minutes. | An app that was heard, still says it is playing, and is silent for 8 seconds gets a new tap. After three tries it is shown as quiet, because a pause looks the same. **Reconnect** in its menu tries again. |
 | Open devices keep a Mac awake. | MacMeeter opts out, and opens an output only when something can use it. |
-| Listeners don't survive the audio server restarting. | They are all added again, and everything is reopened. |
+| Listeners don't survive the audio server restarting, and process numbers are reused. | Listeners are added again, processes are looked up afresh, and everything is reopened. |
 
 Two private functions are used, each with a fallback if it disappears: one names the app responsible for a helper process, the other reads whether capture is allowed.
 
@@ -62,9 +62,10 @@ Each endpoint is two devices on one clock: a microphone any app can choose, and 
 - An endpoint's identity never changes. Renaming it keeps apps connected.
 - Profiles that use the same endpoint share one microphone. One that only an inactive profile uses stays available and silent. It is removed when no profile uses it.
 - Stopping the feed drops whatever was queued.
-- One MacMeeter at a time may feed an endpoint. The check is by bundle identifier. That stops mistakes, not a hostile program running as the same user.
+- Each person logged in has their own endpoints, up to 32 each for four people. One person's MacMeeter can't change or feed another's.
+- One MacMeeter at a time may feed an endpoint. The check is by bundle identifier. That stops mistakes, not a hostile program running as the same user. A new feed starts only after the last one's writes are over.
 - With two people logged in, one can't hear the other's mix. A client whose owner can't be identified hears silence, and a new feed never reveals what the last one left.
-- There can be 32 endpoints.
+- The app uses only the driver version it was built with, and offers to update any other. **Change the version in both the header and the driver's Info.plist whenever the driver changes after a release.**
 
 ## Evidence so far
 
@@ -78,8 +79,11 @@ Everything here runs in `swift test` without opening an audio device.
 | Three physical outputs and a virtual one, two apps, two inputs | Each output has only its own sends, at the right level |
 | Unplug, relaunch, freeze or switch one route | Other routes play on without a restart |
 | Loud mix, 2.8 times over full scale | Limited to full scale, with the clip light on |
-| Swapping mutes, revoking a send, changing latency, losing permission | No sample gets through, and no app is released that shouldn't be |
-| Driver with 32 endpoints, several readers, bad input, endpoints replaced during playback | No leaks between endpoints or users, no stale audio |
+| Swapping mutes, revoking a send, changing latency | No sample gets through, and no app is released |
+| Losing permission while no new tap will open | Every app plays as usual |
+| Pauses from 5 ms to 1 s, with the source's clock stopped, running or reset | Nothing old is heard again |
+| Readers at the very edge of the history while it is rewritten | Whole or dropped, never mixed. No data races under the thread sanitizer. |
+| Driver with 32 endpoints, several readers and users, bad input, endpoints replaced and feeds handed over during playback | No leaks between endpoints, feeds or users |
 
 [Benchmarks](../scripts/benchmark.sh) on an M2 Max: mixing 16 sources takes about 56 µs of each 5.3 ms callback.
 

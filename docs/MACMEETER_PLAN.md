@@ -1,6 +1,6 @@
 # MacMeeter plan
 
-**Status, 30 December 2026:** all five sections are built. Everything that can be checked without real audio is tested. What remains needs real devices, an administrator password or a paid Apple Developer account, and is listed under each section.
+**Status, 30 December 2026:** all five sections are built and tested on simulated devices. What remains needs real devices, an administrator password or a paid Apple Developer account, and is listed under each section.
 
 The order changed. The plan began with a live two-app test, but the Mac's audio was in use, so the engine was chosen by design and tested on simulated clocks first. [How the engine works](ENGINE.md) records the reasoning. The live test can still overturn it.
 
@@ -25,7 +25,7 @@ The order changed. The plan began with a live two-app test, but the Mac's audio 
 ## 1. Playback control
 
 - [x] A test tool with a stable identity: two stand-in apps to two outputs, a third left alone, measured from what each device is sent. See [live-test.sh](../scripts/live-test.sh).
-- [x] Capture is verified before direct playback is muted. A denied permission is told apart from a paused app.
+- [x] Capture is verified for each app before its direct playback is muted. A denied permission is told apart from a paused app, as long as macOS answers a private question about it.
 - [x] Clock drift is corrected. Delay, drift, dropouts and CPU use are all reported.
 - [ ] **Live:** run it for an hour, then the routing and permission parts of the [hardware checklist](HARDWARE_CHECKLIST.md). Keep the report in `docs/measurements/`.
 
@@ -52,7 +52,7 @@ The order changed. The plan began with a live two-app test, but the Mac's audio 
 
 ## 4. Virtual microphones
 
-- [x] A driver with independent endpoints, stable identities, several readers and up to 32 endpoints, tested in process against a stand-in audio server.
+- [x] A driver with independent endpoints, stable identities, several readers and up to 32 endpoints a user, tested in process against a stand-in audio server.
 - [x] Silence when the mixer stops, falls behind or crashes. Queued audio is dropped. Users are kept apart.
 - [x] Endpoints outlive renames and profile switches, and can be shared between profiles.
 - [x] Exclusions are enforced in the plan and again in the engine.

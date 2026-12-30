@@ -78,7 +78,7 @@ private let previewData = Data(#"""
             Issue.record("Expected a notice for \(damaged)")
             continue
         }
-        #expect(profiles.items.count == 1 && profiles.mix.sources.isEmpty)
+        #expect(profiles.items.count == 1 && profiles.mix.sources.isEmpty && !loaded.isSafeToStart)
         store.save(profiles)
         #expect(settings.defaults.data(forKey: key) == data)
     }
@@ -142,6 +142,12 @@ private let previewData = Data(#"""
     library.mix.configureVirtual(.virtual("b"), name: long)
     #expect(library.endpoints.count == 3)
     #expect(library.endpoints.allSatisfy { $0.name.utf16.count <= 128 && !$0.name.isEmpty })
+    // Different only at the end, which is cut off. Apps still need to tell them apart.
+    library.mix.configureVirtual(.virtual("c"), name: long + "one")
+    library.mix.configureVirtual(.virtual("d"), name: long + "two")
+    library.mix.configureVirtual(.virtual("e"), name: long + "three")
+    #expect(library.endpoints.count == 6 && Set(library.endpoints.map(\.name)).count == 6)
+    #expect(library.endpoints.allSatisfy { $0.name.utf16.count <= 128 })
 }
 
 @Test func virtualMicrophonesOutliveProfileSwitches() {

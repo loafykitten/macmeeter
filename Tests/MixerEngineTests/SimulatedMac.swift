@@ -40,7 +40,9 @@ final class SimulatedMac: AudioBackend {
     var inputDevices: [String: InputDevice] = [:]
     var apps: [AudioObjectID: App] = [:]
     var microphoneAllowed = true
-    /// A denied permission delivers silence and no error, and nothing is muted.
+    /// A denied permission delivers silence and no error. Whether a muting tap still mutes then isn't known, so take
+    /// the
+    /// worst case.
     var captureWorks = true
     var captureAllowed: Bool?
     /// Mimics the macOS fault that leaves taps silent. New ones work once it clears.
@@ -58,6 +60,10 @@ final class SimulatedMac: AudioBackend {
 
     var processes: [AudioProcess] {
         apps.map { AudioProcess(id: $0.key, app: $0.value.identity, isPlaying: $0.value.isPlaying) }
+    }
+
+    func forgetProcesses() {
+        log.append("forget processes")
     }
 
     var now: Double {
@@ -79,7 +85,7 @@ final class SimulatedMac: AudioBackend {
     /// Whether this app can be heard outside the mixer.
     func playsDirectly(_ process: AudioObjectID) -> Bool {
         guard let app = apps[process], app.isPlaying else { return false }
-        return !(captureWorks && taps.values.contains { $0.muting && $0.processes.contains(process) })
+        return !taps.values.contains { $0.muting && $0.processes.contains(process) }
     }
 
     func openOutput(_ destination: RoutePlan.Destination) throws -> OutputUnit {

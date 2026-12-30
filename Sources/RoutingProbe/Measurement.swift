@@ -1,3 +1,4 @@
+import Accelerate
 import AppKit
 import CoreAudio
 import MixerEngine
@@ -9,6 +10,14 @@ struct Reading {
     let tones: [Double]
     /// Everything that isn't a tone: noise, clicks, gaps and distortion.
     let residual: Double
+
+    /// Whether this is what should be playing. Limits follow the quietest tone expected, because a gap in a quiet tone
+    /// hides easily behind a loud one.
+    func matches(_ expected: [Double]) -> Bool {
+        guard let quietest = expected.filter({ $0 > 0 }).min()
+        else { return tones.allSatisfy { $0 < 1e-6 } && residual < 1e-6 }
+        return zip(tones, expected).allSatisfy { abs($0 - $1) < quietest * 0.02 } && residual < quietest * 0.01
+    }
 }
 
 /// Hears exactly what chosen processes play on one device, and nothing from anyone else.
@@ -17,103 +26,141 @@ final class Listener {
     private let unit: CaptureUnit
     private let rate: Double
     private var position: UInt64 = 0
+    private var start: UInt64 = 0
+    private var gapsAtStart: UInt64 = 0
 
-    init(backend: CoreAudioBackend, processes: Set<AudioObjectID>, uid: String) throws {
+    private let fit: ToneFit
+
+    init(backend: CoreAudioBackend, processes: Set<AudioObjectID>, uid: String, frequencies: [Double]) throws {
         self.uid = uid
         unit = try backend.openTap(on: processes, playingOn: uid)
         rate = mm_capture_sample_rate(unit.capture)
+        // An eighth of a second, or less at the highest rates, where the history doesn't reach as far back.
+        fit = ToneFit(frequencies, frames: min(Int(rate / 8), 12000), rate: rate)
     }
 
     func close() {
         unit.close()
     }
 
-    /// The last half second, left then right.
-    func latest(_ frequencies: [Double]) -> [Reading]? {
-        let frames = UInt64(min(rate / 2, 24000))
+    /// The last eighth of a second, left then right.
+    func latest() -> [Reading]? {
         let written = mm_capture_get_stats(unit.capture).frames
-        return written < frames ? nil : read(from: written - frames, frames: frames, frequencies)
+        return written < UInt64(fit.frames) ? nil : read(from: written - UInt64(fit.frames))
     }
 
     /// Start `unread` from here.
     func skipToNow() {
-        position = mm_capture_get_stats(unit.capture).frames
+        let stats = mm_capture_get_stats(unit.capture)
+        position = stats.frames
+        start = stats.frames
+        gapsAtStart = stats.gaps
     }
 
-    /// Every quarter second since the last call, with nothing left out. Nil if some of it is already gone. Call at
-    /// least once a second.
-    func unread(_ frequencies: [Double]) -> [[Reading]]? {
-        let frames = UInt64(rate / 4)
+    /// Carry on from here after losing some, without pretending it was measured.
+    func catchUp() {
+        let now = mm_capture_get_stats(unit.capture).frames
+        start += now - position
+        position = now
+    }
+
+    /// Seconds measured since `skipToNow`, and breaks in what Core Audio delivered to this listener.
+    var coverage: (seconds: Double, gaps: UInt64) {
+        (Double(position - start) / rate, mm_capture_get_stats(unit.capture).gaps - gapsAtStart)
+    }
+
+    /// Every stretch since the last call, with nothing left out. Nil if some of it is already gone. The history holds
+    /// a third of a second at the highest sample rates, so call at least ten times a second.
+    func unread() -> [[Reading]]? {
+        let frames = UInt64(fit.frames)
         var result: [[Reading]] = []
         while position + frames <= mm_capture_get_stats(unit.capture).frames {
-            guard let reading = read(from: position, frames: frames, frequencies) else { return nil }
+            guard let reading = read(from: position) else { return nil }
             result.append(reading)
             position += frames
         }
         return result
     }
 
-    private func read(from start: UInt64, frames: UInt64, _ frequencies: [Double]) -> [Reading]? {
-        var left = [Float](repeating: 0, count: Int(frames))
+    private func read(from first: UInt64) -> [Reading]? {
+        var left = [Float](repeating: 0, count: fit.frames)
         var right = left
-        guard mm_capture_read(unit.capture, start, &left, &right, UInt32(frames)) else { return nil }
-        return [left, right].map { Self.measure($0.map(Double.init), frequencies, rate: rate) }
-    }
-
-    static func measure(_ samples: [Double], _ frequencies: [Double], rate: Double) -> Reading {
-        var remainder = samples
-        var fits = frequencies.map { _ in (sine: 0.0, cosine: 0.0) }
-        // The tones aren't quite independent over a short window. A few rounds settle them.
-        for _ in 0 ..< 3 {
-            for (index, frequency) in frequencies.enumerated() {
-                let fit = fit(remainder, frequency: frequency, rate: rate)
-                let step = 2 * .pi * frequency / rate
-                for frame in remainder.indices {
-                    remainder[frame] -= fit.sine * sin(step * Double(frame)) + fit.cosine * cos(step * Double(frame))
-                }
-                fits[index].sine += fit.sine
-                fits[index].cosine += fit.cosine
-            }
-        }
-        let power = remainder.reduce(0) { $0 + $1 * $1 } / Double(remainder.count)
-        return Reading(tones: fits.map { hypot($0.sine, $0.cosine) }, residual: sqrt(power))
-    }
-
-    private static func fit(_ samples: [Double], frequency: Double, rate: Double) -> (sine: Double, cosine: Double) {
-        let step = 2 * Double.pi * frequency / rate
-        // Least squares, so the window need not hold whole cycles.
-        var sines = 0.0, cosines = 0.0, both = 0.0, withSine = 0.0, withCosine = 0.0
-        for (index, sample) in samples.enumerated() {
-            let sine = sin(step * Double(index)), cosine = cos(step * Double(index))
-            sines += sine * sine
-            cosines += cosine * cosine
-            both += sine * cosine
-            withSine += sample * sine
-            withCosine += sample * cosine
-        }
-        let determinant = sines * cosines - both * both
-        return (
-            (withSine * cosines - withCosine * both) / determinant,
-            (withCosine * sines - withSine * both) / determinant
-        )
+        guard mm_capture_read(unit.capture, first, &left, &right, UInt32(fit.frames)) else { return nil }
+        return [left, right].map { fit.measure(vDSP.floatToDouble($0)) }
     }
 }
 
-/// Follows one output's route for the whole run. A route that is rebuilt starts counting from nothing, so watching
-/// only the last one would hide it.
+/// Fits every tone at once by least squares, and measures what is left. Each tone may also bend a little in level and
+/// phase, because the app and the listener run on different clocks. The slow part is done once, up front.
+struct ToneFit {
+    let frames: Int
+    private let toneCount: Int
+    /// For each tone: sine and cosine, then both again times t and t squared, with t from -1 to 1.
+    private let basis: [[Double]]
+    private let inverse: [[Double]]
+
+    init(_ frequencies: [Double], frames: Int, rate: Double) {
+        self.frames = frames
+        toneCount = frequencies.count
+        let basis = frequencies.flatMap { frequency in
+            (0 ..< 6).map { part in
+                (0 ..< frames).map { frame in
+                    let angle = 2 * .pi * frequency / rate * Double(frame)
+                    let time = 2 * Double(frame) / Double(frames) - 1
+                    return (part % 2 == 0 ? sin(angle) : cos(angle)) * [1, time, time * time][part / 2]
+                }
+            }
+        }
+        self.basis = basis
+        inverse = Self.inverted(basis.map { row in basis.map { vDSP.dot(row, $0) } })
+    }
+
+    func measure(_ samples: [Double]) -> Reading {
+        let products = basis.map { vDSP.dot($0, samples) }
+        let fit = inverse.map { vDSP.dot($0, products) }
+        var rest = samples
+        for (row, weight) in zip(basis, fit) {
+            vDSP.add(multiplication: (row, -weight), rest, result: &rest)
+        }
+        // The level halfway through.
+        return Reading(tones: (0 ..< toneCount).map { hypot(fit[$0 * 6], fit[$0 * 6 + 1]) },
+                       residual: vDSP.rootMeanSquare(rest))
+    }
+
+    /// Gauss-Jordan elimination.
+    private static func inverted(_ matrix: [[Double]]) -> [[Double]] {
+        var left = matrix
+        var right = matrix.indices.map { row in matrix.indices.map { $0 == row ? 1.0 : 0 } }
+        for pivot in left.indices {
+            let scale = 1 / left[pivot][pivot]
+            left[pivot] = vDSP.multiply(scale, left[pivot])
+            right[pivot] = vDSP.multiply(scale, right[pivot])
+            for row in left.indices where row != pivot {
+                let factor = -left[row][pivot]
+                left[row] = vDSP.add(multiplication: (left[pivot], factor), left[row])
+                right[row] = vDSP.add(multiplication: (right[pivot], factor), right[row])
+            }
+        }
+        return right
+    }
+}
+
+/// Follows one output's route for the whole run.
 struct RouteWatch {
     private(set) var interruptions = 0
     private(set) var worstDrift = 0.0
-    private var last: mm_send_stats?
+    private var last: OutputStatistics.Route?
 
-    mutating func observe(_ sends: [mm_send_stats]?) {
-        guard let send = sends?.first, sends?.count == 1, send.running else {
+    mutating func observe(_ routes: [OutputStatistics.Route]?) {
+        guard let route = routes?.first, routes?.count == 1, route.send.running else {
             interruptions += 1
             return
         }
-        if let last, send.starts != last.starts || send.dropouts != last.dropouts { interruptions += 1 }
-        last = send
-        worstDrift = max(worstDrift, abs(send.drift_ppm))
+        // A route that is replaced counts from nothing again, so its counts alone would hide that.
+        if let last, route.id != last.id || route.send.starts != last.send.starts
+            || route.send.dropouts != last.send.dropouts { interruptions += 1 }
+        last = route
+        worstDrift = max(worstDrift, abs(route.send.drift_ppm))
     }
 }
 

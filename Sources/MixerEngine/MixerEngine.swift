@@ -16,11 +16,13 @@ package final class MixerEngine {
     var sources: [String: SourceRuntime] = [:]
     var outputs: [RoutePlan.Destination: OutputRuntime] = [:]
 
-    /// Whether any tap has delivered sound, and capture hasn't been denied since. Until then a denied permission would
-    /// look the same as a quiet app, so taps listen without muting and their routes stay silent. A refusal then
-    /// leaves apps playing normally.
-    var captureProven = false
+    /// Apps that have been heard through a tap. Until then a denied permission, or a tap that doesn't work, would look
+    /// the
+    /// same as a quiet app. So an app's taps listen without muting it, its routes stay silent, and it plays as usual.
+    /// Once heard, it stays here through relaunches, new helpers and restarts, unless permission is taken away.
+    var proven: Set<String> = []
     var reconciledAt = -Double.infinity
+    var routesMade = 0
 
     package init(backend: AudioBackend) {
         self.backend = backend
@@ -57,15 +59,22 @@ package final class MixerEngine {
 
     /// The user asked to try again, so give everything that had been given up on another chance.
     package func retry() {
-        for history in sources.values.flatMap(\.captures).map(\.history) {
-            history.rebuilds = 0
-            history.rebuiltAt = -.infinity
+        for runtime in sources.values {
+            // If macOS won't say whether capture is still allowed, a quiet app may really be one that can't be heard.
+            // Let
+            // it play as usual until it is.
+            if runtime.state == .quiet { proven.remove(runtime.id) }
+            for history in runtime.captures.map(\.history) {
+                history.rebuilds = 0
+                history.rebuiltAt = -.infinity
+            }
         }
         refresh()
     }
 
     /// The audio server restarted, so nothing that was open still exists.
     package func reset() {
+        backend.forgetProcesses()
         let resume = isMixing
         stop()
         isMixing = resume
@@ -96,7 +105,6 @@ package final class MixerEngine {
         let justHeard = sources.values.contains { runtime in
             runtime.isApp && runtime.captures.contains { !$0.isLive && $0.heardAt != nil }
         }
-        if justHeard { captureProven = true }
         if justHeard || now - reconciledAt > 0.9 { reconcile() }
     }
 
@@ -108,10 +116,11 @@ package final class MixerEngine {
         return isListening ? 0.05 : 1
     }
 
-    package func statistics(output destination: RoutePlan
-        .Destination) -> (output: mm_output_stats, sends: [mm_send_stats])? {
+    package func statistics(output destination: RoutePlan.Destination) -> OutputStatistics? {
         guard let runtime = outputs[destination], let unit = runtime.unit else { return nil }
-        return (mm_output_get_stats(unit.mixer), runtime.routes.map { mm_send_get_stats($0.send) })
+        return OutputStatistics(mixer: mm_output_get_stats(unit.mixer), routes: runtime.routes.map { route in
+            OutputStatistics.Route(id: route.id, source: route.source, send: mm_send_get_stats(route.send))
+        })
     }
 
     // MARK: Reconciling
@@ -121,10 +130,7 @@ package final class MixerEngine {
         reconciledAt = now
         let wanted = isMixing ? plan : RoutePlan()
         restrict(to: wanted)
-        if captureProven, isMixing, backend.captureAllowed == false {
-            // Permission was taken away. Taps now deliver silence, so let the apps go.
-            captureProven = false
-        }
+        if isMixing, !proven.isEmpty, backend.captureAllowed == false { releaseApps() }
         let processes = isMixing ? backend.processes : []
         let useful = usefulDestinations(in: wanted, processes: processes)
         observeCaptures(now: now)
@@ -141,6 +147,20 @@ package final class MixerEngine {
         status.sources = Dictionary(uniqueKeysWithValues: wanted.sources.map {
             ($0.id, sources[$0.id]?.state ?? .idle)
         })
+    }
+
+    /// Permission was taken away, so taps bring only silence. Close the ones that mute at once. Waiting for listening
+    /// ones to replace them could leave apps silent if those won't open.
+    private func releaseApps() {
+        proven = []
+        for runtime in sources.values where runtime.isApp {
+            runtime.retry.reset()
+            let muting = runtime.captures.filter(\.isLive)
+            guard !muting.isEmpty else { continue }
+            remove(captures: Set(muting.map { ObjectIdentifier($0) }), outputs: [])
+            muting.forEach { $0.unit.close() }
+            runtime.captures.removeAll(where: \.isLive)
+        }
     }
 
     private func observeCaptures(now: Double) {
@@ -199,13 +219,14 @@ package final class MixerEngine {
 
     private func capturesToClose(in wanted: RoutePlan, without closingOutputs: Set<RoutePlan.Destination>,
                                  processes: [AudioProcess], now: Double) -> Set<ObjectIdentifier> {
-        let running = Set(processes.map(\.id))
+        // By app as well as by process, because the audio server reuses its numbers when it restarts.
+        let running = Dictionary(grouping: processes, by: \.app.bundleID).mapValues { Set($0.map(\.id)) }
         let kinds = Dictionary(uniqueKeysWithValues: wanted.sources.map { ($0.id, $0.kind) })
         var result: Set<ObjectIdentifier> = []
         for (id, runtime) in sources {
             for capture in runtime.captures {
                 let keep = switch runtime.kind {
-                case .app: !capture.processes.isDisjoint(with: running)
+                case let .app(bundleID, _): !capture.processes.isDisjoint(with: running[bundleID] ?? [])
                 case let .input(uid, _):
                     backend.isConnected(input: uid) && backend.microphoneAllowed && capture.unit.isHealthy &&
                         now - capture.advancedAt <= 3 && isNeeded(id, in: wanted, ignoring: closingOutputs)
@@ -276,4 +297,22 @@ package final class MixerEngine {
                 outputs[output.destination]?.unit != nil
         }
     }
+}
+
+package struct OutputStatistics {
+    package struct Route {
+        /// Changes when the route is replaced, which starts its counts again.
+        package let id: Int
+        package let source: String
+        package let send: mm_send_stats
+
+        package init(id: Int, source: String, send: mm_send_stats) {
+            self.id = id
+            self.source = source
+            self.send = send
+        }
+    }
+
+    package let mixer: mm_output_stats
+    package let routes: [Route]
 }

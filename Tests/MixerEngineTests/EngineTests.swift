@@ -49,7 +49,7 @@ import Testing
     #expect(rig.mac.players[room] == nil)
     #expect(unmoved())
     #expect(try #require(rig.mac.players[desk]?.left.count) > 180_000)
-    #expect(rig.engine.statistics(output: desk)?.sends.first?.starts == 1)
+    #expect(rig.engine.statistics(output: desk)?.routes.first?.send.starts == 1)
 }
 
 @Test func unpluggedOutputStaysSilentAndComesBack() throws {

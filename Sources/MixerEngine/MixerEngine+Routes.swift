@@ -25,7 +25,8 @@ extension MixerEngine {
                     let route: Route
                     if let existing = old.removeValue(forKey: ObjectIdentifier(capture)) {
                         route = existing
-                    } else if let new = Route(source: send.source, capture: capture, output: unit) {
+                    } else if let new = Route(id: routesMade, source: send.source, capture: capture, output: unit) {
+                        routesMade += 1
                         route = new
                         changed = true
                     } else {

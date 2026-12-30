@@ -91,7 +91,7 @@ package final class LiveEngine: @unchecked Sendable {
         }
     }
 
-    package func statistics(output: RoutePlan.Destination) -> (output: mm_output_stats, sends: [mm_send_stats])? {
+    package func statistics(output: RoutePlan.Destination) -> OutputStatistics? {
         queue.sync { engine.statistics(output: output) }
     }
 
@@ -109,14 +109,15 @@ package final class LiveEngine: @unchecked Sendable {
 
     private func perform(checkingDriver: Bool = false, _ change: (MixerEngine) -> Void) {
         dispatchPrecondition(condition: .onQueue(queue))
-        change(engine)
         var new = report ?? Report()
-        new.status = engine.status
         if checkingDriver {
             new.driver = VirtualAudio.state
+            backend.canUseEndpoints = new.driver == .ready
             new.serverRestarts = serverRestarts
             new.endpointProblem = publishEndpoints(to: new.driver)
         }
+        change(engine)
+        new.status = engine.status
         if new != report {
             report = new
             onReport(new)
@@ -125,7 +126,7 @@ package final class LiveEngine: @unchecked Sendable {
     }
 
     private func publishEndpoints(to driver: DriverState) -> String? {
-        guard driver != .missing, let endpoints else { return nil }
+        guard driver == .ready, let endpoints else { return nil }
         do {
             try VirtualAudio.publish(endpoints)
             return nil

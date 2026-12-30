@@ -309,11 +309,14 @@ extension Mix {
               var channel = channels.removeValue(forKey: source) else { return }
         let new = Source.input(device)
         channel.device = device
+        // The same number may be a different input here, or carry the Mac's own sound. Keep the choice only if it is
+        // plainly still a real input. Otherwise start from the usual one, or ask.
         let names = hardware.channelNames[device.id] ?? []
-        if let selection = channel.inputChannels, !names.isEmpty,
-           max(selection.left, selection.right) >= names.count {
-            channel.inputChannels = hardware.usualChannels(of: device)
+        let isStillGood = channel.inputChannels.map { selection in
+            [selection.left, selection.right]
+                .allSatisfy { names.indices.contains($0) && !Hardware.isLoopback(names[$0]) }
         }
+        if isStillGood != true { channel.inputChannels = hardware.usualChannels(of: device) }
         channels[new] = channel
         order = order.map { $0 == source ? new : $0 }
         for bus in outputs.keys where outputs[bus]?.exclusions.remove(source) != nil {

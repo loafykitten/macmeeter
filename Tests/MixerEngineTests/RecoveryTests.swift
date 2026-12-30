@@ -18,6 +18,10 @@ import Testing
         RoutePlan(sources: good.sources, outputs: [output(desk, ["mic": 2])]),
         RoutePlan(sources: good.sources + good.sources, outputs: [output(desk, ["mic": 1])]),
         RoutePlan(sources: good.sources, outputs: [
+            RoutePlan.Output(id: "a", destination: desk, gain: 1,
+                             sends: [.init(source: "mic", gain: 1), .init(source: "mic", gain: 1)])
+        ]),
+        RoutePlan(sources: good.sources, outputs: [
             RoutePlan.Output(id: "a", destination: desk, gain: 1, sends: [.init(source: "mic", gain: 1)]),
             RoutePlan.Output(id: "b", destination: desk, gain: 1, sends: [])
         ]),
@@ -138,22 +142,48 @@ import Testing
     #expect(rig.mac.log.count == 3)
 }
 
-@Test func appWhoseTapNeverWorksIsGivenItsSoundBack() {
+@Test func eachAppPlaysAsUsualUntilItHasBeenHeard() {
     let rig = Rig()
-    let both = RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])])
     rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
     rig.run(2)
+    // Capture works for one app. That says nothing about the next one's tap.
     rig.mac.tapsAreStuck = true
-    rig.engine.apply(both)
-    // Capture works for one app, so the next is muted at once.
-    #expect(!rig.mac.playsDirectly(20))
-    rig.run(10)
-    #expect(rig.mac.playsDirectly(20) && rig.engine.status.sources["chat"] == .waiting)
+    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])]))
+    for _ in 0 ..< 200 {
+        rig.run(0.1)
+        #expect(rig.mac.playsDirectly(20))
+    }
+    #expect(rig.engine.status.sources["chat"] == .waiting)
     // When it can be heard after all, it is taken over.
     rig.mac.tapsAreStuck = false
     rig.run(3)
     #expect(!rig.mac.playsDirectly(20) && rig.engine.status.sources["chat"] == .running)
     #expect(rig.hears(desk, 1500, at: 0.5))
+}
+
+@Test func losingPermissionReleasesAppsEvenIfNoTapWillOpen() {
+    let rig = Rig()
+    rig.mac.captureAllowed = true
+    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])]))
+    rig.run(3)
+    #expect(!rig.mac.playsDirectly(10) && !rig.mac.playsDirectly(20))
+    rig.mac.captureAllowed = false
+    rig.mac.captureWorks = false
+    rig.mac.failing = ["tap"]
+    rig.run(2)
+    #expect(rig.mac.playsDirectly(10) && rig.mac.playsDirectly(20))
+}
+
+@Test func tryingAgainReleasesAnAppThatStaysQuiet() {
+    let rig = Rig()
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.run(3)
+    // Permission is gone, and macOS won't say so. It looks just like a pause.
+    rig.mac.captureWorks = false
+    rig.run(60)
+    #expect(rig.engine.status.sources["music"] == .quiet && !rig.mac.playsDirectly(10))
+    rig.engine.retry()
+    #expect(rig.mac.playsDirectly(10))
 }
 
 @Test func losingPermissionLetsEveryAppPlay() {
@@ -212,7 +242,7 @@ import Testing
     let rig = Rig()
     rig.engine.apply(RoutePlan(sources: [app("music"), input("mic")], outputs: [output(desk, ["music": 1, "mic": 1])]))
     rig.run(3)
-    let before = try #require(rig.engine.statistics(output: desk)?.sends[0].delay)
+    let before = try #require(rig.engine.statistics(output: desk)?.routes[0].send.delay)
     for frames in [128, 1024, 512] {
         rig.mac.forget()
         rig.engine.setBufferFrames(frames)
@@ -222,7 +252,7 @@ import Testing
         #expect(rig.mac.log.isEmpty)
         #expect(try largestStep(#require(rig.mac.players[desk]?.left)) < 0.1)
         #expect(rig.hears(desk, 1000, at: 0.5) && rig.hears(desk, 400, at: 0.5))
-        let send = try #require(rig.engine.statistics(output: desk)?.sends[0])
+        let send = try #require(rig.engine.statistics(output: desk)?.routes[0].send)
         #expect(send.dropouts == 0 && (frames < 512) == (send.delay < before - 0.005))
     }
 }
@@ -262,7 +292,8 @@ import Testing
     rig.run(3)
     rig.mac.forget()
     rig.engine.reset()
-    // It was allowed to capture a moment ago, so the app stays off its own output.
+    // Process numbers mean something else now. The app was heard before, so it stays off its own output.
+    #expect(rig.mac.log.first == "forget processes")
     #expect(rig.mac.log.contains("tap [10] muting: true"))
     rig.run(3)
     #expect(rig.hears(desk, 1000, at: 0.5))
@@ -289,4 +320,17 @@ import Testing
                                outputs: [output(desk, Dictionary(uniqueKeysWithValues: names.map { ($0, Float(1)) }))]))
     rig.run(3)
     #expect(try abs((#require(rig.mac.players[desk]?.left.last) ?? 0) - 0.4) < 0.001)
+}
+
+/// After a restart, the audio server may give an app's old number to another app.
+@Test func reusedProcessNumberIsNotTheSameApp() {
+    let rig = Rig()
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.run(3)
+    rig.mac.apps[10] = SimulatedMac.App("stranger", signal: tone(3000, 0.5))
+    rig.engine.refresh()
+    #expect(rig.mac.playsDirectly(10))
+    #expect(rig.engine.status.sources["music"] == .notRunning)
+    rig.run(2)
+    #expect(rig.hears(desk, 3000, at: 0) || rig.mac.players[desk] == nil)
 }

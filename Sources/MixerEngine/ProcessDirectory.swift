@@ -15,6 +15,12 @@ package final class ProcessDirectory {
 
     package init() {}
 
+    /// The audio server numbers its clients, and gives the same numbers to others when it restarts.
+    package func forget() {
+        known = [:]
+        last = []
+    }
+
     /// If macOS can't answer, assume nothing has changed. Taking a failed read for every app having quit would let
     /// them all play at full volume.
     package func read() -> [AudioProcess] {
