@@ -1,55 +1,15 @@
 import SwiftUI
 
 struct MixerView: View {
-    @State private var profiles: Profiles
-    @State private var saver: ProfileSaver
-    private let defaults: UserDefaults
-    private let readHardware: () throws -> Hardware
-
-    init(
-        defaults: UserDefaults = .standard,
-        readHardware: @escaping () throws -> Hardware = Hardware.read,
-        center: NotificationCenter = .default
-    ) {
-        let devices = (try? readHardware()) ?? Hardware()
-        _profiles = State(initialValue: Profiles.load(from: defaults, hardware: devices))
-        _saver = State(initialValue: ProfileSaver(defaults: defaults, center: center))
-        self.defaults = defaults
-        self.readHardware = readHardware
-    }
-
-    /// Hand each edit to the saver as it happens. `onChange` runs later, so quitting could miss the last one.
-    private var profilesBinding: Binding<Profiles> {
-        Binding(
-            get: { profiles },
-            set: { newValue in
-                profiles = newValue
-                saver.schedule(newValue)
-            }
-        )
-    }
+    let model: MixerModel
 
     var body: some View {
-        let binding = profilesBinding
-        MixerPanel(profiles: binding, mix: binding.mix)
-            .onAppear { profiles.save(to: defaults) }
-            .onDisappear { saver.flush() }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                refreshDevices()
-            }
-            .task {
-                for await _ in Hardware.changes() {
-                    refreshDevices()
-                }
-            }
-    }
-
-    private func refreshDevices() {
-        guard let devices = try? readHardware() else { return }
-        var updated = profiles
-        updated.updateHardware(devices)
-        guard updated != profiles else { return }
-        profilesBinding.wrappedValue = updated
+        // Change profiles only through this binding. The model hands each edit to the saver and the engine as it
+        // happens. `onChange` runs later, so quitting could miss the last one.
+        let profiles = Binding(get: { model.profiles }, set: { model.profiles = $0 })
+        MixerPanel(model: model, profiles: profiles, mix: profiles.mix)
+            .environment(\.meterStore, model.meters)
+            .onDisappear { model.saveNow() }
     }
 }
 
@@ -66,6 +26,7 @@ private enum Appearance: String, CaseIterable {
 }
 
 private struct MixerPanel: View {
+    let model: MixerModel
     @Binding var profiles: Profiles
     @Binding var mix: Mix
     @State private var editor: Editor?
@@ -75,20 +36,12 @@ private struct MixerPanel: View {
     @State private var animate = true
     @State private var monitor: (source: Source, bus: Bus)?
     @State private var showMicWarning = false
+    @State private var choosingApp = false
     @AppStorage("appearance") private var appearance = Appearance.dark
 
     var body: some View {
         VStack(spacing: 0) {
-            if !mix.session.captureAllowed {
-                warning("App audio access denied. Apps play outside the mixer.", button: "Restore access") {
-                    mix.session.captureAllowed = true
-                }
-            }
-            if let missing = mix.session.missingOutput {
-                warning("\(missing.name) disconnected. Its routes are held in silence.", button: "Reconnect") {
-                    mix.session.missingOutput = nil
-                }
-            }
+            ForEach(model.notices.prefix(2)) { NoticeBar(notice: $0) }
             GeometryReader { proxy in
                 let sizes = Columns(width: proxy.size.width, mix: mix,
                                     physicalOffset: physicalOffset, virtualOffset: virtualOffset)
@@ -139,7 +92,7 @@ private struct MixerPanel: View {
             }
             ToolbarSpacer(.flexible, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
-                simulationMenu
+                if model.isDemo { simulationMenu } else { mixingButton }
             }
             ToolbarItem(placement: .primaryAction) {
                 settings
@@ -161,14 +114,26 @@ private struct MixerPanel: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Speakers can cause feedback. With hardware monitoring, you may hear yourself twice. "
-                + "This preview is silent.")
+            Text("Speakers can cause feedback. With hardware monitoring, you may hear yourself twice.")
         }
+        .fileImporter(isPresented: $choosingApp, allowedContentTypes: [.application]) { result in
+            if case let .success(url) = result { model.addApp(at: url) }
+        }
+        .fileDialogDefaultDirectory(URL(filePath: "/Applications"))
     }
 
     private var monitoringQuestion: String {
         guard let monitor else { return "Enable monitoring?" }
         return "Monitor \(mix.name(monitor.source)) through \(mix.busMix(monitor.bus).name)?"
+    }
+
+    private var mixingButton: some View {
+        Button { model.setMixing(!model.isMixing) } label: {
+            Label(model.isMixing ? "Mixing" : "Stopped", systemImage: model.isMixing ? "waveform" : "play.fill")
+        }
+        .labelStyle(.titleAndIcon)
+        .help(model.isMixing ? "Stop mixing. Added apps go back to their own volume and output." : "Start mixing")
+        .accessibilityLabel(model.isMixing ? "Stop mixing" : "Start mixing")
     }
 
     private var simulationMenu: some View {
@@ -181,7 +146,7 @@ private struct MixerPanel: View {
             ))
             .disabled(primary.device == nil)
             Divider()
-            Button("Restore simulated devices", systemImage: "arrow.counterclockwise") { mix.session = Simulation() }
+            Button("Restore simulated devices", systemImage: "arrow.counterclockwise") { mix.session = Session() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
         } label: {
             Label("Simulated audio", systemImage: "waveform.badge.magnifyingglass")
@@ -192,9 +157,18 @@ private struct MixerPanel: View {
 
     private var settings: some View {
         Menu {
-            Toggle("Animate meters", isOn: $animate)
+            Toggle(model.isDemo ? "Animate meters" : "Show levels", isOn: $animate)
             Picker("Appearance", selection: $appearance) {
                 ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            if !model.isDemo {
+                Picker("Latency", selection: Binding(get: { model.latency }, set: { model.setLatency($0) })) {
+                    ForEach(Latency.allCases, id: \.self) { Text($0.name) }
+                }
+                if model.report.driver != .missing {
+                    Divider()
+                    Button("Remove virtual audio driver…") { DriverInstaller.remove() }
+                }
             }
             Divider()
             Text("Only added apps follow the mixer.")
@@ -203,18 +177,6 @@ private struct MixerPanel: View {
             Label("View options", systemImage: "ellipsis")
         }
         .help("View options")
-    }
-
-    private func warning(_ text: String, button: String, action: @escaping () -> Void) -> some View {
-        HStack {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(text)
-            Spacer()
-            Button(button, action: action)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
-        .padding(.bottom, 10)
     }
 }
 
@@ -230,24 +192,24 @@ private extension MixerPanel {
                 }
                 .fixedSize()
                 .controlSize(.regular)
-                .disabled(!canAddSource)
                 .help("New apps go to \(mix.busMix(mix.primary).name) only. New inputs start with all sends off.")
             }
             .padding(.leading, 19)
             .frame(width: sizes.source, alignment: .leading)
             VStack(spacing: 0) {
                 OutputGroups(mix: $mix, physicalOffset: $physicalOffset, virtualOffset: $virtualOffset,
-                             sizes: sizes, addVirtual: addOutput)
+                             sizes: sizes, canAddVirtual: profiles.canAddEndpoint, addVirtual: addOutput)
                 BusColumns(sizes: sizes) { bus in
                     OutputView(
-                        state: OutputState(bus: bus, mix: mix, animate: animate, compact: sizes.compact),
+                        state: OutputState(bus: bus, mix: mix, animate: animate, compact: sizes.compact,
+                                           isLastUse: profiles.isLastUse(of: bus), simulated: model.isDemo),
                         liveMix: liveMix
                     ) {
                         editor = bus.isVirtual ? .virtual(bus) : .output(bus)
                     }
                     .equatable()
                 } empty: {
-                    Button("Add virtual output", action: addOutput)
+                    Button("Add virtual output", action: addOutput).disabled(!profiles.canAddEndpoint)
                 }
             }
         }
@@ -258,16 +220,17 @@ private extension MixerPanel {
         editor = .virtual(.virtual(UUID().uuidString))
     }
 
-    var canAddSource: Bool {
-        Source.apps.contains { mix.channels[$0] == nil } || !mix.availableInputs.isEmpty
+    func setUpDriver() {
+        DriverInstaller.install()
     }
 
     @ViewBuilder
     var sourceChoices: some View {
         Section("Apps · \(mix.busMix(mix.primary).name) only") {
-            ForEach(Source.apps.filter { mix.channels[$0] == nil }) { source in
-                Button(source.rawValue) { mix.add(source) }
+            ForEach(model.addableApps) { app in
+                Button(app.name) { mix.add(app) }
             }
+            if !model.isDemo { Button("Choose another app…") { choosingApp = true } }
         }
         Section("Inputs") {
             ForEach(mix.availableInputs) { device in
@@ -319,7 +282,7 @@ private extension MixerPanel {
     var footer: some View {
         HStack(spacing: 7) {
             Image(systemName: "info.circle")
-            Text("Preview only. Your Mac’s audio is unchanged.")
+            Text(footnote)
             Spacer(minLength: 18)
             if let first = mix.virtualBuses.first {
                 Button { showingSummary.toggle() } label: { summaryLabel(first) }
@@ -331,6 +294,12 @@ private extension MixerPanel {
         .foregroundStyle(Palette.subdued)
         .padding(.horizontal, 5)
         .frame(height: 42)
+    }
+
+    var footnote: String {
+        if model.isDemo { return "Demo only. Your Mac’s audio is unchanged." }
+        if !model.isMixing { return "Stopped. Added apps play at their own volume." }
+        return mix.sources.isEmpty ? "Add an app or input to start mixing." : "Added apps are heard only through this mix."
     }
 
     func summaryLabel(_ first: Bus) -> some View {
@@ -366,5 +335,6 @@ private extension MixerPanel {
 }
 
 #Preview {
-    MixerView().frame(width: 1040, height: 596)
+    MixerView(model: MixerModel(store: ProfileStore(defaults: UserDefaults(suiteName: "MacMeeter.demo") ?? .standard), demo: true))
+        .frame(width: 1040, height: 596)
 }

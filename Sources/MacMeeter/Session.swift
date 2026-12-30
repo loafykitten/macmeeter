@@ -1,0 +1,61 @@
+import Foundation
+import MixerEngine
+
+/// What is true right now, as opposed to what the user asked for. It lasts for the session and is never saved.
+struct Session: Equatable {
+    /// Why one source can't be heard when nothing more general explains it.
+    enum Problem: Equatable {
+        case severalCopies(Int)
+        case failed(String)
+
+        var label: String {
+            switch self {
+            case let .severalCopies(count): "\(count) copies open"
+            case .failed: "Couldn’t open"
+            }
+        }
+    }
+
+    /// Outputs that aren't playing. A physical one may still be connected.
+    var disconnected = Set<Bus>()
+    var outputProblems: [Bus: String] = [:]
+    var captureAllowed = true
+    var microphoneAllowed = true
+    /// Apps that aren't open.
+    var stopped = Set<Source>()
+    /// Open apps that haven't played anything MacMeeter could capture yet. They still play normally.
+    var waiting = Set<Source>()
+    var problems: [Source: Problem] = [:]
+    var driver = DriverState.ready
+    /// Only the demo sets this, to act out unplugging a device.
+    var missingOutput: Device?
+
+    init() {}
+
+    /// What the engine reports, in the terms the mixer shows.
+    init(report: LiveEngine.Report, mix: Mix) {
+        driver = report.driver
+        for bus in mix.buses {
+            switch report.status.outputs[bus.key] {
+            case let .failed(message):
+                disconnected.insert(bus)
+                outputProblems[bus] = message
+            case .disconnected: disconnected.insert(bus)
+            case .running, nil: break
+            }
+        }
+        // While stopped there is nothing to report, except that a virtual output needs its driver.
+        if driver != .ready { disconnected.formUnion(mix.virtualBuses) }
+        for source in mix.sources {
+            switch report.status.sources[source.rawValue] {
+            case .notRunning: stopped.insert(source)
+            case .waiting: waiting.insert(source)
+            case .noSignal: captureAllowed = false
+            case .needsMicrophoneAccess: microphoneAllowed = false
+            case let .severalCopies(count): problems[source] = .severalCopies(count)
+            case let .failed(message): problems[source] = .failed(message)
+            case .running, .disconnected, .idle, nil: break
+            }
+        }
+    }
+}

@@ -1,0 +1,74 @@
+import AppKit
+import CoreAudio
+import Darwin
+
+/// Lists processes that use audio and credits each to the app a person would recognise. A browser's sound comes
+/// from a helper, and Safari's from a system service shared by every app that shows web pages.
+package final class ProcessDirectory {
+    private struct Entry {
+        let pid: pid_t
+        let app: AppIdentity?
+    }
+
+    private var known: [AudioObjectID: Entry] = [:]
+
+    package init() {}
+
+    package func read() -> [AudioProcess] {
+        let processes = (try? AudioHardwareSystem.shared.processes) ?? []
+        var seen: [AudioObjectID: Entry] = [:]
+        let result = processes.compactMap { process -> AudioProcess? in
+            guard let pid = try? process.pid, pid > 0, pid != getpid() else { return nil }
+            let entry = known[process.id].flatMap { $0.pid == pid ? $0 : nil }
+                ?? Entry(pid: pid, app: Self.app(for: pid))
+            seen[process.id] = entry
+            guard let app = entry.app, app.bundleID != Bundle.main.bundleIdentifier else { return nil }
+            return AudioProcess(id: process.id, app: app, isPlaying: (try? process.isRunningOutput) ?? false)
+        }
+        known = seen
+        return result
+    }
+
+    private static func app(for pid: pid_t) -> AppIdentity? {
+        let responsible = responsiblePID(for: pid)
+        for candidate in [responsible, pid].compactMap(\.self) {
+            if let app = NSRunningApplication(processIdentifier: candidate), app.activationPolicy == .regular,
+               let bundleID = app.bundleIdentifier
+            {
+                return AppIdentity(bundleID: bundleID, name: app.localizedName ?? bundleID, url: app.bundleURL)
+            }
+        }
+        // Menu bar apps and background helpers have no regular app, so go by the bundle they run from.
+        for candidate in [pid, responsible].compactMap(\.self) {
+            guard let url = bundleURL(of: candidate), let bundle = Bundle(url: url), let bundleID = bundle.bundleIdentifier,
+                  !url.path.hasPrefix("/System/Library/") else { continue }
+            let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+            return AppIdentity(bundleID: bundleID, name: name, url: url)
+        }
+        return nil
+    }
+
+    /// The outermost app bundle that holds a process's executable.
+    private static func bundleURL(of pid: pid_t) -> URL? {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return bundleURL(inPath: String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self))
+    }
+
+    static func bundleURL(inPath path: String) -> URL? {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard let index = parts.firstIndex(where: { $0.hasSuffix(".app") }) else { return nil }
+        return URL(filePath: parts[...index].joined(separator: "/"), directoryHint: .isDirectory)
+    }
+
+    /// The process macOS holds responsible for another, which is how permission prompts name the right app.
+    /// It has no public header, so do without it if it ever goes away.
+    private static func responsiblePID(for pid: pid_t) -> pid_t? {
+        typealias Function = @convention(c) (pid_t) -> pid_t
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else {
+            return nil
+        }
+        let result = unsafeBitCast(symbol, to: Function.self)(pid)
+        return result > 0 ? result : nil
+    }
+}

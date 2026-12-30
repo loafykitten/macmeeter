@@ -1,3 +1,4 @@
+import MixerEngine
 import SwiftUI
 
 enum Editor: Identifiable, Hashable {
@@ -56,6 +57,9 @@ struct EditSheet: View {
     @State private var name: String
     @State private var exclusions: Set<Source>
     @State private var icon: DeviceIcon
+    @State private var inputChannels: InputChannels
+    /// The other profile's microphone to use, or nil for a new one.
+    @State private var reused: Endpoint?
     @Environment(\.dismiss) private var dismiss
 
     init(editor: Editor, profiles: Binding<Profiles>, reveal: @escaping (Bus) -> Void) {
@@ -67,6 +71,7 @@ struct EditSheet: View {
         var name = ""
         var exclusions = Set<Source>()
         var icon = DeviceIcon.microphone
+        var inputChannels = InputChannels.mono(0)
         switch editor {
         case .rename: name = original.current.name
         case .duplicate: name = original.current.name + " copy"
@@ -74,6 +79,7 @@ struct EditSheet: View {
         case let .input(source):
             name = mix.name(source)
             icon = mix.channels[source]?.icon ?? .microphone
+            inputChannels = mix.channels[source]?.inputChannels ?? inputChannels
         case let .output(bus):
             let output = mix.busMix(bus)
             name = output.name
@@ -86,6 +92,7 @@ struct EditSheet: View {
         _name = State(initialValue: name)
         _exclusions = State(initialValue: exclusions)
         _icon = State(initialValue: icon)
+        _inputChannels = State(initialValue: inputChannels)
     }
 
     private var mix: Mix {
@@ -160,7 +167,8 @@ struct EditSheet: View {
     @ViewBuilder
     private var details: some View {
         switch editor {
-        case .virtual:
+        case let .virtual(bus):
+            if mix.outputs[bus] == nil, !original.reusableEndpoints.isEmpty { endpointPicker }
             exclusionMenu
             Text("Exclude a source to keep it out of this mix, even if you turn other sends on.")
                 .foregroundStyle(.secondary)
@@ -173,6 +181,9 @@ struct EditSheet: View {
                         .disabled(name.trimmed == device.name)
                 }
             }
+            if case .input = editor, channelNames.count > 1 {
+                ChannelPicker(names: channelNames, selection: $inputChannels)
+            }
             IconPicker(selection: $icon)
         case .newProfile:
             Text("Start with no sources. To keep this mix, use Duplicate profile instead.")
@@ -180,6 +191,25 @@ struct EditSheet: View {
             Text("Copy all sources, outputs, mutes and levels. The two profiles will save independently.")
         case .rename:
             EmptyView()
+        }
+    }
+
+    private var channelNames: [String] {
+        device.flatMap { mix.hardware.channelNames[$0.id] } ?? []
+    }
+
+    private var endpointPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Microphone", selection: $reused) {
+                Text("New microphone").tag(Endpoint?.none)
+                ForEach(original.reusableEndpoints, id: \.self) { Text($0.name).tag(Optional($0)) }
+            }
+            Text("Share one with another profile, and apps that use it won’t need setting up again.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .onChange(of: reused) { old, new in
+            // Follow the choice unless the user has typed their own name.
+            if name == old?.name ?? mix.suggestedVirtualName { name = new?.name ?? mix.suggestedVirtualName }
         }
     }
 
@@ -218,12 +248,47 @@ struct EditSheet: View {
         case .duplicate: profiles.create(name, copyCurrent: true)
         case .rename: profiles.rename(name)
         case let .virtual(bus):
-            profiles.mix.configureVirtual(bus, name: name, excluding: exclusions)
-            if mix.outputs[bus] == nil { reveal(bus) }
-        case let .input(source): profiles.mix.customize(source, name: name, icon: icon)
+            let chosen = reused.map { Bus.virtual($0.id) } ?? bus
+            profiles.mix.configureVirtual(chosen, name: name, excluding: exclusions)
+            if mix.outputs[bus] == nil { reveal(chosen) }
+        case let .input(source):
+            var mix = profiles.mix
+            mix.customize(source, name: name, icon: icon)
+            mix.setInputChannels(inputChannels, of: source)
+            profiles.mix = mix
         case let .output(bus): profiles.mix.customize(bus, name: name, icon: icon)
         }
         dismiss()
+    }
+}
+
+/// Any single channel, or any neighbouring pair.
+private struct ChannelPicker: View {
+    let names: [String]
+    @Binding var selection: InputChannels
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Channels", selection: $selection) {
+                Section("Mono") {
+                    ForEach(names.indices, id: \.self) { Text(label($0)).tag(InputChannels.mono($0)) }
+                }
+                Section("Stereo") {
+                    ForEach(names.indices.dropLast(), id: \.self) { channel in
+                        Text("\(label(channel)) + \(label(channel + 1))").tag(InputChannels.stereo(channel, channel + 1))
+                    }
+                }
+            }
+            if [selection.left, selection.right].contains(where: { names.indices.contains($0) && Hardware.isLoopback(names[$0]) }) {
+                Label("Loopback carries this Mac’s own sound. Sending it back out can echo.", systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func label(_ channel: Int) -> String {
+        let name = names[channel]
+        return name.isEmpty || Int(name) != nil ? "Channel \(channel + 1)" : name
     }
 }
 

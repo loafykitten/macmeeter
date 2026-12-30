@@ -11,17 +11,13 @@ import Testing
     defer { defaults.removePersistentDomain(forName: suite) }
     let center = NotificationCenter()
 
-    var initial = Profiles(hardware: .fixture)
+    var initial = Profiles.demo(hardware: .fixture)
     initial.mix.configureVirtual(.virtual("b"), name: "Second mic")
-    initial.save(to: defaults)
+    ProfileStore(defaults: defaults, preview: nil).save(initial)
 
     let host = HostedMixer(defaults: defaults, center: center)
     defer { host.close() }
     try? await Task.sleep(for: .milliseconds(300))
-
-    // Activation re-reads devices, which must not replace the fixture.
-    NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
-    try? await Task.sleep(for: .milliseconds(100))
 
     // Drag Music -> Output 1 slider, then immediately post willTerminate before any redraw or sleep.
     try host.mouse(.leftMouseDown, at: CGPoint(x: 369, y: 226))
@@ -39,7 +35,8 @@ import Testing
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let saver = ProfileSaver(
-        defaults: defaults, delay: .milliseconds(50), maxDelay: .seconds(60), center: NotificationCenter()
+        store: ProfileStore(defaults: defaults, preview: nil), delay: .milliseconds(50), maxDelay: .seconds(60),
+        center: NotificationCenter()
     )
     for level in [10, 20] {
         saver.schedule(profiles(level: level))
@@ -55,7 +52,8 @@ import Testing
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let saver = ProfileSaver(
-        defaults: defaults, delay: .seconds(60), maxDelay: .milliseconds(200), center: NotificationCenter()
+        store: ProfileStore(defaults: defaults, preview: nil), delay: .seconds(60), maxDelay: .milliseconds(200),
+        center: NotificationCenter()
     )
     #expect(await eventually {
         saver.schedule(profiles(level: 10))
@@ -69,7 +67,8 @@ import Testing
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let center = NotificationCenter()
-    let saver = ProfileSaver(defaults: defaults, delay: .seconds(60), maxDelay: .seconds(60), center: center)
+    let saver = ProfileSaver(store: ProfileStore(defaults: defaults, preview: nil), delay: .seconds(60), maxDelay: .seconds(60),
+                             center: center)
     let events = [
         NSApplication.willTerminateNotification,
         NSApplication.willResignActiveNotification,
@@ -84,15 +83,15 @@ import Testing
 }
 
 private func profiles(level: Int) -> Profiles {
-    var profiles = Profiles(hardware: .fixture)
+    var profiles = Profiles.demo(hardware: .fixture)
     profiles.mix.setLevel(level, .music, .personal)
     return profiles
 }
 
-/// Nil until something has been saved, unlike `Profiles.load`, which falls back to the demo.
+/// Nil until something has been saved.
 private func savedLevel(in defaults: UserDefaults) -> Int? {
-    guard let data = defaults.data(forKey: Profiles.key) else { return nil }
-    return try? JSONDecoder().decode(Profiles.self, from: data).mix.send(.music, .personal).level
+    guard defaults.data(forKey: ProfileStore.key) != nil else { return nil }
+    return ProfileStore(defaults: defaults, preview: nil).load(hardware: .fixture).profiles.mix.send(.music, .personal).level
 }
 
 @MainActor
@@ -118,8 +117,9 @@ private final class HostedMixer {
         )
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(
-            rootView: MixerView(defaults: defaults, readHardware: { .fixture }, center: center)
-                .frame(width: 1200, height: 640)
+            rootView: MixerView(model: MixerModel(
+                store: ProfileStore(defaults: defaults, preview: nil), demo: true, readHardware: { .fixture }, center: center
+            )).frame(width: 1200, height: 640)
         )
         window.orderFrontRegardless()
     }
@@ -166,9 +166,9 @@ private final class HostedMixer {
     defer { defaults.removePersistentDomain(forName: suite) }
     let center = NotificationCenter()
 
-    var initial = Profiles(hardware: .fixture)
+    var initial = Profiles.demo(hardware: .fixture)
     initial.mix.configureVirtual(.virtual("b"), name: "Second mic")
-    initial.save(to: defaults)
+    ProfileStore(defaults: defaults, preview: nil).save(initial)
 
     let host = HostedMixer(defaults: defaults, center: center)
     defer { host.close() }

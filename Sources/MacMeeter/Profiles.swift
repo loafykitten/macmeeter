@@ -1,27 +1,37 @@
-import AppKit
-import Combine
 import Foundation
+import MixerEngine
 
 struct Profile: Identifiable, Equatable, Codable {
     let id: UUID
     var name: String
     var mix: Mix
 
-    init(_ name: String, mix: Mix) {
-        id = UUID()
+    init(_ name: String, mix: Mix, id: UUID = UUID()) {
+        self.id = id
         self.name = name
         self.mix = mix
     }
 }
 
-struct Profiles: Equatable, Codable {
+struct Profiles: Equatable {
     private(set) var items: [Profile]
     private(set) var selected: UUID
 
+    /// One empty profile. Nothing is captured or sent until the user adds it.
     init(hardware: Hardware) {
-        let initial = Profile("Untitled", mix: .demo(using: hardware))
+        self.init(starting: Profile("Untitled", mix: Mix(hardware: hardware)))
+    }
+
+    init(starting initial: Profile) {
         items = [initial]
         selected = initial.id
+    }
+
+    /// Nil if there are no profiles to use.
+    init?(items: [Profile], selected: UUID) {
+        guard let first = items.first else { return nil }
+        self.items = items
+        self.selected = items.contains { $0.id == selected } ? selected : first.id
     }
 
     private var index: Int {
@@ -74,81 +84,38 @@ struct Profiles: Equatable, Codable {
         select(next.id)
         items.removeAll { $0.id == previous }
     }
-
-    static let key = "MacMeeter.demoProfiles.v1"
-
-    static func load(from defaults: UserDefaults = .standard, hardware: Hardware) -> Self {
-        guard let data = defaults.data(forKey: key),
-              var saved = try? JSONDecoder().decode(Self.self, from: data),
-              saved.items.contains(where: { $0.id == saved.selected }) else { return Self(hardware: hardware) }
-        saved.updateHardware(hardware)
-        return saved
-    }
-
-    func save(to defaults: UserDefaults = .standard) {
-        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
-    }
 }
 
-/// Saves once edits pause, or every `maxDelay` while they don't, and before the app can quit or lose focus.
-@MainActor
-final class ProfileSaver {
-    private let defaults: UserDefaults
-    private let delay: Duration
-    private let maxDelay: Duration
-    private var pending: Profiles?
-    private var pendingSince: ContinuousClock.Instant?
-    private var task: Task<Void, Never>?
-    private var cancellables: Set<AnyCancellable> = []
+// MARK: Virtual microphones
 
-    init(
-        defaults: UserDefaults = .standard,
-        delay: Duration = .milliseconds(400),
-        maxDelay: Duration = .seconds(2),
-        center: NotificationCenter = .default
-    ) {
-        self.defaults = defaults
-        self.delay = delay
-        self.maxDelay = maxDelay
-        for name in [
-            NSApplication.willTerminateNotification,
-            NSApplication.willResignActiveNotification,
-            NSWindow.willCloseNotification
-        ] {
-            center.publisher(for: name)
-                .sink { [weak self] _ in
-                    // AppKit posts these on the main thread. Flush before returning, or quitting wins the race.
-                    MainActor.assumeIsolated { self?.flush() }
-                }
-                .store(in: &cancellables)
+extension Profiles {
+    /// Every virtual microphone any profile uses. Each stays published, silent, while another profile is active, so
+    /// apps recording from one stay connected through a switch. It goes away when no profile uses it.
+    /// The active profile's names win. A name used twice gets its profile's name added to tell them apart.
+    var endpoints: [Endpoint] {
+        var result: [Endpoint] = []
+        for profile in [current] + items.filter({ $0.id != selected }) {
+            for case let bus in profile.mix.virtualBuses {
+                guard case let .virtual(id) = bus, !result.contains(where: { $0.id == id }) else { continue }
+                let name = profile.mix.busMix(bus).name
+                let isTaken = result.contains { $0.name.matches(name) }
+                result.append(Endpoint(id: id, name: isTaken ? "\(name) (\(profile.name))" : name))
+            }
         }
+        return result
     }
 
-    func schedule(_ profiles: Profiles) {
-        let now = ContinuousClock.now
-        let started = pendingSince ?? now
-        pending = profiles
-        pendingSince = started
-        let remaining = maxDelay - (now - started)
-        if remaining <= .zero {
-            flush()
-            return
-        }
-        let wait = min(delay, remaining)
-        task?.cancel()
-        task = Task { [weak self] in
-            try? await Task.sleep(for: wait)
-            guard let self, !Task.isCancelled else { return }
-            self.flush()
-        }
+    var canAddEndpoint: Bool {
+        endpoints.count < VirtualAudio.limit
     }
 
-    func flush() {
-        task?.cancel()
-        task = nil
-        pendingSince = nil
-        guard let profiles = pending else { return }
-        pending = nil
-        profiles.save(to: defaults)
+    /// Microphones other profiles use and this one doesn't. Reusing one means apps needn't be set up again.
+    var reusableEndpoints: [Endpoint] {
+        endpoints.filter { !mix.virtualBuses.contains(.virtual($0.id)) }
+    }
+
+    /// Whether removing this output takes its microphone away from other apps.
+    func isLastUse(of bus: Bus) -> Bool {
+        !items.contains { $0.id != selected && $0.mix.virtualBuses.contains(bus) }
     }
 }

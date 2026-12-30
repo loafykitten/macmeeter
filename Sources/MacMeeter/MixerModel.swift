@@ -1,0 +1,238 @@
+import AppKit
+import AVFoundation
+import CoreAudio
+import MixerEngine
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// What the app needs from the audio engine. Tests record these calls instead of making sound.
+protocol EngineControl: AnyObject, Sendable {
+    func apply(_ plan: RoutePlan?, endpoints: [Endpoint])
+    func retry()
+    func setBufferFrames(_ frames: Int)
+    func shutDown(timeout: Double)
+}
+
+extension LiveEngine: EngineControl {}
+
+/// Frames per callback. Smaller buffers are heard sooner and leave less room for a busy Mac.
+enum Latency: Int, CaseIterable {
+    case low = 128, balanced = 256, safe = 512
+
+    var name: String {
+        switch self {
+        case .low: "Low"
+        case .balanced: "Balanced"
+        case .safe: "Safe"
+        }
+    }
+}
+
+/// Owns the profiles for as long as the app runs, whether or not its window is open. Every edit goes through
+/// `profiles`, which hands it to the saver and the engine as it happens.
+@MainActor
+@Observable
+final class MixerModel {
+    let isDemo: Bool
+    /// Nil in the demo, which makes no sound.
+    @ObservationIgnored private(set) var engine: (any EngineControl)?
+    @ObservationIgnored private(set) var meters: MeterStore?
+    @ObservationIgnored private let saver: ProfileSaver
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let readHardware: () throws -> Hardware
+    @ObservationIgnored private var applied: (plan: RoutePlan?, endpoints: [Endpoint])?
+    @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var askingForMicrophone = false
+
+    private var stored: Profiles
+    private(set) var report = LiveEngine.Report()
+    private(set) var isMixing: Bool
+    private(set) var latency: Latency
+    private(set) var runningApps: [AppInfo] = []
+    var notice: ProfileStore.Notice?
+
+    private static let mixingKey = "isMixing"
+    private static let latencyKey = "latency"
+
+    var profiles: Profiles {
+        get { stored }
+        set {
+            stored = newValue
+            saver.schedule(newValue)
+            applyToEngine()
+        }
+    }
+
+    /// Device loading is synchronous here on purpose. Loading later briefly showed a blank window.
+    init(
+        store: ProfileStore,
+        demo: Bool = false,
+        readHardware: @escaping () throws -> Hardware = Hardware.read,
+        center: NotificationCenter = .default
+    ) {
+        isDemo = demo
+        let hardware = (try? readHardware()) ?? Hardware()
+        let isNew = store.defaults.data(forKey: ProfileStore.key) == nil
+        if demo, isNew {
+            stored = .demo(hardware: hardware)
+        } else {
+            (stored, notice) = store.load(hardware: hardware)
+        }
+        saver = ProfileSaver(store: store, center: center)
+        defaults = store.defaults
+        self.readHardware = readHardware
+        isMixing = store.defaults.object(forKey: Self.mixingKey) as? Bool ?? true
+        latency = Latency(rawValue: store.defaults.integer(forKey: Self.latencyKey)) ?? .balanced
+        store.save(stored)
+    }
+
+    /// Start mixing for real. Call before showing a window, which looks different without live audio.
+    func startLiveAudio() {
+        let live = LiveEngine(bufferFrames: latency.rawValue) { [weak self] report in
+            Task { @MainActor in self?.receive(report) }
+        }
+        meters = MeterStore(hub: live.meters)
+        attach(live)
+    }
+
+    func attach(_ engine: any EngineControl) {
+        self.engine = engine
+        applyToEngine()
+        refreshApps()
+    }
+
+    /// Follow devices and apps as they come and go.
+    func watch() {
+        guard tasks.isEmpty else { return }
+        tasks.append(Task { [weak self] in
+            for await _ in Hardware.changes() {
+                self?.refreshDevices()
+            }
+        })
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            tasks.append(Task { [weak self] in
+                for await _ in workspace.notifications(named: name).map({ _ in }) {
+                    self?.refreshApps()
+                }
+            })
+        }
+        tasks.append(Task { [weak self] in
+            for await _ in workspace.notifications(named: NSWorkspace.didWakeNotification).map({ _ in }) {
+                self?.refreshDevices()
+                self?.engine?.retry()
+            }
+        })
+    }
+
+    func saveNow() {
+        saver.flush()
+    }
+
+    func backup(_ key: String) -> Data? {
+        defaults.data(forKey: key)
+    }
+
+    func shutDown() {
+        saver.flush()
+        engine?.shutDown(timeout: 2)
+    }
+
+    // MARK: Actions
+
+    func setMixing(_ mixing: Bool) {
+        isMixing = mixing
+        defaults.set(mixing, forKey: Self.mixingKey)
+        applyToEngine()
+    }
+
+    func setLatency(_ new: Latency) {
+        latency = new
+        defaults.set(new.rawValue, forKey: Self.latencyKey)
+        engine?.setBufferFrames(new.rawValue)
+    }
+
+    func retry() {
+        refreshDevices()
+        requestMicrophoneIfNeeded()
+        engine?.retry()
+    }
+
+    func refreshDevices() {
+        guard let devices = try? readHardware() else { return }
+        var updated = stored
+        updated.updateHardware(devices)
+        if updated != stored { profiles = updated }
+    }
+
+    /// Whether quitting now would make some app louder or move it to another output.
+    var quittingChangesPlayback: Bool {
+        !isDemo && isMixing && stored.mix.sources.contains { source in
+            !source.isInput && report.status.sources[source.rawValue] == .running
+        }
+    }
+
+    // MARK: Engine
+
+    private func applyToEngine() {
+        guard let engine else { return }
+        let plan = isMixing ? stored.mix.routePlan : nil
+        let endpoints = stored.endpoints
+        if let applied, applied.plan == plan, applied.endpoints == endpoints { return }
+        applied = (plan, endpoints)
+        engine.apply(plan, endpoints: endpoints)
+        requestMicrophoneIfNeeded()
+    }
+
+    /// Ask only once an input is really being sent somewhere.
+    private func requestMicrophoneIfNeeded() {
+        guard engine is LiveEngine, isMixing, stored.mix.usesMicrophone, !askingForMicrophone,
+              AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined else { return }
+        askingForMicrophone = true
+        Task {
+            _ = await AVCaptureDevice.requestAccess(for: .audio)
+            askingForMicrophone = false
+            engine?.retry()
+        }
+    }
+
+    /// Show what the engine says without treating it as an edit.
+    func receive(_ new: LiveEngine.Report) {
+        report = new
+        let session = Session(report: new, mix: stored.mix)
+        if session != stored.mix.session { stored.mix.session = session }
+    }
+
+    // MARK: Apps
+
+    /// Apps that could be added: anything with a window, and anything else that uses audio.
+    var addableApps: [AppInfo] {
+        (isDemo ? AppInfo.demo : runningApps).filter { stored.mix.channels[.app($0.bundleID)] == nil }
+    }
+
+    func refreshApps() {
+        guard !isDemo else { return }
+        let regular = NSWorkspace.shared.runningApplications.compactMap { app -> AppInfo? in
+            guard app.activationPolicy == .regular, let id = app.bundleIdentifier, id != Bundle.main.bundleIdentifier else {
+                return nil
+            }
+            return AppInfo(bundleID: id, name: app.localizedName ?? id)
+        }
+        Task {
+            // Asking about every audio process can take a few milliseconds, so keep it off the main thread.
+            let audible = await Task.detached {
+                ProcessDirectory().read().map { AppInfo(bundleID: $0.app.bundleID, name: $0.app.name) }
+            }.value
+            var seen: Set<String> = []
+            runningApps = (regular + audible).filter { seen.insert($0.bundleID).inserted }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+    }
+
+    /// Add an app that isn't open.
+    func addApp(at url: URL) {
+        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, id != Bundle.main.bundleIdentifier else { return }
+        let name = FileManager.default.displayName(atPath: url.path)
+        profiles.mix.add(AppInfo(bundleID: id, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name))
+    }
+}

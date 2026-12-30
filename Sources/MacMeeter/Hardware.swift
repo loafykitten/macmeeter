@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import MixerEngine
 
 /// A profile keeps the stable Core Audio UID and the last name seen, even while offline.
 struct Device: Identifiable, Codable, Equatable {
@@ -11,6 +12,23 @@ struct Device: Identifiable, Codable, Equatable {
 struct Hardware: Equatable {
     var inputs: [Device] = []
     var outputs: [Device] = []
+    /// What each input device calls its channels, by device UID. An empty name means it doesn't say.
+    var channelNames: [String: [String]] = [:]
+
+    /// A sensible first choice of channels. Interfaces with separate inputs start on the first one, because stereo
+    /// would put a microphone in one ear. Loopback channels carry the computer's own sound, so never start there.
+    func usualChannels(of device: Device) -> InputChannels? {
+        guard let names = channelNames[device.id], !names.isEmpty else { return nil }
+        let first = names.firstIndex { !Self.isLoopback($0) } ?? 0
+        guard names.count == 2, first == 0, !Self.isLoopback(names[1]) else { return .mono(first) }
+        let isPair = names.allSatisfy { $0.isEmpty || Int($0) != nil } ||
+            (names[0].localizedCaseInsensitiveContains("left") && names[1].localizedCaseInsensitiveContains("right"))
+        return isPair ? .stereo(0, 1) : .mono(0)
+    }
+
+    static func isLoopback(_ name: String) -> Bool {
+        name.localizedCaseInsensitiveContains("loopback") || name.localizedCaseInsensitiveContains("loop back")
+    }
 
     static func read() throws -> Self {
         let system = AudioHardwareSystem.shared
@@ -18,6 +36,7 @@ struct Hardware: Equatable {
         let defaultOutput = try? system.defaultOutputDevice?.id
         var inputs: [(priority: Int, device: Device)] = []
         var outputs: [(priority: Int, device: Device)] = []
+        var channelNames: [String: [String]] = [:]
         for device in try system.devices {
             guard let transport = try? device.transportType,
                   transport != kAudioDeviceTransportTypeVirtual,
@@ -27,7 +46,9 @@ struct Hardware: Equatable {
                   let name = try? device.name, !name.isEmpty else { continue }
 
             let item = Device(id: uid, name: name)
-            if (try? device.inputStreamConfiguration.contains { $0.mNumberChannels > 0 }) == true {
+            let inputChannels = ((try? device.inputStreamConfiguration) ?? []).reduce(0) { $0 + Int($1.mNumberChannels) }
+            if inputChannels > 0 {
+                channelNames[uid] = (1 ... inputChannels).map { channelName($0, on: device) }
                 let wireless = transport == kAudioDeviceTransportTypeContinuityCaptureWireless
                 inputs.append((device.id == defaultInput ? 0 : wireless ? 2 : 1, item))
             }
@@ -43,7 +64,17 @@ struct Hardware: Equatable {
             }
         }
         return Hardware(inputs: inputs.sorted { $0.priority < $1.priority }.map(\.device),
-                        outputs: outputs.sorted { $0.priority < $1.priority }.map(\.device))
+                        outputs: outputs.sorted { $0.priority < $1.priority }.map(\.device),
+                        channelNames: channelNames)
+    }
+
+    private static func channelName(_ channel: Int, on device: AudioHardwareDevice) -> String {
+        var address = PropertyAddress(kAudioObjectPropertyElementName, scope: kAudioObjectPropertyScopeInput,
+                                      element: AudioObjectPropertyElement(channel))
+        var name: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device.id, &address, 0, nil, &size, &name) == noErr else { return "" }
+        return (name?.takeRetainedValue() as String? ?? "").trimmed
     }
 
     /// Watch device arrivals and removals without opening any audio streams.

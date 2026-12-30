@@ -1,0 +1,139 @@
+import Foundation
+@testable import MacMeeter
+import MixerEngine
+import Synchronization
+import Testing
+
+private final class RecordingEngine: EngineControl {
+    struct Call {
+        let plan: RoutePlan?
+        let endpoints: [Endpoint]
+    }
+
+    let calls = Mutex<[Call]>([])
+
+    var last: Call? {
+        calls.withLock(\.last)
+    }
+
+    var count: Int {
+        calls.withLock(\.count)
+    }
+
+    func apply(_ plan: RoutePlan?, endpoints: [Endpoint]) {
+        calls.withLock { $0.append(Call(plan: plan, endpoints: endpoints)) }
+    }
+
+    func retry() {}
+    func setBufferFrames(_: Int) {}
+    func shutDown(timeout _: Double) {}
+}
+
+@MainActor
+private struct Rig {
+    let suite = "MacMeeterTests." + UUID().uuidString
+    let engine = RecordingEngine()
+    let model: MixerModel
+
+    init(_ profiles: Profiles = Profiles(hardware: .fixture)) throws {
+        let store = try ProfileStore(defaults: #require(UserDefaults(suiteName: suite)), preview: nil)
+        store.save(profiles)
+        model = MixerModel(store: store, readHardware: { .fixture }, center: NotificationCenter())
+        model.attach(engine)
+    }
+
+    func close() {
+        UserDefaults().removePersistentDomain(forName: suite)
+    }
+}
+
+@MainActor
+@Test func everyEditReachesTheEngineAtOnce() throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    #expect(rig.engine.last?.plan?.sources.isEmpty == true)
+    rig.model.profiles.mix.add(.music)
+    #expect(rig.engine.last?.plan?.sources.map(\.id) == [Source.music.rawValue])
+    for level in [10, 20, 30] {
+        rig.model.profiles.mix.setLevel(level, .music, .personal)
+        #expect(rig.engine.last?.plan?.outputs.first?.sends.first?.gain == Float(level) / 100)
+    }
+    let count = rig.engine.count
+    // Labels are not the engine's business.
+    rig.model.profiles.mix.customize(.personal, name: "Desk", icon: .mixer)
+    rig.model.profiles.rename("Renamed")
+    #expect(rig.engine.count == count)
+}
+
+@MainActor
+@Test func statusFromTheEngineIsNotAnEdit() throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    rig.model.profiles.mix.add(.music)
+    let count = rig.engine.count
+    var report = LiveEngine.Report()
+    report.status.sources = [Source.music.rawValue: .notRunning]
+    rig.model.receive(report)
+    #expect(rig.model.profiles.mix.unavailableReason(.music) == "Not running")
+    #expect(rig.engine.count == count)
+}
+
+@MainActor
+@Test func stoppingLastsAcrossLaunchesAndKeepsMicrophonesPublished() throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    rig.model.setMixing(false)
+    #expect(rig.engine.last?.plan == nil)
+    #expect(rig.engine.last?.endpoints.map(\.id) == ["primary"])
+    let store = try ProfileStore(defaults: #require(UserDefaults(suiteName: rig.suite)), preview: nil)
+    let next = MixerModel(store: store, readHardware: { .fixture }, center: NotificationCenter())
+    #expect(!next.isMixing)
+    rig.model.setMixing(true)
+    #expect(rig.engine.last?.plan != nil)
+}
+
+@MainActor
+@Test func switchingProfilesIsOneChange() throws {
+    var library = Profiles.demo(hardware: .fixture)
+    let first = library.selected
+    library.create("Second", copyCurrent: false)
+    let rig = try Rig(library)
+    defer { rig.close() }
+    let count = rig.engine.count
+    rig.model.profiles.select(first)
+    #expect(rig.engine.count == count + 1)
+    #expect(rig.engine.last?.plan == rig.model.profiles.mix.routePlan)
+    #expect(rig.engine.last?.plan?.sources.count == 5)
+}
+
+@MainActor
+@Test func noticesOfferAWayForward() throws {
+    let rig = try Rig(.demo(hardware: .fixture))
+    defer { rig.close() }
+    #expect(rig.model.notices.isEmpty)
+    var report = LiveEngine.Report()
+    report.status.isMixing = true
+    report.status.sources = [Source.music.rawValue: .noSignal, Source.chat.rawValue: .severalCopies(2)]
+    report.status.outputs = ["room": .failed("Another app has exclusive use of this device.")]
+    rig.model.receive(report)
+    #expect(rig.model.notices.map(\.id) == ["capture", "copies " + Source.chat.rawValue, "failed Studio Speakers"])
+    #expect(rig.model.notices.allSatisfy { !$0.actions.isEmpty })
+    rig.model.notices[1].actions[0].perform()
+    #expect(rig.engine.last?.plan?.sources.contains { $0.kind == .app(bundleID: "demo.chat", everyCopy: true) } == true)
+    rig.model.setMixing(false)
+    #expect(rig.model.notices.isEmpty)
+}
+
+@MainActor
+@Test func quittingWarnsOnlyWhenAnAppWouldChange() throws {
+    let rig = try Rig(.demo(hardware: .fixture))
+    defer { rig.close() }
+    #expect(!rig.model.quittingChangesPlayback)
+    var report = LiveEngine.Report()
+    report.status.sources = [Source.music.rawValue: .waiting, "input:usb": .running]
+    rig.model.receive(report)
+    #expect(!rig.model.quittingChangesPlayback)
+    report.status.sources[Source.music.rawValue] = .running
+    rig.model.receive(report)
+    #expect(rig.model.quittingChangesPlayback)
+}

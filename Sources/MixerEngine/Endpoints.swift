@@ -1,0 +1,67 @@
+import CoreAudio
+import Foundation
+import VirtualAudioDriver
+
+/// A virtual microphone other apps can pick. The identifier never changes, so renaming keeps apps connected.
+package struct Endpoint: Hashable {
+    package let id: String
+    package let name: String
+
+    package init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+package enum DriverState: Equatable {
+    case missing
+    case outdated(installed: String)
+    case ready
+
+    package static let currentVersion = MM_DRIVER_VERSION
+}
+
+/// Talks to the installed virtual audio driver. The mixer works without it.
+package enum VirtualAudio {
+    package static let limit = Int(MM_ENDPOINT_LIMIT)
+
+    package static var state: DriverState {
+        guard let plugIn else { return .missing }
+        guard let version: CFString = read(plugIn, kMacMeeterPropertyVersion) else { return .outdated(installed: "unknown") }
+        return version as String == MM_DRIVER_VERSION ? .ready : .outdated(installed: version as String)
+    }
+
+    /// Publish exactly these endpoints. Does nothing if they are already there.
+    package static func publish(_ endpoints: [Endpoint]) throws {
+        guard let plugIn else { return }
+        let wanted = endpoints.prefix(limit).map { [MM_ENDPOINT_ID_KEY: $0.id, MM_ENDPOINT_NAME_KEY: $0.name] }
+        let current: CFArray? = read(plugIn, kMacMeeterPropertyEndpoints)
+        if let current = current as? [[String: String]], current == wanted { return }
+        var address = PropertyAddress(kMacMeeterPropertyEndpoints)
+        var value = wanted as CFArray
+        let status = withUnsafePointer(to: &value) {
+            AudioObjectSetPropertyData(plugIn, &address, 0, nil, UInt32(MemoryLayout<CFArray>.size), $0)
+        }
+        if status != noErr { throw AudioHardwareError(status) }
+    }
+
+    /// Whether any app is recording from this endpoint.
+    package static func isInUse(_ id: String) -> Bool {
+        guard let device = try? AudioHardwareSystem.shared.device(forUID: MM_MICROPHONE_UID_PREFIX + id) else { return false }
+        return (try? device.isRunning) == true || (try? device.isRunningInAProcess) == true
+    }
+
+    private static var plugIn: AudioObjectID? {
+        guard let plugIn = try? AudioHardwareSystem.shared.plugin(forBundleID: MM_DRIVER_BUNDLE_ID),
+              plugIn.id != kAudioObjectUnknown else { return nil }
+        return plugIn.id
+    }
+
+    private static func read<Value: AnyObject>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Value? {
+        var address = PropertyAddress(selector)
+        var value: Unmanaged<Value>?
+        var size = UInt32(MemoryLayout<Unmanaged<Value>?>.size)
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr else { return nil }
+        return value?.takeRetainedValue()
+    }
+}

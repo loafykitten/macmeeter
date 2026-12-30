@@ -39,6 +39,20 @@ extension Bus {
     }
 }
 
+/// App icons, looked up once each.
+@MainActor
+enum AppIcons {
+    private static var icons: [String: NSImage] = [:]
+
+    static func icon(for bundleID: String) -> NSImage? {
+        if let icon = icons[bundleID] { return icon }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        icons[bundleID] = icon
+        return icon
+    }
+}
+
 struct SourceIcon: View {
     let source: Source
     let inputIcon: DeviceIcon?
@@ -50,18 +64,24 @@ struct SourceIcon: View {
         case .browser: ("globe", .blue)
         case .player: ("play.fill", .orange)
         case .gameApp: ("gamecontroller.fill", .purple)
-        default: (inputIcon?.rawValue ?? "waveform", Palette.track)
+        default: source.isInput ? (inputIcon?.rawValue ?? "waveform", Palette.track) : ("app.fill", .gray)
         }
     }
 
     var body: some View {
-        Image(systemName: tile.symbol)
-            .font(.system(size: 17, weight: .medium))
-            .foregroundStyle(source.isInput ? Color.primary.opacity(0.82) : .white)
-            .frame(width: 32, height: 32)
-            .background(tile.tint.gradient, in: RoundedRectangle(cornerRadius: 9))
-            .frame(width: 39, height: 39)
-            .accessibilityHidden(true)
+        Group {
+            if let bundleID = source.bundleID, let icon = AppIcons.icon(for: bundleID) {
+                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 38, height: 38)
+            } else {
+                Image(systemName: tile.symbol)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(source.isInput ? Color.primary.opacity(0.82) : .white)
+                    .frame(width: 32, height: 32)
+                    .background(tile.tint.gradient, in: RoundedRectangle(cornerRadius: 9))
+            }
+        }
+        .frame(width: 39, height: 39)
+        .accessibilityHidden(true)
     }
 }
 
@@ -74,7 +94,7 @@ struct MuteButton: View {
 
     var body: some View {
         let symbol = isMic ? "mic" : "speaker"
-        let action = (muted ? "Unmute " : "Mute ") + name + " in this mix preview"
+        let action = (muted ? "Unmute " : "Mute ") + name + " in this mix"
         Button(action: toggle) {
             Image(systemName: muted ? "\(symbol).slash.fill" : isMic ? "mic.fill" : "speaker.wave.2.fill")
                 .font(.system(size: 14, weight: .medium))

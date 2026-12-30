@@ -1,4 +1,5 @@
 import Foundation
+import MixerEngine
 
 // Everything a strip draws, as plain values. Strips compare these to skip redraws, so anything a strip
 // shows must be included here. Actions go through `LiveMix`, never through these snapshots.
@@ -19,6 +20,9 @@ struct SourceState: Equatable {
     let muted: Bool
     let unavailableReason: String?
     let stopped: Bool
+    /// The app is open but hasn't been captured yet.
+    let waiting: Bool
+    let replacement: Device?
     let animate: Bool
 
     init(source: Source, mix: Mix, animate: Bool) {
@@ -31,6 +35,8 @@ struct SourceState: Equatable {
         muted = channel?.muted == true
         unavailableReason = mix.unavailableReason(source)
         stopped = mix.session.stopped.contains(source)
+        waiting = mix.session.waiting.contains(source)
+        replacement = mix.possibleReplacement(for: source)
         self.animate = animate
     }
 }
@@ -81,22 +87,32 @@ struct OutputState: Equatable {
     let output: BusMix
     let connected: Bool
     let isMissingOutput: Bool
+    let problem: String?
+    let driver: DriverState
+    /// Whether removing this output takes its microphone away from other apps.
+    let isLastUse: Bool
+    let simulated: Bool
     let animate: Bool
     let compact: Bool
+    /// Only the demo draws from these. Listing them otherwise would redraw the output on every send change.
     let meterSends: [MeterSend]
     let deviceOptions: [OutputDeviceOption]
     let canRemovePhysical: Bool
 
-    init(bus: Bus, mix: Mix, animate: Bool, compact: Bool) {
+    init(bus: Bus, mix: Mix, animate: Bool, compact: Bool, isLastUse: Bool = false, simulated: Bool = true) {
         let output = mix.busMix(bus)
         let connected = mix.connected(bus)
         self.bus = bus
         self.output = output
         self.connected = connected
         isMissingOutput = output.device != nil && output.device?.id == mix.session.missingOutput?.id
+        problem = mix.session.outputProblems[bus]
+        driver = bus.isVirtual ? mix.session.driver : .ready
+        self.isLastUse = isLastUse
+        self.simulated = simulated
         self.animate = animate
         self.compact = compact
-        meterSends = connected && !output.muted
+        meterSends = simulated && connected && !output.muted
             ? mix.sources.compactMap { source in
                 let gain = mix.gain(source, bus)
                 return gain > 0 ? MeterSend(source: source, gain: gain) : nil

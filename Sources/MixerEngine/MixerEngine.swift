@@ -19,6 +19,7 @@ package final class MixerEngine {
     /// Whether any tap has delivered sound. Until one has, a denied permission would look the same as a quiet app,
     /// so taps listen without muting and their routes stay silent. A refusal then leaves apps playing normally.
     private var captureProven = false
+    private var reconciledAt = -Double.infinity
 
     private final class Capture {
         let unit: CaptureUnit
@@ -127,9 +128,11 @@ package final class MixerEngine {
     package func apply(_ new: RoutePlan) {
         status.refusal = new.problem
         guard new.problem == nil else { return }
+        let onlyLevels = isMixing && new.hasSameRoutes(as: plan)
         plan = new
         isMixing = true
-        reconcile()
+        // Dragging a slider lands here many times a second, so skip asking Core Audio about anything.
+        if onlyLevels { connect(plan) } else { reconcile() }
     }
 
     /// Close everything and hand each app its own playback back.
@@ -169,6 +172,7 @@ package final class MixerEngine {
             captureProven = sources.values.contains { runtime in
                 runtime.isApp && runtime.captures.contains { $0.heardAt != nil }
             }
+            if !captureProven, now - reconciledAt < 1 { return }
         }
         reconcile()
     }
@@ -188,8 +192,9 @@ package final class MixerEngine {
 
     private func reconcile() {
         let now = backend.now
+        reconciledAt = now
         let wanted = isMixing ? plan : RoutePlan()
-        let processes = backend.processes
+        let processes = isMixing ? backend.processes : []
 
         close(notIn: wanted, processes: processes, now: now)
         openOutputs(for: wanted, now: now)

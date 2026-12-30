@@ -55,8 +55,9 @@ import Testing
 
 @Test func newSourcesArePrivateByDefault() {
     var mix = Mix()
-    for source in Source.apps {
-        mix.add(source)
+    for app in AppInfo.demo {
+        let source = Source.app(app.bundleID)
+        mix.add(app)
         #expect(mix.send(source, .personal).enabled)
         #expect(!mix.send(source, .virtualMic).enabled)
         #expect(!mix.send(source, .room).enabled)

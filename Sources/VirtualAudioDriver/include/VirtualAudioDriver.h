@@ -7,7 +7,7 @@
 // Shared by the app and the driver.
 
 #define MM_APP_BUNDLE_ID "io.github.loafykitten.MacMeeter"
-#define MM_DRIVER_BUNDLE_ID MM_APP_BUNDLE_ID ".driver"
+#define MM_DRIVER_BUNDLE_ID "io.github.loafykitten.MacMeeter.driver"
 #define MM_DRIVER_VERSION "1.0"
 
 /// Each endpoint is two devices on one clock: a microphone any app can pick, and a hidden output only

@@ -61,6 +61,14 @@ package struct RoutePlan: Equatable {
         self.outputs = outputs
     }
 
+    /// Whether only levels differ, so nothing needs opening, closing or reconnecting.
+    package func hasSameRoutes(as other: RoutePlan) -> Bool {
+        sources == other.sources && outputs.elementsEqual(other.outputs) { new, old in
+            new.id == old.id && new.destination == old.destination && new.excluded == old.excluded &&
+                new.sends.elementsEqual(old.sends) { $0.source == $1.source }
+        }
+    }
+
     /// Why this plan can't be used, or nil. A bad plan is refused whole, so the last good mix keeps playing.
     package var problem: String? {
         let ids = sources.map(\.id)

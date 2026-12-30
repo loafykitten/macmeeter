@@ -51,6 +51,7 @@ struct OutputGroups: View {
     @Binding var physicalOffset: Int
     @Binding var virtualOffset: Int
     let sizes: Columns
+    let canAddVirtual: Bool
     let addVirtual: () -> Void
 
     var body: some View {
@@ -74,8 +75,9 @@ struct OutputGroups: View {
                 Button(action: addVirtual) {
                     Image(systemName: "plus.circle.fill").font(.system(size: 17))
                 }
+                .disabled(!canAddVirtual)
                 .accessibilityLabel("Add virtual output")
-                .help("Add virtual output")
+                .help(canAddVirtual ? "Add virtual output" : "Your profiles already use every virtual output available")
             }
             .padding(.horizontal, 12)
             .overlay(alignment: .leading) { Divider() }

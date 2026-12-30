@@ -1,12 +1,25 @@
+import MixerEngine
 import SwiftUI
 
-/// Precompute a short loop for the silent demo. Core Animation can play it without
-/// waking the SwiftUI view hierarchy for each meter on every frame.
+enum MeterKey: Hashable {
+    case source(Source)
+    case output(Bus)
+}
+
+extension EnvironmentValues {
+    /// Live levels, or nil in the demo.
+    @Entry var meterStore: MeterStore?
+}
+
+/// Live levels are drawn outside SwiftUI, so a moving meter never redraws its strip. The demo precomputes a short
+/// loop and lets Core Animation play it.
 struct Meter: NSViewRepresentable {
+    let key: MeterKey
     let color: Color
     let active: Bool
     let animate: Bool
     let sample: (Double) -> Double
+    @Environment(\.meterStore) private var store
 
     private static let samples = Int(MeterBar.loopDuration * 20)
     private static let restingTime = 1.2
@@ -17,12 +30,20 @@ struct Meter: NSViewRepresentable {
 
     func updateNSView(_ bar: MeterBar, context: Context) {
         let environment = context.environment
-        let running = animate && active && !environment.accessibilityReduceMotion
-        bar.configure(
+        bar.setColors(
             lit: color.resolve(in: environment).cgColor,
-            unlit: Palette.track.opacity(0.64).resolve(in: environment).cgColor,
-            values: running ? Self.loop(sample) : [active ? sample(Self.restingTime) : 0]
+            unlit: Palette.track.opacity(0.64).resolve(in: environment).cgColor
         )
+        if let store {
+            bar.follow(store, key: animate && active ? key : nil)
+        } else {
+            let running = animate && active && !environment.accessibilityReduceMotion
+            bar.loop(running ? Self.loop(sample) : [active ? sample(Self.restingTime) : 0])
+        }
+    }
+
+    static func dismantleNSView(_ bar: MeterBar, coordinator _: ()) {
+        bar.stopFollowing()
     }
 
     private static func loop(_ sample: (Double) -> Double) -> [Double] {
@@ -32,10 +53,17 @@ struct Meter: NSViewRepresentable {
 
 final class MeterBar: NSView {
     static let loopDuration = 6.0
+    /// The quietest level shown, in decibels below full scale.
+    static let floor = -60.0
 
     private let track = CAShapeLayer()
     private let signal = CAShapeLayer()
+    private let clip = CALayer()
     private var levels: [Double] = []
+    private weak var store: MeterStore?
+    private var key: MeterKey?
+    private var shown = 0.0
+    private var clippedUntil = 0.0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -45,6 +73,10 @@ final class MeterBar: NSView {
             bar.lineDashPattern = [3, 1]
             layer?.addSublayer(bar)
         }
+        signal.strokeEnd = 0
+        clip.backgroundColor = NSColor.systemRed.cgColor
+        clip.isHidden = true
+        layer?.addSublayer(clip)
         setAccessibilityElement(false)
     }
 
@@ -62,33 +94,151 @@ final class MeterBar: NSView {
         let line = CGMutablePath()
         line.move(to: CGPoint(x: 0, y: bounds.midY))
         line.addLine(to: CGPoint(x: bounds.width, y: bounds.midY))
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for bar in [track, signal] {
-            bar.frame = bounds
-            bar.path = line
+        withoutAnimation {
+            for bar in [track, signal] {
+                bar.frame = bounds
+                bar.path = line
+            }
+            // The last whole segment.
+            let end = Swift.max(0, (bounds.width / 4).rounded(.down) * 4 - 4)
+            clip.frame = CGRect(x: end, y: bounds.midY - 2.5, width: 3, height: 5)
         }
-        CATransaction.commit()
     }
 
-    func configure(lit: CGColor, unlit: CGColor, values: [Double]) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        track.strokeColor = unlit
-        signal.strokeColor = lit
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        store?.barsChanged()
+    }
+
+    func setColors(lit: CGColor, unlit: CGColor) {
+        withoutAnimation {
+            track.strokeColor = unlit
+            signal.strokeColor = lit
+        }
+    }
+
+    // MARK: Live
+
+    func follow(_ store: MeterStore, key: MeterKey?) {
+        guard key != self.key || store !== self.store else { return }
+        stopFollowing()
+        self.store = store
+        self.key = key
+        show(level: 0, elapsed: .infinity, now: 0)
+        if let key { store.add(self, for: key) }
+    }
+
+    func stopFollowing() {
+        store?.remove(self)
+        store = nil
+        key = nil
+    }
+
+    /// Rise at once and fall gradually, as a mixing desk does. A level over 1 went past full scale.
+    func show(level: Double, elapsed: Double, now: Double) {
+        let decibels = level > 0 ? 20 * log10(level) : -.infinity
+        let target = min(1, max(0, 1 - decibels / Self.floor))
+        let next = max(target, shown - elapsed * 0.6)
+        if level > 1 { clippedUntil = now + 1.5 }
+        let isClipped = now < clippedUntil
+        guard next != shown || clip.isHidden == isClipped else { return }
+        shown = next
+        withoutAnimation {
+            signal.strokeEnd = next
+            clip.isHidden = !isClipped
+        }
+    }
+
+    // MARK: Demo
+
+    func loop(_ values: [Double]) {
         guard values != levels else { return }
         levels = values
-        signal.removeAnimation(forKey: "demo")
-        signal.strokeEnd = values.first ?? 0
-        guard values.count > 1 else { return }
-        let animation = CAKeyframeAnimation(keyPath: "strokeEnd")
-        animation.values = values
-        animation.duration = Self.loopDuration
-        animation.repeatCount = .infinity
-        animation.calculationMode = .discrete
-        // A shared start time keeps every meter in phase, whenever it was configured.
-        animation.beginTime = 1
-        signal.add(animation, forKey: "demo")
+        withoutAnimation {
+            signal.removeAnimation(forKey: "demo")
+            signal.strokeEnd = values.first ?? 0
+            guard values.count > 1 else { return }
+            let animation = CAKeyframeAnimation(keyPath: "strokeEnd")
+            animation.values = values
+            animation.duration = Self.loopDuration
+            animation.repeatCount = .infinity
+            animation.calculationMode = .discrete
+            // A shared start time keeps every meter in phase, whenever it was configured.
+            animation.beginTime = 1
+            signal.add(animation, forKey: "demo")
+        }
+    }
+
+    private func withoutAnimation(_ change: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        change()
+        CATransaction.commit()
+    }
+}
+
+/// Reads the engine's levels 30 times a second while a meter is on screen, and not at all otherwise.
+@MainActor
+final class MeterStore {
+    private let hub: MeterHub
+    private var bars: [ObjectIdentifier: (bar: MeterBar, key: MeterKey)] = [:]
+    private var timer: Timer?
+    private var last = 0.0
+    private var observer: NSObjectProtocol?
+
+    init(hub: MeterHub) {
+        self.hub = hub
+        observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.barsChanged() }
+        }
+    }
+
+    isolated deinit {
+        timer?.invalidate()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    func add(_ bar: MeterBar, for key: MeterKey) {
+        bars[ObjectIdentifier(bar)] = (bar, key)
+        barsChanged()
+    }
+
+    func remove(_ bar: MeterBar) {
+        bars[ObjectIdentifier(bar)] = nil
+        barsChanged()
+    }
+
+    func barsChanged() {
+        let isVisible = bars.values.contains { $0.bar.window?.occlusionState.contains(.visible) == true }
+        if isVisible, timer == nil {
+            last = CACurrentMediaTime()
+            // Forget peaks from while nothing was on screen.
+            _ = hub.take()
+            let new = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.update() }
+            }
+            // Keep going while a slider is being dragged or a menu is open.
+            RunLoop.main.add(new, forMode: .common)
+            timer = new
+        } else if !isVisible {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+
+    func update() {
+        let now = CACurrentMediaTime()
+        let elapsed = now - last
+        last = now
+        let levels = hub.take()
+        for (bar, key) in bars.values {
+            let level = switch key {
+            case let .source(source): levels.sources[source.rawValue]
+            case let .output(bus): levels.outputs[bus.key]
+            }
+            bar.show(level: Double(level ?? 0), elapsed: elapsed, now: now)
+        }
     }
 }
