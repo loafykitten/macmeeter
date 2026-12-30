@@ -151,22 +151,9 @@ private final class HostedMixer {
     }
 }
 
+/// Two drags, away and back, before anything is redrawn.
 @MainActor
-@Test func twoLevelChangesBeforeRedrawReadLiveModel() async throws {
-    // Direct check on SendView's live level binding without rebuilding the view between edits.
-    var mix = Mix.demo(using: .fixture)
-    let liveMix = LiveMix(get: { mix }, update: { $0(&mix) })
-    let source = SourceState(source: .music, mix: mix, animate: false)
-    let state = SendState(source: source, bus: .personal, mix: mix, compact: false)
-    let binding = SendView(state: state, liveMix: liveMix) {}.levelBinding
-    #expect(binding.wrappedValue == 65)
-    binding.wrappedValue += 1
-    binding.wrappedValue += 1
-    #expect(mix.send(.music, .personal).level == 67)
-    binding.wrappedValue = 65
-    #expect(mix.send(.music, .personal).level == 65)
-
-    // End-to-end UI check: two drags (away and back) in MixerView before any redraw.
+@Test func twoLevelChangesBeforeRedrawBothCount() async throws {
     let suite = "MacMeeterTests." + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
@@ -191,18 +178,4 @@ private final class HostedMixer {
 
     let back = try #require(savedLevel(in: defaults))
     #expect(back > 50)
-}
-
-@MainActor
-@Test func outputLevelBindingReadsLiveModelBeforeRedraw() {
-    var mix = Mix.demo(using: .fixture)
-    let liveMix = LiveMix(get: { mix }, update: { $0(&mix) })
-    let state = OutputState(bus: .personal, mix: mix, animate: true, compact: false)
-    let binding = OutputView(state: state, liveMix: liveMix) {}.levelBinding
-    #expect(binding.wrappedValue == 85)
-    binding.wrappedValue += 1
-    binding.wrappedValue += 1
-    #expect(mix.busMix(.personal).level == 87)
-    binding.wrappedValue = 85
-    #expect(mix.busMix(.personal).level == 85)
 }

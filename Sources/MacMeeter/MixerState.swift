@@ -7,7 +7,6 @@ import MixerEngine
 /// Lets a view that skips redraws still read and change the current mix. A `Binding` property would
 /// make it redraw on every edit.
 struct LiveMix {
-    let get: () -> Mix
     let update: ((inout Mix) -> Void) -> Void
 }
 

@@ -46,7 +46,10 @@ final class MixerModel {
     @ObservationIgnored private var hardwareTask: Task<Void, Never>?
     @ObservationIgnored private var askingForMicrophone = false
 
-    private var stored: Profiles
+    @ObservationIgnored private var stored: Profiles
+    @ObservationIgnored private var sliders: [LevelKey: [WeakSlider]] = [:]
+    /// Goes up when the window has to redraw.
+    private var revision = 0
     /// Nil until the engine has looked at this Mac.
     private(set) var report: LiveEngine.Report?
     private(set) var isMixing: Bool
@@ -58,9 +61,14 @@ final class MixerModel {
     private static let latencyKey = "latency"
 
     var profiles: Profiles {
-        get { stored }
+        get {
+            _ = revision
+            return stored
+        }
         set {
             stored = newValue
+            revision &+= 1
+            showAllLevels()
             // What the last report means depends on the mix it is shown in.
             showReport()
             saver.schedule(newValue)
@@ -227,7 +235,10 @@ final class MixerModel {
     private func showReport() {
         guard let report else { return }
         let session = Session(report: report, mix: stored.mix)
-        if session != stored.mix.session { stored.mix.session = session }
+        if session != stored.mix.session {
+            stored.mix.session = session
+            revision &+= 1
+        }
     }
 
     // MARK: Apps
@@ -266,4 +277,53 @@ final class MixerModel {
         let name = FileManager.default.displayName(atPath: url.path)
         profiles.mix.add(AppInfo(bundleID: id, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name))
     }
+}
+
+// MARK: Levels
+
+/// A slider moves many times a second, so its level goes straight to the sliders that show it. Everything else redraws
+/// the
+/// window.
+extension MixerModel {
+    func level(_ key: LevelKey) -> Int {
+        switch key {
+        case let .send(source, bus): stored.mix.send(source, bus).level
+        case let .output(bus): stored.mix.busMix(bus).level
+        }
+    }
+
+    func setLevel(_ level: Int, for key: LevelKey) {
+        let wasZero = self.level(key) == 0
+        switch key {
+        case let .send(source, bus): stored.mix.setLevel(level, source, bus)
+        case let .output(bus): stored.mix.setOutputLevel(level, bus)
+        }
+        showLevels(for: key)
+        // What an output carries leaves out sources at 0%, and the demo's meters follow every level.
+        if isDemo || wasZero != (self.level(key) == 0) { revision &+= 1 }
+        saver.schedule(stored)
+        applyToEngine()
+    }
+
+    func add(_ slider: LevelSliderView, for key: LevelKey) {
+        sliders[key, default: []].append(WeakSlider(view: slider))
+    }
+
+    func remove(_ slider: LevelSliderView, for key: LevelKey) {
+        sliders[key]?.removeAll { $0.view == nil || $0.view === slider }
+    }
+
+    private func showLevels(for key: LevelKey) {
+        for slider in sliders[key] ?? [] {
+            slider.view?.show(level(key))
+        }
+    }
+
+    private func showAllLevels() {
+        sliders.keys.forEach(showLevels)
+    }
+}
+
+struct WeakSlider {
+    weak var view: LevelSliderView?
 }

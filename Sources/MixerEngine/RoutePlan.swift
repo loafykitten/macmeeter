@@ -77,24 +77,47 @@ package struct RoutePlan: Equatable {
 
     /// Why this plan can't be used, or nil. A bad plan is refused whole, so the last good mix keeps playing.
     package var problem: String? {
-        let ids = sources.map(\.id)
-        if Set(ids).count != ids.count { return "The same source is listed twice." }
-        if Set(outputs.map(\.id)).count != outputs.count || Set(outputs.map(\.destination)).count != outputs.count {
-            return "Two outputs share one device."
+        var sourceIDs = Set<String>(minimumCapacity: sources.count)
+        for source in sources where !sourceIDs.insert(source.id).inserted {
+            return "The same source is listed twice."
         }
-        let physical = outputs.filter { if case .device = $0.destination { true } else { false } }
-        if physical.count > Self.outputLimit { return "A profile can use up to three physical outputs." }
+        var outputIDs = Set<String>(minimumCapacity: outputs.count)
+        var destinations = Set<Destination>(minimumCapacity: outputs.count)
+        var physical = 0
         for output in outputs {
-            if output.sends.contains(where: { !ids.contains($0.source) }) { return "A send has no source." }
-            if output.sends.contains(where: { output.excluded.contains($0.source) }) {
-                return "An excluded source has a send."
+            if !outputIDs.insert(output.id).inserted || !destinations.insert(output.destination).inserted {
+                return "Two outputs share one device."
             }
-            if Set(output.sends.map(\.source)).count != output.sends
-                .count { return "A source has two sends to one output." }
-            let gains = output.sends.map(\.gain) + [output.gain]
-            if gains.contains(where: { !(0 ... 1).contains($0) }) { return "A level is out of range." }
+            if case .device = output.destination { physical += 1 }
+        }
+        if physical > Self.outputLimit { return "A profile can use up to three physical outputs." }
+        for output in outputs {
+            if let message = Self.outputProblem(output, sourceIDs: sourceIDs) { return message }
         }
         return nil
+    }
+
+    /// Fast validation when `hasSameRoutes(as:)` already matched a valid plan: only levels can differ.
+    var gainsProblem: String? {
+        for output in outputs {
+            if !(0 ... 1).contains(output.gain) { return "A level is out of range." }
+            for send in output.sends where !(0 ... 1).contains(send.gain) {
+                return "A level is out of range."
+            }
+        }
+        return nil
+    }
+
+    private static func outputProblem(_ output: Output, sourceIDs: Set<String>) -> String? {
+        var seenSends = Set<String>(minimumCapacity: output.sends.count)
+        var badGain = !(0 ... 1).contains(output.gain)
+        for send in output.sends {
+            if !sourceIDs.contains(send.source) { return "A send has no source." }
+            if output.excluded.contains(send.source) { return "An excluded source has a send." }
+            if !seenSends.insert(send.source).inserted { return "A source has two sends to one output." }
+            if !(0 ... 1).contains(send.gain) { badGain = true }
+        }
+        return badGain ? "A level is out of range." : nil
     }
 }
 

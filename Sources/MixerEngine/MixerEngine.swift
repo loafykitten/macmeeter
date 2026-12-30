@@ -23,6 +23,7 @@ package final class MixerEngine {
     var proven: Set<String> = []
     var reconciledAt = -Double.infinity
     var routesMade = 0
+    var metersDirty = true
     private var outputsOpened = 0
 
     package init(backend: AudioBackend) {
@@ -32,18 +33,25 @@ package final class MixerEngine {
     // MARK: Control
 
     package func apply(_ new: RoutePlan) {
-        status.refusal = new.problem
-        guard new.problem == nil else { return }
         let onlyLevels = isMixing && new.hasSameRoutes(as: plan)
+        let problem = onlyLevels ? new.gainsProblem : new.problem
+        status.refusal = problem
+        guard problem == nil else { return }
         plan = new
         isMixing = true
         // Dragging a slider lands here many times a second, so skip asking Core Audio about anything.
-        if onlyLevels { connect(plan) } else { reconcile() }
+        if onlyLevels {
+            connect(plan)
+        } else {
+            metersDirty = true
+            reconcile()
+        }
     }
 
     /// Close everything and hand each app its own playback back.
     package func stop() {
         isMixing = false
+        metersDirty = true
         reconcile()
     }
 
@@ -131,111 +139,6 @@ package final class MixerEngine {
         return OutputStatistics(id: runtime.opened, mixer: mm_output_get_stats(unit.mixer), routes: routes)
     }
 
-    // MARK: Reconciling
-
-    private func reconcile() {
-        let now = backend.now
-        reconciledAt = now
-        let wanted = isMixing ? plan : RoutePlan()
-        restrict(to: wanted)
-        let isMuting = sources.values.contains { $0.isApp && $0.captures.contains(where: \.isLive) }
-        if isMixing, isMuting || !proven.isEmpty, backend.captureAllowed == false { releaseApps() }
-        let processes = isMixing ? backend.processes : []
-        let useful = usefulDestinations(in: wanted, processes: processes)
-        observeCaptures(now: now)
-
-        close(notIn: wanted, useful: useful, processes: processes, now: now)
-        openOutputs(useful, now: now)
-        openCaptures(for: wanted, processes: processes, now: now)
-        connect(wanted)
-        publishMeters(wanted)
-        status.isMixing = isMixing
-        status.outputs = Dictionary(uniqueKeysWithValues: wanted.outputs.map {
-            ($0.id, state(of: $0.destination, isUseful: useful.contains($0.destination)))
-        })
-        status.sources = Dictionary(uniqueKeysWithValues: wanted.sources.map {
-            ($0.id, sources[$0.id]?.state ?? .idle)
-        })
-    }
-
-    private func observeCaptures(now: Double) {
-        for runtime in sources.values {
-            runtime.captures.forEach { $0.observe(now: now) }
-        }
-    }
-
-    /// Connected outputs that something could be heard on. An open device uses power, and wakes displays and
-    /// headphones, so leave the rest closed.
-    private func usefulDestinations(in wanted: RoutePlan, processes: [AudioProcess]) -> Set<RoutePlan.Destination> {
-        let apps = Set(processes.map(\.app.bundleID))
-        let present = Set(wanted.sources.filter { source in
-            switch source.kind {
-            case let .app(bundleID, _): apps.contains(bundleID)
-            case let .input(uid, _): backend.microphoneAllowed && backend.isConnected(input: uid)
-            }
-        }.map(\.id))
-        return Set(wanted.outputs.filter { output in
-            output.sends.contains { present.contains($0.source) } && backend.isConnected(output.destination)
-        }.map(\.destination))
-    }
-
-    private func close(
-        notIn wanted: RoutePlan,
-        useful: Set<RoutePlan.Destination>,
-        processes: [AudioProcess],
-        now: Double
-    ) {
-        let closingOutputs = outputs.filter { destination, runtime in
-            guard useful.contains(destination) else { return true }
-            return runtime.unit.map { !$0.isHealthy || isStalled(runtime, unit: $0, now: now) } ?? false
-        }
-        let kinds = Dictionary(uniqueKeysWithValues: wanted.sources.map { ($0.id, $0.kind) })
-        let closing = capturesToClose(in: wanted, without: Set(closingOutputs.keys), processes: processes, now: now)
-        if closingOutputs.isEmpty, closing.isEmpty {
-            sources = sources.filter { kinds[$0.key] != nil }
-            return
-        }
-
-        remove(captures: closing, outputs: Set(closingOutputs.keys))
-        for (destination, runtime) in closingOutputs {
-            runtime.unit?.close()
-            runtime.unit = nil
-            if !useful.contains(destination) { outputs[destination] = nil }
-        }
-        for (id, runtime) in sources {
-            runtime.captures = runtime.captures.filter { capture in
-                guard closing.contains(ObjectIdentifier(capture)) else { return true }
-                capture.unit.close()
-                return false
-            }
-            if kinds[id] == nil { sources[id] = nil }
-        }
-    }
-
-    private func capturesToClose(in wanted: RoutePlan, without closingOutputs: Set<RoutePlan.Destination>,
-                                 processes: [AudioProcess], now: Double) -> Set<ObjectIdentifier> {
-        // By app as well as by process, because the audio server reuses its numbers when it restarts.
-        let running = Dictionary(grouping: processes, by: \.app.bundleID).mapValues { Set($0.map(\.id)) }
-        let everyone = Set(processes.map(\.id))
-        let kinds = Dictionary(uniqueKeysWithValues: wanted.sources.map { ($0.id, $0.kind) })
-        var result: Set<ObjectIdentifier> = []
-        for (id, runtime) in sources {
-            for capture in runtime.captures {
-                let keep = switch runtime.kind {
-                case let .app(bundleID, _):
-                    // Some of its processes may have quit, but none may have turned into another app's.
-                    !capture.processes.isDisjoint(with: running[bundleID] ?? []) &&
-                        capture.processes.isDisjoint(with: everyone.subtracting(running[bundleID] ?? []))
-                case let .input(uid, _):
-                    backend.isConnected(input: uid) && backend.microphoneAllowed && capture.unit.isHealthy &&
-                        now - capture.advancedAt <= 3 && isNeeded(id, in: wanted, ignoring: closingOutputs)
-                }
-                if kinds[id] != runtime.kind || !keep { result.insert(ObjectIdentifier(capture)) }
-            }
-        }
-        return result
-    }
-
     /// Fade out everything that uses these, then disconnect it. Other routes carry on.
     func remove(captures: Set<ObjectIdentifier>, outputs closing: Set<RoutePlan.Destination>) {
         var fading: [() -> Bool] = []
@@ -252,41 +155,12 @@ package final class MixerEngine {
         }
         waitUntil { fading.allSatisfy { $0() } }
         // Meters read these units from another thread. Take them away first.
+        metersDirty = true
         publishMeters(RoutePlan())
         for (destination, runtime) in outputs {
             let kept = closing.contains(destination)
                 ? [] : runtime.routes.filter { !captures.contains(ObjectIdentifier($0.capture)) }
             setRoutes(kept, on: runtime)
-        }
-    }
-
-    private func isStalled(_ runtime: OutputRuntime, unit: OutputUnit, now: Double) -> Bool {
-        let callbacks = mm_output_get_stats(unit.mixer).callbacks
-        if callbacks != runtime.callbacks {
-            runtime.callbacks = callbacks
-            runtime.advancedAt = now
-        }
-        return now - runtime.advancedAt > 3
-    }
-
-    private func openOutputs(_ useful: Set<RoutePlan.Destination>, now: Double) {
-        for destination in useful {
-            let runtime = outputs[destination] ?? OutputRuntime()
-            outputs[destination] = runtime
-            guard runtime.unit == nil, runtime.retry.isDue(at: now) else { continue }
-            do {
-                let unit = try backend.openOutput(destination)
-                // Levels are set on each route. This one is only for fading out when it closes.
-                mm_output_set_gain(unit.mixer, 1)
-                runtime.unit = unit
-                runtime.opened = outputsOpened
-                outputsOpened += 1
-                runtime.callbacks = 0
-                runtime.advancedAt = now
-                runtime.retry.reset()
-            } catch {
-                runtime.retry.failed(error, at: now)
-            }
         }
     }
 
@@ -296,6 +170,164 @@ package final class MixerEngine {
         wanted.outputs.contains { output in
             output.sends.contains { $0.source == source } && !closing.contains(output.destination) &&
                 outputs[output.destination]?.unit != nil
+        }
+    }
+}
+
+// MARK: Reconciling
+
+private extension MixerEngine {
+    func reconcile() {
+        let now = backend.now
+        reconciledAt = now
+        let wanted = isMixing ? plan : RoutePlan()
+        restrict(to: wanted)
+        let isMuting = sources.values.contains { $0.isApp && $0.captures.contains(where: \.isLive) }
+        if isMixing, isMuting || !proven.isEmpty, backend.captureAllowed == false { releaseApps() }
+        let processes = isMixing ? backend.processes : []
+        var byApp: [String: [AudioProcess]] = [:]
+        var processApp: [AudioObjectID: String] = [:]
+        byApp.reserveCapacity(processes.count)
+        processApp.reserveCapacity(processes.count)
+        for process in processes {
+            byApp[process.app.bundleID, default: []].append(process)
+            processApp[process.id] = process.app.bundleID
+        }
+        let useful = usefulDestinations(in: wanted, apps: byApp)
+        observeCaptures(now: now)
+
+        close(notIn: wanted, useful: useful, processApp: processApp, now: now)
+        openOutputs(useful, now: now)
+        openCaptures(for: wanted, processesByApp: byApp, now: now)
+        connect(wanted)
+        if metersDirty {
+            publishMeters(wanted)
+            metersDirty = false
+        }
+        status.isMixing = isMixing
+        var outputStates: [String: EngineStatus.OutputState] = [:]
+        outputStates.reserveCapacity(wanted.outputs.count)
+        for output in wanted.outputs {
+            outputStates[output.id] = state(of: output.destination, isUseful: useful.contains(output.destination))
+        }
+        status.outputs = outputStates
+        var sourceStates: [String: EngineStatus.SourceState] = [:]
+        sourceStates.reserveCapacity(wanted.sources.count)
+        for source in wanted.sources {
+            sourceStates[source.id] = sources[source.id]?.state ?? .idle
+        }
+        status.sources = sourceStates
+    }
+
+    func observeCaptures(now: Double) {
+        for runtime in sources.values {
+            runtime.captures.forEach { $0.observe(now: now) }
+        }
+    }
+
+    /// Connected outputs that something could be heard on. An open device uses power, and wakes displays and
+    /// headphones, so leave the rest closed.
+    func usefulDestinations(
+        in wanted: RoutePlan,
+        apps: [String: [AudioProcess]]
+    ) -> Set<RoutePlan.Destination> {
+        var present = Set<String>(minimumCapacity: wanted.sources.count)
+        for source in wanted.sources {
+            let available = switch source.kind {
+            case let .app(bundleID, _): apps[bundleID] != nil
+            case let .input(uid, _): backend.microphoneAllowed && backend.isConnected(input: uid)
+            }
+            if available { present.insert(source.id) }
+        }
+        var result = Set<RoutePlan.Destination>(minimumCapacity: wanted.outputs.count)
+        for output in wanted.outputs
+            where output.sends.contains(where: { present.contains($0.source) }) &&
+            backend.isConnected(output.destination) {
+            result.insert(output.destination)
+        }
+        return result
+    }
+
+    func outputsToClose(
+        useful: Set<RoutePlan.Destination>,
+        now: Double
+    ) -> [RoutePlan.Destination: OutputRuntime] {
+        var result: [RoutePlan.Destination: OutputRuntime] = [:]
+        for (destination, runtime) in outputs {
+            let shouldClose = !useful.contains(destination) ||
+                (runtime.unit.map { !$0.isHealthy || isStalled(runtime, unit: $0, now: now) } ?? false)
+            if shouldClose { result[destination] = runtime }
+        }
+        return result
+    }
+
+    func close(
+        notIn wanted: RoutePlan,
+        useful: Set<RoutePlan.Destination>,
+        processApp: [AudioObjectID: String],
+        now: Double
+    ) {
+        let closingOutputs = outputsToClose(useful: useful, now: now)
+        var kinds: [String: RoutePlan.Kind] = [:]
+        kinds.reserveCapacity(wanted.sources.count)
+        for source in wanted.sources {
+            kinds[source.id] = source.kind
+        }
+        let closingKeys = closingOutputs.isEmpty ? Set<RoutePlan.Destination>() : Set(closingOutputs.keys)
+        let closing = capturesToClose(in: wanted, kinds: kinds, without: closingKeys, processApp: processApp, now: now)
+        if closingOutputs.isEmpty, closing.isEmpty {
+            if sources.count != kinds.count || sources.keys.contains(where: { kinds[$0] == nil }) {
+                sources = sources.filter { kinds[$0.key] != nil }
+                metersDirty = true
+            }
+            return
+        }
+
+        metersDirty = true
+        remove(captures: closing, outputs: closingKeys)
+        for (destination, runtime) in closingOutputs {
+            runtime.unit?.close()
+            runtime.unit = nil
+            if !useful.contains(destination) { outputs[destination] = nil }
+        }
+        for (id, runtime) in sources {
+            runtime.captures = runtime.captures.filter { capture in
+                guard closing.contains(ObjectIdentifier(capture)) else { return true }
+                capture.unit.close()
+                return false
+            }
+            if kinds[id] == nil { sources[id] = nil }
+        }
+    }
+
+    func isStalled(_ runtime: OutputRuntime, unit: OutputUnit, now: Double) -> Bool {
+        let callbacks = mm_output_get_stats(unit.mixer).callbacks
+        if callbacks != runtime.callbacks {
+            runtime.callbacks = callbacks
+            runtime.advancedAt = now
+        }
+        return now - runtime.advancedAt > 3
+    }
+
+    func openOutputs(_ useful: Set<RoutePlan.Destination>, now: Double) {
+        for destination in useful {
+            let runtime = outputs[destination] ?? OutputRuntime()
+            outputs[destination] = runtime
+            guard runtime.unit == nil, runtime.retry.isDue(at: now) else { continue }
+            do {
+                let unit = try backend.openOutput(destination)
+                // Levels are set on each route. This one is only for fading out when it closes.
+                mm_output_set_gain(unit.mixer, 1)
+                runtime.unit = unit
+                metersDirty = true
+                runtime.opened = outputsOpened
+                outputsOpened += 1
+                runtime.callbacks = 0
+                runtime.advancedAt = now
+                runtime.retry.reset()
+            } catch {
+                runtime.retry.failed(error, at: now)
+            }
         }
     }
 }

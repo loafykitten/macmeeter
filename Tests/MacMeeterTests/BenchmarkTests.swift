@@ -78,6 +78,18 @@ struct InterfaceBenchmarks {
         }
         report("update-26-meters", times, "µs")
     }
+
+    @Test func openWindow() throws {
+        var times: [Double] = []
+        for _ in 0 ..< 15 {
+            let start = ContinuousClock.now
+            let rig = try BenchmarkRig(sources: 21)
+            rig.draw()
+            times.append((ContinuousClock.now - start).milliseconds)
+            rig.close()
+        }
+        report("open-window-21-sources", times, "ms")
+    }
 }
 
 private func report(_ name: String, _ times: [Double], _ unit: String) {

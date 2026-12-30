@@ -87,11 +87,16 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
 // MARK: Limiter
 
 #define MM_LOOKAHEAD 48u
+#define MM_LIMITER_DEQUE 64u // power of two > MM_LOOKAHEAD + 1
 
 typedef struct {
     float history[2][MM_LOOKAHEAD + MM_MAX_BLOCK];
-    float required[MM_LOOKAHEAD + 1];
     float envelope[MM_LOOKAHEAD + 1];
+    uint64_t min_pos[MM_LIMITER_DEQUE];
+    float min_val[MM_LIMITER_DEQUE];
+    uint64_t sample;
+    uint32_t min_head;
+    uint32_t min_tail;
     uint32_t index;
     uint32_t engaged;
     float gain;
