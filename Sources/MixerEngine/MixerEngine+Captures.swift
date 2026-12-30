@@ -3,7 +3,7 @@ import Foundation
 import MixerKernel
 
 extension MixerEngine {
-    func openCaptures(for wanted: RoutePlan, processes: [AudioProcess], now: Double) {
+    func openCaptures(for wanted: RoutePlan, processesByApp: [String: [AudioProcess]], now: Double) {
         for source in wanted.sources {
             let runtime = sources[source.id] ?? SourceRuntime(id: source.id, kind: source.kind)
             runtime.kind = source.kind
@@ -12,7 +12,7 @@ extension MixerEngine {
                 openTaps(
                     for: runtime,
                     everyCopy: everyCopy,
-                    processes: processes.filter { $0.app.bundleID == bundleID },
+                    processes: processesByApp[bundleID] ?? [],
                     now: now
                 )
             }
@@ -34,25 +34,26 @@ extension MixerEngine {
             runtime.state = .notRunning
             return
         }
-        let copies = Set(processes.compactMap(\.app.url)).count
-        guard copies < 2 || everyCopy else {
-            // Which copy the user meant is a guess, so leave them all alone until the user says.
-            close(runtime.captures, of: runtime)
-            runtime.state = .severalCopies(copies)
-            return
+        if !everyCopy, processes.count > 1 {
+            let copies = Set(processes.compactMap(\.app.url)).count
+            if copies >= 2 {
+                // Which copy the user meant is a guess, so leave them all alone until the user says.
+                close(runtime.captures, of: runtime)
+                runtime.state = .severalCopies(copies)
+                return
+            }
         }
-        let playing = Set(processes.filter(\.isPlaying).map(\.id))
         for capture in runtime.captures {
-            let isPlaying = !capture.processes.isDisjoint(with: playing)
+            let isPlaying = processes.contains { $0.isPlaying && capture.processes.contains($0.id) }
             capture.history.playingSince = isPlaying ? capture.history.playingSince ?? now : nil
         }
 
         if runtime.captures.contains(where: { $0.heardAt != nil }) { proven.insert(runtime.id) }
         let isLive = proven.contains(runtime.id)
-        let ids = Set(processes.map(\.id))
         for old in runtime.captures where runtime.retry.isDue(at: now) {
             let isStuck = needsReplacing(old, runtime, now: now)
             guard isStuck || old.isLive != isLive else { continue }
+            let ids = Set(processes.map(\.id))
             let isOpen = openTap(on: old.processes.intersection(ids), for: runtime, muting: isLive, replacing: old,
                                  now: now)
             if isStuck, isOpen {
@@ -61,8 +62,10 @@ extension MixerEngine {
             }
         }
         // A tap can't change which processes it covers, so new ones get their own.
-        let covered = runtime.captures.reduce(into: Set()) { $0.formUnion($1.processes) }
-        let uncovered = ids.subtracting(covered)
+        var uncovered: Set<AudioObjectID> = []
+        for process in processes where !runtime.captures.contains(where: { $0.processes.contains(process.id) }) {
+            uncovered.insert(process.id)
+        }
         if !uncovered.isEmpty, runtime.retry.isDue(at: now) {
             openTap(on: uncovered, for: runtime, muting: isLive, replacing: nil, now: now)
         }
@@ -77,6 +80,7 @@ extension MixerEngine {
             runtime.retry.reset()
             runtime.captures.append(Capture(unit: unit, processes: processes, isLive: muting,
                                             history: old?.history ?? TapHistory(), now: now))
+            metersDirty = true
             guard let old else { return true }
             // The new tap is open before the old one closes, so the app is never heard twice or let go.
             connect(plan)
@@ -142,6 +146,7 @@ extension MixerEngine {
             do {
                 let unit = try backend.openInput(uid: uid, channels: channels)
                 runtime.captures = [Capture(unit: unit, isLive: true, now: now)]
+                metersDirty = true
                 runtime.retry.reset()
             } catch {
                 runtime.retry.failed(error, at: now)
@@ -167,5 +172,52 @@ extension MixerEngine {
         remove(captures: ids, outputs: [])
         captures.forEach { $0.unit.close() }
         runtime.captures.removeAll { ids.contains(ObjectIdentifier($0)) }
+    }
+
+    func capturesToClose(
+        in wanted: RoutePlan,
+        kinds: [String: RoutePlan.Kind],
+        without closingOutputs: Set<RoutePlan.Destination>,
+        processApp: [AudioObjectID: String],
+        now: Double
+    ) -> Set<ObjectIdentifier> {
+        // By app as well as by process, because the audio server reuses its numbers when it restarts.
+        var result: Set<ObjectIdentifier> = []
+        for (id, runtime) in sources {
+            let kindMatches = kinds[id] == runtime.kind
+            for capture in runtime.captures {
+                if !kindMatches {
+                    result.insert(ObjectIdentifier(capture))
+                    continue
+                }
+                let keep = switch runtime.kind {
+                case let .app(bundleID, _):
+                    // Some of its processes may have quit, but none may have turned into another app's.
+                    Self.captureBelongs(capture.processes, to: bundleID, in: processApp)
+                case let .input(uid, _):
+                    backend.isConnected(input: uid) && backend.microphoneAllowed && capture.unit.isHealthy &&
+                        now - capture.advancedAt <= 3 && isNeeded(id, in: wanted, ignoring: closingOutputs)
+                }
+                if !keep { result.insert(ObjectIdentifier(capture)) }
+            }
+        }
+        return result
+    }
+
+    private static func captureBelongs(
+        _ processes: Set<AudioObjectID>,
+        to bundleID: String,
+        in processApp: [AudioObjectID: String]
+    ) -> Bool {
+        var hasOwn = false
+        for process in processes {
+            guard let owner = processApp[process] else { continue }
+            if owner == bundleID {
+                hasOwn = true
+            } else {
+                return false
+            }
+        }
+        return hasOwn
     }
 }

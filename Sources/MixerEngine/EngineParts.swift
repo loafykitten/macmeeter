@@ -72,7 +72,9 @@ final class Route {
     /// The whole way from source to device: the send's level times the output's. Ramping one number means that
     /// swapping which of the two is muted can't let a moment of sound through.
     var gain: Float = 0 {
-        didSet { mm_send_set_gain(send, gain) }
+        didSet {
+            if gain != oldValue { mm_send_set_gain(send, gain) }
+        }
     }
 
     init?(id: Int, source: String, capture: Capture, output: OutputUnit) {
