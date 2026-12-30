@@ -79,13 +79,23 @@ static float store(mm_capture *capture, uint64_t position, const float *left, co
     return peak;
 }
 
-bool mm_capture_copy(const mm_capture *capture, uint64_t first, float *left, float *right, uint32_t count) {
+static inline void copy_frames(const _Atomic uint64_t *src, float *left, float *right, uint32_t count) {
     for (uint32_t i = 0; i < count; i++) {
-        uint64_t frame = atomic_load_explicit(&capture->frames[(first + i) & MM_MASK], memory_order_relaxed);
+        uint64_t frame = atomic_load_explicit(&src[i], memory_order_relaxed);
         float pair[2];
         memcpy(pair, &frame, sizeof pair);
         left[i] = pair[0];
         right[i] = pair[1];
+    }
+}
+
+bool mm_capture_copy(const mm_capture *capture, uint64_t first, float *left, float *right, uint32_t count) {
+    uint32_t start = (uint32_t)(first & MM_MASK);
+    uint32_t first_part = MM_HISTORY - start;
+    if (first_part > count) first_part = count;
+    copy_frames(capture->frames + start, left, right, first_part);
+    if (count > first_part) {
+        copy_frames(capture->frames, left + first_part, right + first_part, count - first_part);
     }
     atomic_thread_fence(memory_order_acquire);
     return atomic_load_explicit(&capture->reserved, memory_order_relaxed) - first <= MM_HISTORY;

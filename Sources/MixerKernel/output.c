@@ -202,14 +202,24 @@ void mm_output_process(mm_output *output, AudioBufferList *data, const AudioTime
 
         float gain = output->gain;
         float peak = 0;
-        for (uint32_t i = 0; i < block; i++) {
-            if (gain < target) gain = fminf(target, gain + step);
-            else if (gain > target) gain = fmaxf(target, gain - step);
-            left[i] *= gain;
-            right[i] *= gain;
-            peak = fmaxf(peak, fmaxf(fabsf(left[i]), fabsf(right[i])));
+        if (gain == target) {
+            for (uint32_t i = 0; i < block; i++) {
+                float l = left[i] * gain;
+                float r = right[i] * gain;
+                left[i] = l;
+                right[i] = r;
+                peak = fmaxf(peak, fmaxf(fabsf(l), fabsf(r)));
+            }
+        } else {
+            for (uint32_t i = 0; i < block; i++) {
+                if (gain < target) gain = fminf(target, gain + step);
+                else if (gain > target) gain = fmaxf(target, gain - step);
+                left[i] *= gain;
+                right[i] *= gain;
+                peak = fmaxf(peak, fmaxf(fabsf(left[i]), fabsf(right[i])));
+            }
+            output->gain = gain;
         }
-        output->gain = gain;
         highest = fmaxf(highest, peak);
         mm_limiter_process(&output->limiter, left, right, block, peak);
 

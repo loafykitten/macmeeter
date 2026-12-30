@@ -78,37 +78,103 @@ mm_send_stats mm_send_get_stats(const mm_send *send) {
     };
 }
 
-typedef float mm_float8 __attribute__((ext_vector_type(8)));
+typedef float mm_float4 __attribute__((ext_vector_type(4)));
 
-static inline mm_float8 load8(const float *values) {
-    mm_float8 vector;
+static inline mm_float4 load4(const float *values) {
+    mm_float4 vector;
     memcpy(&vector, values, sizeof vector);
     return vector;
 }
 
-static inline float sum8(mm_float8 v) {
-    __typeof__(v.lo) a = v.lo + v.hi;
-    __typeof__(a.lo) b = a.lo + a.hi;
-    return b.x + b.y;
+static inline float sum4(mm_float4 v) {
+    return (v.x + v.y) + (v.z + v.w);
 }
 
-/// Both channels at one position between samples.
-static inline void interpolate(const mm_filter *filter, const float *left, const float *right, double fraction,
-                               float *out_left, float *out_right) {
-    double scaled = fraction * MM_PHASES;
-    uint32_t phase = (uint32_t)scaled;
-    float blend = (float)(scaled - phase);
-    const float *row = filter->rows + (size_t)phase * filter->taps;
-    const float *next = row + filter->taps;
-    mm_float8 sum_left = 0, sum_right = 0;
-    for (uint32_t tap = 0; tap < filter->taps; tap += 8) {
-        mm_float8 low = load8(row + tap);
-        mm_float8 weight = low + (load8(next + tap) - low) * blend;
-        sum_left += load8(left + tap) * weight;
-        sum_right += load8(right + tap) * weight;
+#define FP_SHIFT 40
+#define FP_PHASE_SHIFT 32
+#define FP_SCALE 1099511627776.0         // 2^40
+#define FP_BLEND_SCALE (1.0f / 4294967296.0f)
+
+/// Both channels at one position between samples, unrolled by 16 taps with 4 independent accumulators per channel.
+static inline void interpolate_one(const mm_filter *filter, const float *left, const float *right,
+                                   uint32_t phase, float blend, float *out_left, float *out_right) {
+    const uint32_t taps = filter->taps;
+    const float *row = filter->rows + (size_t)phase * taps;
+    const float *next = row + taps;
+    mm_float4 sl0 = 0, sl1 = 0, sl2 = 0, sl3 = 0;
+    mm_float4 sr0 = 0, sr1 = 0, sr2 = 0, sr3 = 0;
+    uint32_t tap = 0;
+    for (; tap + 16 <= taps; tap += 16) {
+        mm_float4 low0 = load4(row + tap);
+        mm_float4 w0 = low0 + (load4(next + tap) - low0) * blend;
+        sl0 += load4(left + tap) * w0;
+        sr0 += load4(right + tap) * w0;
+
+        mm_float4 low1 = load4(row + tap + 4);
+        mm_float4 w1 = low1 + (load4(next + tap + 4) - low1) * blend;
+        sl1 += load4(left + tap + 4) * w1;
+        sr1 += load4(right + tap + 4) * w1;
+
+        mm_float4 low2 = load4(row + tap + 8);
+        mm_float4 w2 = low2 + (load4(next + tap + 8) - low2) * blend;
+        sl2 += load4(left + tap + 8) * w2;
+        sr2 += load4(right + tap + 8) * w2;
+
+        mm_float4 low3 = load4(row + tap + 12);
+        mm_float4 w3 = low3 + (load4(next + tap + 12) - low3) * blend;
+        sl3 += load4(left + tap + 12) * w3;
+        sr3 += load4(right + tap + 12) * w3;
     }
-    *out_left = sum8(sum_left);
-    *out_right = sum8(sum_right);
+    if (tap < taps) {
+        mm_float4 low0 = load4(row + tap);
+        mm_float4 w0 = low0 + (load4(next + tap) - low0) * blend;
+        sl0 += load4(left + tap) * w0;
+        sr0 += load4(right + tap) * w0;
+
+        mm_float4 low1 = load4(row + tap + 4);
+        mm_float4 w1 = low1 + (load4(next + tap + 4) - low1) * blend;
+        sl1 += load4(left + tap + 4) * w1;
+        sr1 += load4(right + tap + 4) * w1;
+    }
+    *out_left = sum4((sl0 + sl1) + (sl2 + sl3));
+    *out_right = sum4((sr0 + sr1) + (sr2 + sr3));
+}
+
+/// Four consecutive output samples sharing the same filter phase, reusing the filter table loads across all four.
+static inline void interpolate4_same_phase(const mm_filter *filter, uint32_t phase,
+                                           const float *l0, const float *l1, const float *l2, const float *l3,
+                                           const float *r0, const float *r1, const float *r2, const float *r3,
+                                           float b0, float b1, float b2, float b3,
+                                           float out_l[4], float out_r[4]) {
+    const uint32_t taps = filter->taps;
+    const float *row = filter->rows + (size_t)phase * taps;
+    const float *next = row + taps;
+    mm_float4 sl0 = 0, sl1 = 0, sl2 = 0, sl3 = 0;
+    mm_float4 sr0 = 0, sr1 = 0, sr2 = 0, sr3 = 0;
+    for (uint32_t tap = 0; tap < taps; tap += 4) {
+        mm_float4 low = load4(row + tap);
+        mm_float4 diff = load4(next + tap) - low;
+        mm_float4 w = low + diff * b0;
+        sl0 += load4(l0 + tap) * w;
+        sr0 += load4(r0 + tap) * w;
+        w = low + diff * b1;
+        sl1 += load4(l1 + tap) * w;
+        sr1 += load4(r1 + tap) * w;
+        w = low + diff * b2;
+        sl2 += load4(l2 + tap) * w;
+        sr2 += load4(r2 + tap) * w;
+        w = low + diff * b3;
+        sl3 += load4(l3 + tap) * w;
+        sr3 += load4(r3 + tap) * w;
+    }
+    out_l[0] = sum4(sl0);
+    out_r[0] = sum4(sr0);
+    out_l[1] = sum4(sl1);
+    out_r[1] = sum4(sr1);
+    out_l[2] = sum4(sl2);
+    out_r[2] = sum4(sr2);
+    out_l[3] = sum4(sl3);
+    out_r[3] = sum4(sr3);
 }
 
 static inline float approach(float value, float target, float step) {
@@ -232,41 +298,107 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     float gain = send->gain;
     float fade = send->fade;
     bool kept = true;
+    bool direct = false;
+    uint64_t step_fp = (uint64_t)llround(ratio * FP_SCALE);
     // Resample from a private copy, a window at a time. The history can change at any moment.
     for (uint32_t done = 0; done < ready;) {
-        uint32_t count = (uint32_t)((MM_WINDOW - filter->taps - 1) / ratio);
+        uint32_t count = (uint32_t)((MM_WINDOW - filter->taps - 2) / ratio);
         if (count > ready - done) count = ready - done;
         if (count == 0) count = 1;
-        uint32_t span = (uint32_t)(fraction + (count - 1) * ratio) + filter->taps;
+        uint64_t pos_fp = (uint64_t)(fraction * FP_SCALE);
+        uint32_t span = (uint32_t)((pos_fp + (uint64_t)(count - 1) * step_fp) >> FP_SHIFT) + filter->taps;
         uint64_t base = position;
         if (span > MM_WINDOW ||
             !mm_capture_copy(capture, base - half + 1, scratch->window[0], scratch->window[1], span)) {
             kept = false;
             break;
         }
-        for (uint32_t i = done; i < done + count; i++) {
-            size_t offset = (size_t)(position - base);
-            float l, r;
-            interpolate(filter, scratch->window[0] + offset, scratch->window[1] + offset, fraction, &l, &r);
-            gain = approach(gain, target, step);
-            if (starved && i >= fade_from) {
-                fade = fmaxf(0, fade - 1.0f / (float)(ready - fade_from));
-            } else if (fade < 1) {
-                fade = fminf(1, fade + 1.0f / FADE_FRAMES);
+        const float *win_l = scratch->window[0];
+        const float *win_r = scratch->window[1];
+        if (done == 0 && count == ready && gain == target && fade == 1.0f && !starved) {
+            direct = true;
+            uint32_t i = 0;
+            while (i + 4 <= count) {
+                uint64_t p0_fp = pos_fp;
+                uint64_t p1_fp = p0_fp + step_fp;
+                uint64_t p2_fp = p1_fp + step_fp;
+                uint64_t p3_fp = p2_fp + step_fp;
+                uint32_t ph0 = (uint32_t)((p0_fp >> FP_PHASE_SHIFT) & (MM_PHASES - 1));
+                uint32_t ph1 = (uint32_t)((p1_fp >> FP_PHASE_SHIFT) & (MM_PHASES - 1));
+                uint32_t ph2 = (uint32_t)((p2_fp >> FP_PHASE_SHIFT) & (MM_PHASES - 1));
+                uint32_t ph3 = (uint32_t)((p3_fp >> FP_PHASE_SHIFT) & (MM_PHASES - 1));
+                if (ph0 == ph1 && ph0 == ph2 && ph0 == ph3) {
+                    float ol[4], or_[4];
+                    interpolate4_same_phase(
+                        filter, ph0,
+                        win_l + (size_t)(p0_fp >> FP_SHIFT), win_l + (size_t)(p1_fp >> FP_SHIFT),
+                        win_l + (size_t)(p2_fp >> FP_SHIFT), win_l + (size_t)(p3_fp >> FP_SHIFT),
+                        win_r + (size_t)(p0_fp >> FP_SHIFT), win_r + (size_t)(p1_fp >> FP_SHIFT),
+                        win_r + (size_t)(p2_fp >> FP_SHIFT), win_r + (size_t)(p3_fp >> FP_SHIFT),
+                        (float)(uint32_t)p0_fp * FP_BLEND_SCALE, (float)(uint32_t)p1_fp * FP_BLEND_SCALE,
+                        (float)(uint32_t)p2_fp * FP_BLEND_SCALE, (float)(uint32_t)p3_fp * FP_BLEND_SCALE,
+                        ol, or_
+                    );
+                    left[i] += ol[0] * gain;
+                    right[i] += or_[0] * gain;
+                    left[i + 1] += ol[1] * gain;
+                    right[i + 1] += or_[1] * gain;
+                    left[i + 2] += ol[2] * gain;
+                    right[i + 2] += or_[2] * gain;
+                    left[i + 3] += ol[3] * gain;
+                    right[i + 3] += or_[3] * gain;
+                    pos_fp = p3_fp + step_fp;
+                    i += 4;
+                    continue;
+                }
+                float l, r;
+                interpolate_one(filter, win_l + (size_t)(p0_fp >> FP_SHIFT), win_r + (size_t)(p0_fp >> FP_SHIFT),
+                                ph0, (float)(uint32_t)p0_fp * FP_BLEND_SCALE, &l, &r);
+                left[i] += l * gain;
+                right[i] += r * gain;
+                pos_fp = p1_fp;
+                i++;
             }
-            scratch->block[0][i] = l * gain * fade;
-            scratch->block[1][i] = r * gain * fade;
-            fraction += ratio;
-            uint64_t whole = (uint64_t)fraction;
-            position += whole;
-            fraction -= (double)whole;
+            for (; i < count; i++) {
+                size_t offset = (size_t)(pos_fp >> FP_SHIFT);
+                uint32_t ph = (uint32_t)((pos_fp >> FP_PHASE_SHIFT) & (MM_PHASES - 1));
+                float l, r;
+                interpolate_one(filter, win_l + offset, win_r + offset, ph, (float)(uint32_t)pos_fp * FP_BLEND_SCALE,
+                                &l, &r);
+                left[i] += l * gain;
+                right[i] += r * gain;
+                pos_fp += step_fp;
+            }
+        } else {
+            for (uint32_t i = done; i < done + count; i++) {
+                size_t offset = (size_t)(pos_fp >> FP_SHIFT);
+                uint32_t ph = (uint32_t)((pos_fp >> FP_PHASE_SHIFT) & (MM_PHASES - 1));
+                float l, r;
+                interpolate_one(filter, win_l + offset, win_r + offset, ph, (float)(uint32_t)pos_fp * FP_BLEND_SCALE,
+                                &l, &r);
+                gain = approach(gain, target, step);
+                if (starved && i >= fade_from) {
+                    fade = fmaxf(0, fade - 1.0f / (float)(ready - fade_from));
+                } else if (fade < 1) {
+                    fade = fminf(1, fade + 1.0f / FADE_FRAMES);
+                }
+                scratch->block[0][i] = l * gain * fade;
+                scratch->block[1][i] = r * gain * fade;
+                pos_fp += step_fp;
+            }
         }
+        double advance = fraction + (double)count * ratio;
+        uint64_t whole = (uint64_t)advance;
+        position += whole;
+        fraction = advance - (double)whole;
         done += count;
     }
     if (kept) {
-        for (uint32_t i = 0; i < ready; i++) {
-            left[i] += scratch->block[0][i];
-            right[i] += scratch->block[1][i];
+        if (!direct) {
+            for (uint32_t i = 0; i < ready; i++) {
+                left[i] += scratch->block[0][i];
+                right[i] += scratch->block[1][i];
+            }
         }
     } else {
         // This thread was held up so long that the history changed underneath it. Drop the block and start again.
