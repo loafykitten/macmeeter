@@ -45,7 +45,8 @@ final class MixerModel {
     @ObservationIgnored private var askingForMicrophone = false
 
     private var stored: Profiles
-    private(set) var report = LiveEngine.Report()
+    /// Nil until the engine has looked at this Mac.
+    private(set) var report: LiveEngine.Report?
     private(set) var isMixing: Bool
     private(set) var latency: Latency
     private(set) var runningApps: [AppInfo] = []
@@ -58,6 +59,8 @@ final class MixerModel {
         get { stored }
         set {
             stored = newValue
+            // What the last report means depends on the mix it is shown in.
+            showReport()
             saver.schedule(newValue)
             applyToEngine()
         }
@@ -168,7 +171,7 @@ final class MixerModel {
     /// Whether quitting now would make some app louder or move it to another output.
     var quittingChangesPlayback: Bool {
         !isDemo && isMixing && stored.mix.sources.contains { source in
-            !source.isInput && report.status.sources[source.rawValue] == .running
+            !source.isInput && report?.status.sources[source.rawValue] == .running
         }
     }
 
@@ -199,7 +202,12 @@ final class MixerModel {
     /// Show what the engine says without treating it as an edit.
     func receive(_ new: LiveEngine.Report) {
         report = new
-        let session = Session(report: new, mix: stored.mix)
+        showReport()
+    }
+
+    private func showReport() {
+        guard let report else { return }
+        let session = Session(report: report, mix: stored.mix)
         if session != stored.mix.session { stored.mix.session = session }
     }
 
@@ -213,7 +221,9 @@ final class MixerModel {
     func refreshApps() {
         guard !isDemo else { return }
         let regular = NSWorkspace.shared.runningApplications.compactMap { app -> AppInfo? in
-            guard app.activationPolicy == .regular, let id = app.bundleIdentifier, id != Bundle.main.bundleIdentifier else {
+            guard app.activationPolicy == .regular, let id = app.bundleIdentifier,
+                  id != Bundle.main.bundleIdentifier
+            else {
                 return nil
             }
             return AppInfo(bundleID: id, name: app.localizedName ?? id)
@@ -231,7 +241,8 @@ final class MixerModel {
 
     /// Add an app that isn't open.
     func addApp(at url: URL) {
-        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, id != Bundle.main.bundleIdentifier else { return }
+        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier,
+              id != Bundle.main.bundleIdentifier else { return }
         let name = FileManager.default.displayName(atPath: url.path)
         profiles.mix.add(AppInfo(bundleID: id, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name))
     }

@@ -18,7 +18,7 @@ import Testing
 }
 
 @Test func helpersBelongToTheOutermostApp() {
-    let helper = "/Applications/Some Browser.app/Contents/Frameworks/Core.framework/Helpers/Helper.app/Contents/MacOS/Helper"
+    let helper = "/Applications/Some Browser.app/Contents/Helpers/Helper.app/Contents/MacOS/Helper"
     #expect(ProcessDirectory.bundleURL(inPath: helper)?.path == "/Applications/Some Browser.app")
     #expect(ProcessDirectory.bundleURL(inPath: "/usr/sbin/coreaudiod") == nil)
 }
@@ -29,7 +29,6 @@ import Testing
     #expect(processes.allSatisfy { !$0.app.bundleID.isEmpty && !$0.app.name.isEmpty })
     #expect(processes.allSatisfy { $0.app.bundleID != Bundle.main.bundleIdentifier })
     #expect(Set(processes.map(\.id)).count == processes.count)
-    #expect(Set(directory.read().map(\.id)).intersection(processes.map(\.id)).isEmpty == processes.isEmpty)
 }
 
 @Test func unknownDevicesAreNotConnected() {

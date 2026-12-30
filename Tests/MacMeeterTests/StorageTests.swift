@@ -27,13 +27,15 @@ private struct TemporaryDefaults: ~Copyable {
 
 /// Saved by the preview app at commit dea4b6f.
 private let previewData = Data(#"""
-{"selected":"5B1C0A52-0F0B-4C39-9F0E-1D8E0E0F7A11","items":[{"id":"5B1C0A52-0F0B-4C39-9F0E-1D8E0E0F7A11","name":"Friends",
+{"selected":"5B1C0A52-0F0B-4C39-9F0E-1D8E0E0F7A11",
+"items":[{"id":"5B1C0A52-0F0B-4C39-9F0E-1D8E0E0F7A11","name":"Friends",
 "mix":{"channels":["Music",{"name":"Music","muted":false,"sends":[{"personal":{}},{"enabled":true,"level":65}]},
 "input:usb",{"name":"Desk mic","icon":"headphones","device":{"id":"usb","name":"Microphone"},"muted":true,
 "sends":[{"virtual":{"_0":"primary"}},{"enabled":true,"level":85},{"personal":{}},{"enabled":false,"level":40}]}],
-"outputs":[{"personal":{}},{"name":"Headphones","exclusions":[],"icon":"radio.fill","device":{"id":"usb","name":"Microphone"},
-"level":70,"muted":false},{"virtual":{"_0":"primary"}},{"name":"Stream","exclusions":["Voice Chat","input:usb"],"level":90,
-"muted":false}],"virtualBuses":[{"virtual":{"_0":"primary"}}],"inputOrder":["input:usb"]}}]}
+"outputs":[{"personal":{}},{"name":"Headphones","exclusions":[],"icon":"radio.fill",
+"device":{"id":"usb","name":"Microphone"},"level":70,"muted":false},
+{"virtual":{"_0":"primary"}},{"name":"Stream","exclusions":["Voice Chat","input:usb"],"level":90,"muted":false}],
+"virtualBuses":[{"virtual":{"_0":"primary"}}],"inputOrder":["input:usb"]}}]}
 """#.utf8)
 
 @Test func previewProfilesKeepTheirSetupButNoRoutes() {
@@ -47,7 +49,8 @@ private let previewData = Data(#"""
     let input = Source.input(.interface)
     #expect(profiles.current.name == "Friends")
     #expect(mix.sources == [input])
-    #expect(mix.name(input) == "Desk mic" && mix.channels[input]?.icon == .headphones && mix.channels[input]?.muted == true)
+    #expect(mix.name(input) == "Desk mic" && mix.channels[input]?.icon == .headphones && mix.channels[input]?
+        .muted == true)
     #expect(mix.busMix(.personal).name == "Headphones" && mix.busMix(.personal).level == 70)
     #expect(mix.busMix(.personal).icon == .radio && mix.busMix(.personal).device?.id == "usb")
     #expect(mix.busMix(.virtualMic).name == "Stream" && mix.busMix(.virtualMic).exclusions == [input])

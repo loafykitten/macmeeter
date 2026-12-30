@@ -112,7 +112,10 @@ struct OutputView: View, Equatable {
             Button("Reconnect") { liveMix.update { $0.session.missingOutput = nil } }
                 .frame(height: 41)
         } else {
-            Text(state.problem.map { _ in "Couldn’t open" } ?? (bus.isVirtual ? "Starting…" : output.device == nil ? "No device assigned" : "Disconnected"))
+            Text(state.problem.map { _ in
+                "Couldn’t open"
+            } ??
+                (bus.isVirtual ? "Starting…" : output.device == nil ? "No device assigned" : "Disconnected"))
                 .font(.callout).foregroundStyle(.secondary).frame(height: 41)
                 .help(state.problem ?? "")
         }
@@ -190,6 +193,7 @@ struct OutputView: View, Equatable {
     private var deviceLabel: String {
         if let subtitle = output.subtitle { return subtitle }
         if bus.isVirtual, state.driver == .missing { return "Driver not installed" }
+        if state.problem != nil { return "Not playing" }
         if !state.connected { return bus.isVirtual ? "Not connected" : "Choose device" }
         return "Output settings"
     }
@@ -264,7 +268,8 @@ struct SourceView: View, Equatable {
                     Text(subtitle).font(.system(size: 11)).foregroundStyle(Palette.subdued)
                         .lineLimit(1).minimumScaleFactor(0.9)
                 }
-                if let status = state.unavailableReason ?? (state.muted ? "Muted" : state.waiting ? "Waiting for sound" : nil) {
+                if let status = state
+                    .unavailableReason ?? (state.muted ? "Muted" : state.waiting ? "Waiting for sound" : nil) {
                     Text(status).font(.system(size: 11)).foregroundStyle(Palette.subdued)
                         .help(state.waiting ? "It plays as usual until MacMeeter hears it for the first time." : "")
                 } else {

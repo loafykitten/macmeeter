@@ -67,8 +67,12 @@ import Testing
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let center = NotificationCenter()
-    let saver = ProfileSaver(store: ProfileStore(defaults: defaults, preview: nil), delay: .seconds(60), maxDelay: .seconds(60),
-                             center: center)
+    let saver = ProfileSaver(
+        store: ProfileStore(defaults: defaults, preview: nil),
+        delay: .seconds(60),
+        maxDelay: .seconds(60),
+        center: center
+    )
     let events = [
         NSApplication.willTerminateNotification,
         NSApplication.willResignActiveNotification,
@@ -91,7 +95,8 @@ private func profiles(level: Int) -> Profiles {
 /// Nil until something has been saved.
 private func savedLevel(in defaults: UserDefaults) -> Int? {
     guard defaults.data(forKey: ProfileStore.key) != nil else { return nil }
-    return ProfileStore(defaults: defaults, preview: nil).load(hardware: .fixture).profiles.mix.send(.music, .personal).level
+    return ProfileStore(defaults: defaults, preview: nil).load(hardware: .fixture).profiles.mix.send(.music, .personal)
+        .level
 }
 
 @MainActor
@@ -118,7 +123,8 @@ private final class HostedMixer {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(
             rootView: MixerView(model: MixerModel(
-                store: ProfileStore(defaults: defaults, preview: nil), demo: true, readHardware: { .fixture }, center: center
+                store: ProfileStore(defaults: defaults, preview: nil), demo: true, readHardware: { .fixture },
+                center: center
             )).frame(width: 1200, height: 640)
         )
         window.orderFrontRegardless()

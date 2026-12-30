@@ -42,17 +42,21 @@ final class Listener {
 
     private static func fit(_ samples: [Double], frequency: Double, rate: Double) -> (sine: Double, cosine: Double) {
         let step = 2 * Double.pi * frequency / rate
-        var ss = 0.0, cc = 0.0, sc = 0.0, ys = 0.0, yc = 0.0
+        // Least squares, so the window need not hold whole cycles.
+        var sines = 0.0, cosines = 0.0, both = 0.0, withSine = 0.0, withCosine = 0.0
         for (index, sample) in samples.enumerated() {
             let sine = sin(step * Double(index)), cosine = cos(step * Double(index))
-            ss += sine * sine
-            cc += cosine * cosine
-            sc += sine * cosine
-            ys += sample * sine
-            yc += sample * cosine
+            sines += sine * sine
+            cosines += cosine * cosine
+            both += sine * cosine
+            withSine += sample * sine
+            withCosine += sample * cosine
         }
-        let determinant = ss * cc - sc * sc
-        return ((ys * cc - yc * sc) / determinant, (yc * ss - ys * sc) / determinant)
+        let determinant = sines * cosines - both * both
+        return (
+            (withSine * cosines - withCosine * both) / determinant,
+            (withCosine * sines - withSine * both) / determinant
+        )
     }
 }
 

@@ -4,7 +4,7 @@ import Foundation
 import MixerKernel
 import Testing
 
-@Test func halfSendAtHalfMasterIsAQuarterOfTheSource() {
+@Test func halfSendAtHalfOutputIsAQuarterOfTheSource() {
     let simulation = Simulation()
     let source = SimulatedSource(rate: 48000, signal: tone(997, 0.8))
     let output = SimulatedOutput(rate: 48000, gain: 0.5)

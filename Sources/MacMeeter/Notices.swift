@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import MixerEngine
 import SwiftUI
 
@@ -27,9 +28,13 @@ extension MixerModel {
         if let notice { result.append(loadNotice(notice)) }
         if isDemo {
             if !mix.session.captureAllowed {
-                result.append(MixerNotice(id: "capture", text: "App audio access denied. Apps play outside the mixer.", actions: [
-                    .init(title: "Restore access") { self.profiles.mix.session.captureAllowed = true }
-                ]))
+                result.append(MixerNotice(
+                    id: "capture",
+                    text: "App audio access denied. Apps play outside the mixer.",
+                    actions: [
+                        .init(title: "Restore access") { self.profiles.mix.session.captureAllowed = true }
+                    ]
+                ))
             }
             if let missing = mix.session.missingOutput {
                 let text = "\(missing.name) disconnected. Its routes are held in silence."
@@ -40,20 +45,26 @@ extension MixerModel {
             return result
         }
         guard isMixing else { return result }
-        if let refusal = report.status.refusal {
+        if let refusal = report?.status.refusal {
             result.append(MixerNotice(id: "refusal", text: refusal + " The last working mix is still playing."))
         }
         if !mix.session.captureAllowed {
-            let text = "No app audio is reaching MacMeeter, so added apps play as usual. Allow it under System Audio Recording."
+            let text = "MacMeeter isn’t allowed to capture apps, so they play as usual. "
+                + "Turn it on under System Audio Recording."
             result.append(MixerNotice(id: "capture", text: text, actions: [
                 .init(title: "Open Settings") { Self.openPrivacySettings("Privacy_AudioCapture") },
                 .init(title: "Try again") { self.retry() }
             ]))
         }
-        if !mix.session.microphoneAllowed {
-            result.append(MixerNotice(id: "microphone", text: "MacMeeter can’t use inputs without microphone access.", actions: [
-                .init(title: "Open Settings") { Self.openPrivacySettings("Privacy_Microphone") }
-            ]))
+        // Until the user has answered, macOS is already asking.
+        if !mix.session.microphoneAllowed, AVCaptureDevice.authorizationStatus(for: .audio) != .notDetermined {
+            result.append(MixerNotice(
+                id: "microphone",
+                text: "MacMeeter can’t use inputs without microphone access.",
+                actions: [
+                    .init(title: "Open Settings") { Self.openPrivacySettings("Privacy_Microphone") }
+                ]
+            ))
         }
         return result + moved(in: mix) + copies(in: mix) + failures(in: mix)
     }
@@ -86,8 +97,11 @@ extension MixerModel {
         mix.sources.compactMap { source in
             guard case let .severalCopies(count) = mix.session.problems[source] else { return nil }
             let name = mix.name(source)
-            return MixerNotice(id: "copies " + source.rawValue, text: "\(count) copies of \(name) are open, so neither is mixed.",
-                               actions: [.init(title: "Mix them all") { self.profiles.mix.allowEveryCopy(of: source) }])
+            return MixerNotice(
+                id: "copies " + source.rawValue,
+                text: "\(count) copies of \(name) are open, so neither is mixed.",
+                actions: [.init(title: "Mix them all") { self.profiles.mix.allowEveryCopy(of: source) }]
+            )
         }
     }
 
@@ -130,7 +144,8 @@ struct NoticeBar: View {
     var body: some View {
         let color: Color = notice.isWarning ? .orange : Palette.teal
         HStack {
-            Image(systemName: notice.isWarning ? "exclamationmark.triangle.fill" : "info.circle.fill").foregroundStyle(color)
+            Image(systemName: notice.isWarning ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                .foregroundStyle(color)
             Text(notice.text).fixedSize(horizontal: false, vertical: true)
             Spacer()
             ForEach(notice.actions) { action in

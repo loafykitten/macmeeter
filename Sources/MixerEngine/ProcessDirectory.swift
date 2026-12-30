@@ -33,14 +33,14 @@ package final class ProcessDirectory {
         let responsible = responsiblePID(for: pid)
         for candidate in [responsible, pid].compactMap(\.self) {
             if let app = NSRunningApplication(processIdentifier: candidate), app.activationPolicy == .regular,
-               let bundleID = app.bundleIdentifier
-            {
+               let bundleID = app.bundleIdentifier {
                 return AppIdentity(bundleID: bundleID, name: app.localizedName ?? bundleID, url: app.bundleURL)
             }
         }
         // Menu bar apps and background helpers have no regular app, so go by the bundle they run from.
         for candidate in [pid, responsible].compactMap(\.self) {
-            guard let url = bundleURL(of: candidate), let bundle = Bundle(url: url), let bundleID = bundle.bundleIdentifier,
+            guard let url = bundleURL(of: candidate), let bundle = Bundle(url: url),
+                  let bundleID = bundle.bundleIdentifier,
                   !url.path.hasPrefix("/System/Library/") else { continue }
             let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
             return AppIdentity(bundleID: bundleID, name: name, url: url)
@@ -50,9 +50,10 @@ package final class ProcessDirectory {
 
     /// The outermost app bundle that holds a process's executable.
     private static func bundleURL(of pid: pid_t) -> URL? {
-        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
-        return bundleURL(inPath: String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self))
+        let buffer = UnsafeMutableBufferPointer<CChar>.allocate(capacity: 4 * Int(MAXPATHLEN))
+        defer { buffer.deallocate() }
+        guard let path = buffer.baseAddress, proc_pidpath(pid, path, UInt32(buffer.count)) > 0 else { return nil }
+        return bundleURL(inPath: String(cString: path))
     }
 
     static func bundleURL(inPath path: String) -> URL? {
@@ -65,7 +66,8 @@ package final class ProcessDirectory {
     /// It has no public header, so do without it if it ever goes away.
     private static func responsiblePID(for pid: pid_t) -> pid_t? {
         typealias Function = @convention(c) (pid_t) -> pid_t
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid")
+        else {
             return nil
         }
         let result = unsafeBitCast(symbol, to: Function.self)(pid)

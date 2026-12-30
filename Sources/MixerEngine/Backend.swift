@@ -6,6 +6,8 @@ import MixerKernel
 package protocol AudioBackend: AnyObject {
     var processes: [AudioProcess] { get }
     var microphoneAllowed: Bool { get }
+    /// Whether macOS lets MacMeeter capture other apps, or nil if it won't say.
+    var captureAllowed: Bool? { get }
     func isConnected(_ destination: RoutePlan.Destination) -> Bool
     func isConnected(input uid: String) -> Bool
 

@@ -26,7 +26,11 @@ final class SimulatedMac: AudioBackend {
         var isPlaying = true
 
         init(_ bundleID: String, copy: String = "", signal: @escaping (Double, Int) -> Float) {
-            identity = AppIdentity(bundleID: bundleID, name: bundleID, url: URL(filePath: "/Applications\(copy)/\(bundleID).app"))
+            identity = AppIdentity(
+                bundleID: bundleID,
+                name: bundleID,
+                url: URL(filePath: "/Applications\(copy)/\(bundleID).app")
+            )
             self.signal = signal
         }
     }
@@ -37,7 +41,8 @@ final class SimulatedMac: AudioBackend {
     var apps: [AudioObjectID: App] = [:]
     var microphoneAllowed = true
     /// A denied permission delivers silence and no error, and nothing is muted.
-    var captureAllowed = true
+    var captureWorks = true
+    var captureAllowed: Bool?
     /// Mimics taps that go silent on their own.
     var tapsAreStuck = false
     var failing: Set<String> = []
@@ -45,6 +50,7 @@ final class SimulatedMac: AudioBackend {
     private(set) var players: [RoutePlan.Destination: SimulatedOutput] = [:]
     private(set) var openInputs: Set<String> = []
     private(set) var log: [String] = []
+    private var inputSources: [SimulatedSource] = []
     fileprivate var taps: [ObjectIdentifier: (processes: Set<AudioObjectID>, muting: Bool)] = [:]
 
     var processes: [AudioProcess] {
@@ -70,14 +76,18 @@ final class SimulatedMac: AudioBackend {
     /// Whether this app can be heard outside the mixer.
     func playsDirectly(_ process: AudioObjectID) -> Bool {
         guard let app = apps[process], app.isPlaying else { return false }
-        return !(captureAllowed && taps.values.contains { $0.muting && $0.processes.contains(process) })
+        return !(captureWorks && taps.values.contains { $0.muting && $0.processes.contains(process) })
     }
 
     func openOutput(_ destination: RoutePlan.Destination) throws -> OutputUnit {
         guard let device = outputDevices[destination] else { throw AudioFailure("gone") }
         guard !failing.contains("\(destination)") else { throw AudioFailure("The output would not open.") }
         log.append("open \(destination)")
-        let unit = SimulatedOutputUnit(mac: self, destination: destination, mixer: SimulatedOutput.makeMixer(rate: device.rate))
+        let unit = SimulatedOutputUnit(
+            mac: self,
+            destination: destination,
+            mixer: SimulatedOutput.makeMixer(rate: device.rate)
+        )
         let player = SimulatedOutput(playing: unit.mixer, drift: device.drift, block: device.block)
         players[destination] = player
         simulation.add(player)
@@ -94,11 +104,18 @@ final class SimulatedMac: AudioBackend {
         guard !failing.contains(uid) else { throw AudioFailure("The input would not open.") }
         log.append("open input \(uid)")
         openInputs.insert(uid)
-        let capture = Self.capture(rate: device.rate, channels: device.channels, left: channels.left, right: channels.right)
-        let source = SimulatedSource(feeding: capture, drift: device.drift, channels: device.channels) { [weak self] time, channel in
+        let capture = Self.capture(
+            rate: device.rate,
+            channels: device.channels,
+            left: channels.left,
+            right: channels.right
+        )
+        let source = SimulatedSource(feeding: capture, drift: device.drift,
+                                     channels: device.channels) { [weak self] time, channel in
             self?.inputDevices[uid]?.signal(time, channel) ?? 0
         }
         simulation.add(source)
+        inputSources.append(source)
         return SimulatedCaptureUnit(mac: self, source: source, input: uid)
     }
 
@@ -108,7 +125,7 @@ final class SimulatedMac: AudioBackend {
         let capture = Self.capture(rate: 48000, channels: 2, left: 0, right: 1)
         let stuck = tapsAreStuck
         let source = SimulatedSource(feeding: capture) { [weak self] time, channel in
-            guard let self, captureAllowed, !(stuck || tapsAreStuck) else { return 0 }
+            guard let self, captureWorks, !(stuck || tapsAreStuck) else { return 0 }
             return processes.reduce(0) { total, process in
                 guard let app = self.apps[process], app.isPlaying else { return total }
                 return total + app.signal(time, channel)
@@ -133,6 +150,11 @@ final class SimulatedMac: AudioBackend {
             openInputs.remove(input)
             log.append("close input \(input)")
         }
+    }
+
+    /// Stop every input calling back, as a wedged device does.
+    func freezeInputs() {
+        inputSources.forEach(simulation.remove)
     }
 
     func forget() {

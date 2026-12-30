@@ -4,59 +4,6 @@ import CoreAudio
 import MixerKernel
 import Testing
 
-private let desk = RoutePlan.Destination.device(uid: "desk")
-private let room = RoutePlan.Destination.device(uid: "room")
-private let headset = RoutePlan.Destination.device(uid: "headset")
-private let stream = RoutePlan.Destination.endpoint(id: "stream")
-
-private func app(_ id: String, everyCopy: Bool = false) -> RoutePlan.Source {
-    RoutePlan.Source(id: id, kind: .app(bundleID: id, everyCopy: everyCopy))
-}
-
-private func input(_ id: String, _ channels: InputChannels = .mono(0)) -> RoutePlan.Source {
-    RoutePlan.Source(id: id, kind: .input(uid: id, channels: channels))
-}
-
-private func output(_ destination: RoutePlan.Destination, gain: Float = 1, _ sends: [String: Float]) -> RoutePlan.Output {
-    RoutePlan.Output(id: "\(destination)", destination: destination, gain: gain,
-                     sends: sends.sorted { $0.key < $1.key }.map { RoutePlan.Send(source: $0.key, gain: $0.value) })
-}
-
-private struct Rig {
-    let mac = SimulatedMac()
-    let engine: MixerEngine
-
-    init() {
-        engine = MixerEngine(backend: mac)
-        mac.outputDevices = [desk: .init(drift: 35), room: .init(rate: 44100, drift: -50, block: 441),
-                             headset: .init(rate: 96000, drift: 80, block: 1024), stream: .init(block: 256)]
-        mac.inputDevices = ["mic": .init(drift: 20, signal: tone(400, 0.5)),
-                            "line": .init(rate: 96000, channels: 8) { time, channel in
-                                channel == 5 ? tone(600, 0.5)(time, 0) : 0.9
-                            }]
-        mac.apps = [10: .init("music", signal: tone(1000, 0.5)), 20: .init("chat", signal: tone(1500, 0.5))]
-    }
-
-    /// Run as the live engine does, ticking as often as it asks.
-    func run(_ seconds: Double) {
-        let end = mac.now + seconds
-        while mac.now < end - 1e-9 {
-            mac.wait(min(engine.tickInterval, end - mac.now))
-            engine.tick()
-        }
-    }
-
-    /// The level of a tone in the last second of an output.
-    func level(_ destination: RoutePlan.Destination, _ frequency: Double) -> Double {
-        guard let player = mac.players[destination] else { return 0 }
-        return measure(player.left.suffix(Int(player.nominalRate)), frequency: frequency, rate: player.actualRate).amplitude
-    }
-
-    func hears(_ destination: RoutePlan.Destination, _ frequency: Double, at expected: Double) -> Bool {
-        abs(level(destination, frequency) - expected) < 0.002
-    }
-}
-
 @Test func threeOutputsAndFourSourcesStayIndependent() {
     let rig = Rig()
     let sources = [app("music"), app("chat"), input("mic"), input("line", .mono(5))]
@@ -128,7 +75,7 @@ private struct Rig {
 
 @Test func appsKeepPlayingNormallyUntilCaptureIsProven() throws {
     let rig = Rig()
-    rig.mac.captureAllowed = false
+    rig.mac.captureWorks = false
     rig.mac.apps[20]?.isPlaying = false
     rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])]))
     rig.run(1)
@@ -138,7 +85,7 @@ private struct Rig {
     #expect(rig.mac.playsDirectly(10))
     #expect(try peak(#require(rig.mac.players[desk]?.left)) == 0)
     #expect(rig.engine.status.sources == ["music": .noSignal, "chat": .waiting])
-    rig.mac.captureAllowed = true
+    rig.mac.captureWorks = true
     rig.run(2)
     #expect(!rig.mac.playsDirectly(10))
     #expect(rig.hears(desk, 1000, at: 0.5))
@@ -225,6 +172,25 @@ private struct Rig {
     #expect(rig.engine.status.sources["mic"] == .needsMicrophoneAccess)
 }
 
+@Test func devicesOpenOnlyWhenSomethingCanUseThem() {
+    let rig = Rig()
+    rig.engine.apply(RoutePlan(sources: [app("music"), app("closed"), input("mic")], outputs: [
+        output(desk, [:]), output(room, ["closed": 1]), output(headset, ["music": 1])
+    ]))
+    rig.run(1)
+    #expect(Set(rig.mac.players.keys) == [headset])
+    #expect(rig.engine.status.outputs == ["\(desk)": .idle, "\(room)": .idle, "\(headset)": .running])
+    // Captured, but sent nowhere open yet: the app that is running stays off its own output.
+    #expect(!rig.mac.playsDirectly(10))
+    rig.mac.apps[40] = SimulatedMac.App("closed", signal: tone(700, 0.5))
+    rig.engine.refresh()
+    rig.run(2)
+    #expect(rig.hears(room, 700, at: 0.5))
+    rig.mac.apps[40] = nil
+    rig.engine.refresh()
+    #expect(Set(rig.mac.players.keys) == [headset])
+}
+
 @Test func failedOutputNeverOpensAMicrophone() {
     let rig = Rig()
     rig.mac.failing = ["\(stream)"]
@@ -238,148 +204,4 @@ private struct Rig {
     rig.engine.refresh()
     #expect(rig.mac.openInputs == ["mic"])
     #expect(rig.engine.status.outputs["\(stream)"] == .running)
-}
-
-@Test func refusedPlanLeavesTheLastMixPlaying() throws {
-    let rig = Rig()
-    let good = RoutePlan(sources: [app("music"), input("mic")], outputs: [output(desk, ["music": 1])])
-    rig.engine.apply(good)
-    rig.run(3)
-    rig.mac.forget()
-    let fourth = RoutePlan.Destination.device(uid: "fourth")
-    let bad = [
-        RoutePlan(sources: good.sources, outputs: [desk, room, headset, fourth].map { output($0, ["mic": 1]) }),
-        RoutePlan(sources: good.sources, outputs: [output(desk, ["mic": 1, "ghost": 1])]),
-        RoutePlan(sources: good.sources, outputs: [output(desk, ["mic": .nan])]),
-        RoutePlan(sources: good.sources, outputs: [output(desk, ["mic": 2])]),
-        RoutePlan(sources: good.sources + good.sources, outputs: [output(desk, ["mic": 1])]),
-        RoutePlan(sources: good.sources, outputs: [
-            RoutePlan.Output(id: "a", destination: desk, gain: 1, sends: [.init(source: "mic", gain: 1)]),
-            RoutePlan.Output(id: "b", destination: desk, gain: 1, sends: [])
-        ]),
-        RoutePlan(sources: good.sources, outputs: [
-            RoutePlan.Output(id: "a", destination: desk, gain: 1, excluded: ["mic"], sends: [.init(source: "mic", gain: 1)])
-        ])
-    ]
-    for plan in bad {
-        rig.engine.apply(plan)
-        #expect(rig.engine.status.refusal != nil)
-    }
-    rig.run(1)
-    #expect(rig.mac.openInputs.isEmpty && rig.mac.log.isEmpty)
-    #expect(try largestStep(#require(rig.mac.players[desk]?.left)) < 0.066)
-    rig.engine.apply(good)
-    #expect(rig.engine.status.refusal == nil)
-}
-
-@Test func switchingProfilesNeverLeaksAMicrophoneIntoTheNewMix() throws {
-    let rig = Rig()
-    let sources = [app("music"), input("mic")]
-    let first = RoutePlan(sources: sources, outputs: [output(desk, ["music": 1]), output(stream, ["mic": 1])])
-    let second = RoutePlan(sources: sources, outputs: [output(desk, ["music": 0.5]), output(stream, ["music": 1])])
-    rig.engine.apply(first)
-    rig.run(3)
-    rig.mac.forget()
-    rig.engine.apply(second)
-    let fade = try #require(rig.mac.players[stream]?.left.count)
-    rig.run(3)
-    let after = rig.mac.players[stream]!.left.dropFirst(fade + 48)
-    #expect(measure(after, frequency: 400, rate: 48000).amplitude < 0.002)
-    #expect(rig.mac.openInputs.isEmpty)
-    // The app stayed captured throughout, and neither device was reopened.
-    #expect(!rig.mac.log.contains { $0.hasPrefix("tap") || $0.hasPrefix("open") })
-    #expect(rig.hears(desk, 1000, at: 0.25) && rig.hears(stream, 1000, at: 0.5))
-}
-
-@Test func stoppingHandsEveryAppBack() {
-    let rig = Rig()
-    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat"), input("mic")],
-                               outputs: [output(desk, ["music": 1, "mic": 1]), output(room, ["chat": 1])]))
-    rig.run(3)
-    rig.mac.forget()
-    let players = rig.mac.players
-    rig.engine.stop()
-    #expect(rig.mac.playsDirectly(10) && rig.mac.playsDirectly(20))
-    #expect(rig.mac.openInputs.isEmpty && rig.mac.players.isEmpty)
-    #expect(players[desk]?.left.last.map { abs($0) < 0.001 } == true)
-    #expect(!rig.engine.status.isMixing && rig.engine.status.sources.isEmpty)
-    #expect(rig.engine.meters.take() == MeterHub.Levels())
-    rig.mac.wait(1)
-    rig.engine.tick()
-    #expect(rig.mac.players.isEmpty)
-}
-
-@Test func tapThatGoesSilentIsRebuiltButNotForever() {
-    let rig = Rig()
-    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
-    rig.run(35)
-    rig.mac.forget()
-    rig.mac.tapsAreStuck = true
-    rig.run(7)
-    #expect(rig.mac.log.isEmpty)
-    rig.run(120)
-    #expect(rig.mac.log.count { $0.hasPrefix("tap") } == 3)
-    #expect(!rig.mac.playsDirectly(10))
-    rig.mac.tapsAreStuck = false
-    rig.run(10)
-}
-
-@Test func quietAppsAreLeftAlone() {
-    let rig = Rig()
-    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
-    rig.run(35)
-    rig.mac.forget()
-    rig.mac.apps[10]?.isPlaying = false
-    rig.run(60)
-    #expect(rig.mac.log.isEmpty)
-    rig.mac.apps[10]?.isPlaying = true
-    rig.run(3)
-    #expect(rig.mac.log.isEmpty)
-    #expect(rig.hears(desk, 1000, at: 0.5))
-}
-
-@Test func deviceThatStopsCallingBackIsReopened() throws {
-    let rig = Rig()
-    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1]), output(room, ["music": 1])]))
-    rig.run(3)
-    rig.mac.forget()
-    try rig.mac.simulation.remove(#require(rig.mac.players[desk]))
-    rig.run(6)
-    #expect(rig.mac.log == ["close \(desk)", "open \(desk)"])
-    rig.run(2)
-    #expect(rig.hears(desk, 1000, at: 0.5))
-}
-
-@Test func audioServerRestartStartsOver() {
-    let rig = Rig()
-    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
-    rig.run(3)
-    rig.mac.forget()
-    rig.engine.reset()
-    #expect(rig.mac.log.contains("tap [10] muting: false"))
-    rig.run(3)
-    #expect(rig.hears(desk, 1000, at: 0.5))
-}
-
-@Test func metersReadBeforeSendsAndAfterMasters() {
-    let rig = Rig()
-    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, gain: 0.5, ["music": 0.5])]))
-    rig.run(3)
-    _ = rig.engine.meters.take()
-    rig.run(1)
-    let levels = rig.engine.meters.take()
-    #expect(abs((levels.sources["music"] ?? 0) - 0.5) < 0.001)
-    #expect(abs((levels.outputs["\(desk)"] ?? 0) - 0.125) < 0.001)
-}
-
-@Test func manyInputsHaveNoFixedLimit() throws {
-    let rig = Rig()
-    let names = (0 ..< 40).map { "input-\($0)" }
-    for name in names {
-        rig.mac.inputDevices[name] = .init { _, _ in 0.01 }
-    }
-    rig.engine.apply(RoutePlan(sources: names.map { input($0) },
-                               outputs: [output(desk, Dictionary(uniqueKeysWithValues: names.map { ($0, Float(1)) }))]))
-    rig.run(3)
-    #expect(try abs((#require(rig.mac.players[desk]?.left.last) ?? 0) - 0.4) < 0.001)
 }

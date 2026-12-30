@@ -37,7 +37,10 @@ private struct StatusMenu: View {
         }
         Button(model.isMixing ? "Stop mixing" : "Start mixing") { model.setMixing(!model.isMixing) }
         if model.profiles.items.count > 1 {
-            Picker("Profile", selection: Binding(get: { model.profiles.selected }, set: { model.profiles.select($0) })) {
+            Picker("Profile", selection: Binding(
+                get: { model.profiles.selected },
+                set: { model.profiles.select($0) }
+            )) {
                 ForEach(model.profiles.items) { Text($0.name).tag($0.id) }
             }
         }
@@ -83,8 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let alert = NSAlert()
         alert.messageText = "Quit MacMeeter?"
-        alert.informativeText = "Your added apps go back to their own volume and output right away, which may be louder. "
-            + "Close the window instead to keep mixing."
+        alert.informativeText = "Your added apps go back to their own volume and output right away, "
+            + "which may be louder. Close the window instead to keep mixing."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         alert.showsSuppressionButton = true

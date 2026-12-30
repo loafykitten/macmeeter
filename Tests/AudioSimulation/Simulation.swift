@@ -94,8 +94,7 @@ package final class SimulatedSource: SimulatedDevice {
     package var signal: (Double, Int) -> Float
 
     package init(rate: Double, drift: Double = 0, block: Int = 512, jitter: Double = 0, channels: Int = 2,
-                 left: Int = 0, right: Int = 1, signal: @escaping (Double, Int) -> Float)
-    {
+                 left: Int = 0, right: Int = 1, signal: @escaping (Double, Int) -> Float) {
         self.channels = channels
         self.signal = signal
         let stride = UInt32(channels)
@@ -107,8 +106,7 @@ package final class SimulatedSource: SimulatedDevice {
 
     /// Feed a capture that belongs to someone else, and outlives this.
     package init(feeding capture: OpaquePointer, drift: Double = 0, block: Int = 512, channels: Int = 2,
-                 signal: @escaping (Double, Int) -> Float)
-    {
+                 signal: @escaping (Double, Int) -> Float) {
         self.channels = channels
         self.signal = signal
         self.capture = capture
@@ -205,7 +203,11 @@ package final class SimulatedOutput: SimulatedDevice {
     }
 }
 
-package func withBuffers(_ samples: inout [Float], channels: Int, _ body: (UnsafeMutablePointer<AudioBufferList>) -> Void) {
+package func withBuffers(
+    _ samples: inout [Float],
+    channels: Int,
+    _ body: (UnsafeMutablePointer<AudioBufferList>) -> Void
+) {
     samples.withUnsafeMutableBytes { bytes in
         var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
             mNumberChannels: UInt32(channels), mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress
@@ -233,7 +235,8 @@ package func tone(_ frequency: Double, _ amplitude: Float = 0.5) -> (Double, Int
 }
 
 /// The best-fitting sine at `frequency`, and the RMS of everything that isn't it.
-package func measure(_ samples: some Collection<Float>, frequency: Double, rate: Double) -> (amplitude: Double, residual: Double) {
+package func measure(_ samples: some Collection<Float>, frequency: Double,
+                     rate: Double) -> (amplitude: Double, residual: Double) {
     // Least squares on [sin, cos, 1], so the window need not hold whole cycles.
     var matrix = [[Double]](repeating: [Double](repeating: 0, count: 4), count: 3)
     let step = 2 * Double.pi * frequency / rate

@@ -36,26 +36,34 @@ struct Session: Equatable {
     init(report: LiveEngine.Report, mix: Mix) {
         driver = report.driver
         for bus in mix.buses {
-            switch report.status.outputs[bus.key] {
-            case let .failed(message):
-                disconnected.insert(bus)
-                outputProblems[bus] = message
-            case .disconnected: disconnected.insert(bus)
-            case .running, nil: break
-            }
+            show(report.status.outputs[bus.key], for: bus)
         }
         // While stopped there is nothing to report, except that a virtual output needs its driver.
         if driver != .ready { disconnected.formUnion(mix.virtualBuses) }
         for source in mix.sources {
-            switch report.status.sources[source.rawValue] {
-            case .notRunning: stopped.insert(source)
-            case .waiting: waiting.insert(source)
-            case .noSignal: captureAllowed = false
-            case .needsMicrophoneAccess: microphoneAllowed = false
-            case let .severalCopies(count): problems[source] = .severalCopies(count)
-            case let .failed(message): problems[source] = .failed(message)
-            case .running, .disconnected, .idle, nil: break
-            }
+            show(report.status.sources[source.rawValue], for: source)
+        }
+    }
+
+    private mutating func show(_ state: EngineStatus.OutputState?, for bus: Bus) {
+        switch state {
+        case let .failed(message):
+            disconnected.insert(bus)
+            outputProblems[bus] = message
+        case .disconnected: disconnected.insert(bus)
+        case .running, .idle, nil: break
+        }
+    }
+
+    private mutating func show(_ state: EngineStatus.SourceState?, for source: Source) {
+        switch state {
+        case .notRunning: stopped.insert(source)
+        case .waiting: waiting.insert(source)
+        case .noSignal: captureAllowed = false
+        case .needsMicrophoneAccess: microphoneAllowed = false
+        case let .severalCopies(count): problems[source] = .severalCopies(count)
+        case let .failed(message): problems[source] = .failed(message)
+        case .running, .disconnected, .idle, nil: break
         }
     }
 }

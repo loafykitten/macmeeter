@@ -127,6 +127,8 @@ package struct EngineStatus: Equatable {
 
     package enum OutputState: Equatable {
         case running
+        /// Connected, but closed because nothing is being sent to it.
+        case idle
         case disconnected
         case failed(String)
     }

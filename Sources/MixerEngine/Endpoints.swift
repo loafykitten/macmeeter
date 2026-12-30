@@ -27,7 +27,8 @@ package enum VirtualAudio {
 
     package static var state: DriverState {
         guard let plugIn else { return .missing }
-        guard let version: CFString = read(plugIn, kMacMeeterPropertyVersion) else { return .outdated(installed: "unknown") }
+        guard let version: CFString = read(plugIn, kMacMeeterPropertyVersion)
+        else { return .outdated(installed: "unknown") }
         return version as String == MM_DRIVER_VERSION ? .ready : .outdated(installed: version as String)
     }
 
@@ -47,7 +48,8 @@ package enum VirtualAudio {
 
     /// Whether any app is recording from this endpoint.
     package static func isInUse(_ id: String) -> Bool {
-        guard let device = try? AudioHardwareSystem.shared.device(forUID: MM_MICROPHONE_UID_PREFIX + id) else { return false }
+        guard let device = try? AudioHardwareSystem.shared.device(forUID: MM_MICROPHONE_UID_PREFIX + id)
+        else { return false }
         return (try? device.isRunning) == true || (try? device.isRunningInAProcess) == true
     }
 
@@ -57,7 +59,8 @@ package enum VirtualAudio {
         return plugIn.id
     }
 
-    private static func read<Value: AnyObject>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Value? {
+    private static func read<Value: AnyObject>(_ object: AudioObjectID,
+                                               _ selector: AudioObjectPropertySelector) -> Value? {
         var address = PropertyAddress(selector)
         var value: Unmanaged<Value>?
         var size = UInt32(MemoryLayout<Unmanaged<Value>?>.size)

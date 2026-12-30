@@ -26,7 +26,11 @@ private func sends(_ mix: Mix, _ bus: Bus) -> [String: Float] {
 @Test func planDescribesIntentWhateverIsConnected() {
     var mix = Mix.demo(using: .fixture)
     let plan = mix.routePlan
-    #expect(plan.outputs.map(\.destination) == [.device(uid: "usb"), .device(uid: "built-in"), .endpoint(id: "primary")])
+    #expect(plan.outputs.map(\.destination) == [
+        .device(uid: "usb"),
+        .device(uid: "built-in"),
+        .endpoint(id: "primary")
+    ])
     mix.updateHardware(Hardware())
     mix.session.stopped = [.music]
     mix.session.captureAllowed = false

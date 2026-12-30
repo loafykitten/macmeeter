@@ -4,7 +4,8 @@ import AVFoundation
 // SIGUSR1 pauses it and SIGUSR2 resumes it.
 
 func argument(_ name: String) -> Double? {
-    guard let index = CommandLine.arguments.firstIndex(of: name), index + 1 < CommandLine.arguments.count else { return nil }
+    guard let index = CommandLine.arguments.firstIndex(of: name),
+          index + 1 < CommandLine.arguments.count else { return nil }
     return Double(CommandLine.arguments[index + 1])
 }
 

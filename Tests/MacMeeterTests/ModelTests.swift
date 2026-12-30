@@ -79,6 +79,26 @@ private struct Rig {
 }
 
 @MainActor
+@Test func missingDriverShowsInEveryProfileEvenWhileStopped() throws {
+    var library = Profiles.demo(hardware: .fixture)
+    let first = library.selected
+    library.create("Second", copyCurrent: false)
+    library.mix.configureVirtual(.virtual("other"), name: "Other")
+    let rig = try Rig(library)
+    defer { rig.close() }
+    rig.model.setMixing(false)
+    var report = LiveEngine.Report()
+    #expect(rig.model.profiles.mix.connected(.virtual("other")))
+    rig.model.receive(report)
+    #expect(!rig.model.profiles.mix.connected(.virtual("other")))
+    rig.model.profiles.select(first)
+    #expect(!rig.model.profiles.mix.connected(.virtualMic))
+    report.driver = .ready
+    rig.model.receive(report)
+    #expect(rig.model.profiles.mix.connected(.virtualMic))
+}
+
+@MainActor
 @Test func stoppingLastsAcrossLaunchesAndKeepsMicrophonesPublished() throws {
     let rig = try Rig()
     defer { rig.close() }

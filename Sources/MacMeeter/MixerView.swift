@@ -49,8 +49,12 @@ private struct MixerPanel: View {
                     ScrollView {
                         LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                             Section {
-                                section("Applications", inputs: false, sizes: sizes)
-                                section("Inputs", inputs: true, sizes: sizes)
+                                if mix.sources.isEmpty {
+                                    emptyState
+                                } else {
+                                    section("Applications", inputs: false, sizes: sizes)
+                                    section("Inputs", inputs: true, sizes: sizes)
+                                }
                             } header: {
                                 header(sizes)
                                     .background(Palette.surface)
@@ -165,7 +169,7 @@ private struct MixerPanel: View {
                 Picker("Latency", selection: Binding(get: { model.latency }, set: { model.setLatency($0) })) {
                     ForEach(Latency.allCases, id: \.self) { Text($0.name) }
                 }
-                if model.report.driver != .missing {
+                if let report = model.report, report.driver != .missing {
                     Divider()
                     Button("Remove virtual audio driver…") { DriverInstaller.remove() }
                 }
@@ -214,6 +218,17 @@ private extension MixerPanel {
             }
         }
         .frame(height: 150)
+    }
+
+    var emptyState: some View {
+        VStack(spacing: 12) {
+            Text("Add an app or input").font(.system(size: 17, weight: .semibold))
+            Text("Give each one its own volume in every output. Everything you don’t add plays as usual.")
+                .foregroundStyle(Palette.subdued).multilineTextAlignment(.center)
+            Menu("Add source") { sourceChoices }.fixedSize()
+        }
+        .frame(maxWidth: 380).padding(.vertical, 90)
+        .frame(maxWidth: .infinity)
     }
 
     func addOutput() {
@@ -299,7 +314,9 @@ private extension MixerPanel {
     var footnote: String {
         if model.isDemo { return "Demo only. Your Mac’s audio is unchanged." }
         if !model.isMixing { return "Stopped. Added apps play at their own volume." }
-        return mix.sources.isEmpty ? "Add an app or input to start mixing." : "Added apps are heard only through this mix."
+        if mix.sources.isEmpty { return "Your Mac plays as usual until you add something." }
+        let place = mix.session.captureAllowed ? "heard only through" : "playing outside"
+        return "Added apps are \(place) this mix."
     }
 
     func summaryLabel(_ first: Bus) -> some View {
@@ -327,14 +344,19 @@ private extension MixerPanel {
                         Text(mix.summary(bus))
                     }
                 }
+                Text("Muting here changes only these mixes. An app that uses a microphone directly still hears it.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(18)
         }
-        .frame(width: 340, height: min(340, 48 + CGFloat(mix.virtualBuses.count) * 60))
+        .frame(width: 340, height: min(340, 104 + CGFloat(mix.virtualBuses.count) * 60))
     }
 }
 
 #Preview {
-    MixerView(model: MixerModel(store: ProfileStore(defaults: UserDefaults(suiteName: "MacMeeter.demo") ?? .standard), demo: true))
-        .frame(width: 1040, height: 596)
+    MixerView(model: MixerModel(
+        store: ProfileStore(defaults: UserDefaults(suiteName: "MacMeeter.demo") ?? .standard),
+        demo: true
+    ))
+    .frame(width: 1040, height: 596)
 }

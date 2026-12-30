@@ -16,6 +16,8 @@ package final class MeterHub: Sendable {
 
     private let taps = Mutex(Taps())
 
+    package init() {}
+
     /// Call before freeing anything the last update listed.
     func update(sources: [String: [OpaquePointer]], outputs: [String: OpaquePointer]) {
         let new = Taps(sources: sources, outputs: outputs)

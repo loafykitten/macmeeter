@@ -1,96 +1,6 @@
 import Foundation
 import MixerEngine
 
-enum Bus: Hashable, Codable, Identifiable {
-    case personal
-    case room
-    case third
-    case virtual(String)
-
-    static let virtualMic = Self.virtual("primary")
-    static let physicalSlots: [Self] = [.personal, .room, .third]
-
-    var id: Self {
-        self
-    }
-
-    var isVirtual: Bool {
-        if case .virtual = self { return true }
-        return false
-    }
-
-    var defaultIcon: DeviceIcon {
-        switch self {
-        case .personal: .headphones
-        case .room, .third: .speaker
-        case .virtual: .microphone
-        }
-    }
-}
-
-/// Raw values are the keys in saved profiles. They follow the app or device itself, not its place in a list.
-struct Source: RawRepresentable, Hashable, Identifiable, Codable {
-    let rawValue: String
-
-    private static let appPrefix = "app:"
-    private static let inputPrefix = "input:"
-
-    static func app(_ bundleID: String) -> Self {
-        Self(rawValue: appPrefix + bundleID)
-    }
-
-    static func input(_ device: Device) -> Self {
-        Self(rawValue: inputPrefix + device.id)
-    }
-
-    var id: Self {
-        self
-    }
-
-    var isInput: Bool {
-        rawValue.hasPrefix(Self.inputPrefix)
-    }
-
-    var bundleID: String? {
-        rawValue.hasPrefix(Self.appPrefix) ? String(rawValue.dropFirst(Self.appPrefix.count)) : nil
-    }
-}
-
-struct AppInfo: Identifiable, Hashable {
-    let bundleID: String
-    let name: String
-
-    var id: String {
-        bundleID
-    }
-}
-
-struct Send: Codable, Equatable {
-    var enabled = false
-    var level = 75
-}
-
-struct Channel: Codable, Equatable, DeviceLabel {
-    var name: String
-    var icon: DeviceIcon?
-    var device: Device?
-    var muted = false
-    var sends: [Bus: Send] = [:]
-    /// Which of an input device's channels to use. Nil until the device has been seen.
-    var inputChannels: InputChannels?
-    /// Set once the user has said to include every open copy of this app.
-    var everyCopy: Bool?
-}
-
-struct BusMix: Codable, Equatable, DeviceLabel {
-    var name: String
-    var exclusions: Set<Source> = []
-    var device: Device?
-    var icon: DeviceIcon?
-    var level: Int
-    var muted = false
-}
-
 /// What the user wants, plus what this session knows about the devices and apps it names. Only the first is saved.
 /// It never opens anything itself: `routePlan` describes it to the engine.
 struct Mix: Codable, Equatable {
@@ -109,6 +19,16 @@ struct Mix: Codable, Equatable {
     /// Device availability belongs to this session and is never restored by a profile.
     enum CodingKeys: CodingKey {
         case channels, outputs, virtualBuses, order, cachedOutputStyles
+    }
+
+    /// Put together from saved parts, with nothing known yet about what is connected.
+    init(channels: [Source: Channel], order: [Source], outputs: [Bus: BusMix], virtualBuses: [Bus],
+         styles: [String: OutputStyle]?) {
+        self.channels = channels
+        self.order = order
+        self.outputs = outputs
+        self.virtualBuses = virtualBuses
+        cachedOutputStyles = styles
     }
 
     init(hardware: Hardware = Hardware()) {
@@ -269,46 +189,7 @@ struct Mix: Codable, Equatable {
         assign(device, to: bus)
     }
 
-    // MARK: Devices that may have moved
-
-    // Some devices get a new identity when they are plugged into another port. Matching them by name is a guess, and
-    // guessing wrong could open the wrong microphone, so these only offer a match for the user to accept.
-
-    func possibleReplacement(for bus: Bus) -> Device? {
-        guard !bus.isVirtual, let missing = outputs[bus]?.device,
-              !hardware.outputs.contains(where: { $0.id == missing.id }) else { return nil }
-        return availableOutputs.first { $0.name == missing.name }
-    }
-
-    func possibleReplacement(for source: Source) -> Device? {
-        guard source.isInput, let missing = channels[source]?.device,
-              !hardware.inputs.contains(where: { $0.id == missing.id }) else { return nil }
-        return availableInputs.first { $0.name == missing.name }
-    }
-
-    /// Keep the label, icon, level and sends, and use `device` from now on.
-    mutating func replaceDevice(of bus: Bus, with device: Device) {
-        guard possibleReplacement(for: bus) == device else { return }
-        outputs[bus]?.device = device
-    }
-
-    mutating func replaceDevice(of source: Source, with device: Device) {
-        guard possibleReplacement(for: source) == device, var channel = channels.removeValue(forKey: source) else { return }
-        let new = Source.input(device)
-        channel.device = device
-        let names = hardware.channelNames[device.id] ?? []
-        if let selection = channel.inputChannels, max(selection.left, selection.right) >= names.count {
-            channel.inputChannels = hardware.usualChannels(of: device)
-        }
-        channels[new] = channel
-        order = order.map { $0 == source ? new : $0 }
-        for bus in outputs.keys where outputs[bus]?.exclusions.remove(source) != nil {
-            outputs[bus]?.exclusions.insert(new)
-        }
-        session.problems[source] = nil
-    }
-
-    fileprivate struct OutputStyle: Codable, Equatable {
+    struct OutputStyle: Codable, Equatable {
         let nickname: String?
         let icon: DeviceIcon?
     }
@@ -400,90 +281,43 @@ struct Mix: Codable, Equatable {
     }
 }
 
+// Some devices get a new identity when they are plugged into another port. Matching them by name is a guess, and
+// guessing wrong could open the wrong microphone, so these only offer a match for the user to accept.
+
 extension Mix {
-    /// A mix saved by the preview app.
-    struct Preview: Decodable {
-        fileprivate let channels: [Source: Channel]
-        fileprivate let outputs: [Bus: BusMix]
-        fileprivate let virtualBuses: [Bus]
-        fileprivate let inputOrder: [Source]
-        fileprivate let cachedOutputStyles: [String: OutputStyle]?
+    func possibleReplacement(for bus: Bus) -> Device? {
+        guard !bus.isVirtual, let missing = outputs[bus]?.device,
+              !hardware.outputs.contains(where: { $0.id == missing.id }) else { return nil }
+        return availableOutputs.first { $0.name == missing.name }
     }
 
-    /// Keep outputs, inputs, labels, icons, levels and exclusions. The preview's apps weren't real, and its routes were
-    /// only an example, so every send starts off. Nothing it saved may open a microphone.
-    init(preview: Preview) {
-        self.init()
-        order = preview.inputOrder.filter { $0.isInput && preview.channels[$0] != nil }
-        for source in order {
-            var channel = preview.channels[source]
-            for bus in channel?.sends.keys.map(\.self) ?? [] {
-                channel?.sends[bus]?.enabled = false
-            }
-            channels[source] = channel
+    func possibleReplacement(for source: Source) -> Device? {
+        guard source.isInput, let missing = channels[source]?.device,
+              !hardware.inputs.contains(where: { $0.id == missing.id }) else { return nil }
+        return availableInputs.first { $0.name == missing.name }
+    }
+
+    /// Keep the label, icon, level and sends, and use `device` from now on.
+    mutating func replaceDevice(of bus: Bus, with device: Device) {
+        guard possibleReplacement(for: bus) == device else { return }
+        outputs[bus]?.device = device
+    }
+
+    mutating func replaceDevice(of source: Source, with device: Device) {
+        guard possibleReplacement(for: source) == device,
+              var channel = channels.removeValue(forKey: source) else { return }
+        let new = Source.input(device)
+        channel.device = device
+        let names = hardware.channelNames[device.id] ?? []
+        if let selection = channel.inputChannels, max(selection.left, selection.right) >= names.count {
+            channel.inputChannels = hardware.usualChannels(of: device)
         }
-        outputs = preview.outputs
-        for bus in outputs.keys {
-            outputs[bus]?.exclusions = preview.outputs[bus]?.exclusions.filter(\.isInput) ?? []
+        channels[new] = channel
+        order = order.map { $0 == source ? new : $0 }
+        for bus in outputs.keys where outputs[bus]?.exclusions.remove(source) != nil {
+            outputs[bus]?.exclusions.insert(new)
         }
-        virtualBuses = preview.virtualBuses.filter { outputs[$0] != nil }
-        cachedOutputStyles = preview.cachedOutputStyles
-    }
-
-    /// This mix as the engine needs it. It says nothing about what is connected, so an unplugged device or closed app
-    /// keeps its place and comes back as it was.
-    var routePlan: RoutePlan {
-        RoutePlan(
-            sources: sources.compactMap { source in
-                if let bundleID = source.bundleID {
-                    return RoutePlan.Source(id: source.rawValue, kind: .app(
-                        bundleID: bundleID, everyCopy: channels[source]?.everyCopy == true
-                    ))
-                }
-                guard let device = channels[source]?.device else { return nil }
-                return RoutePlan.Source(id: source.rawValue, kind: .input(
-                    uid: device.id, channels: channels[source]?.inputChannels ?? .mono(0)
-                ))
-            },
-            outputs: buses.compactMap { bus in
-                let output = busMix(bus)
-                guard let destination = destination(of: bus) else { return nil }
-                return RoutePlan.Output(
-                    id: bus.key,
-                    destination: destination,
-                    gain: output.muted ? 0 : Float(output.level) / 100,
-                    excluded: Set(output.exclusions.map(\.rawValue)),
-                    // Off means no route at all. Muted and 0% keep the route, silent.
-                    sends: sources.compactMap { source in
-                        let route = send(source, bus)
-                        guard route.enabled, !isProtected(source, bus) else { return nil }
-                        let muted = channels[source]?.muted == true
-                        return RoutePlan.Send(source: source.rawValue, gain: muted ? 0 : Float(route.level) / 100)
-                    }
-                )
-            }
-        )
-    }
-
-    private func destination(of bus: Bus) -> RoutePlan.Destination? {
-        if case let .virtual(id) = bus { return .endpoint(id: id) }
-        return outputs[bus]?.device.map { .device(uid: $0.id) }
-    }
-
-    /// Whether any input is being sent somewhere, which needs microphone access.
-    var usesMicrophone: Bool {
-        sources.contains { source in source.isInput && buses.contains { send(source, $0).enabled } }
-    }
-}
-
-extension Bus {
-    var key: String {
-        switch self {
-        case .personal: "personal"
-        case .room: "room"
-        case .third: "third"
-        case let .virtual(id): "virtual:" + id
-        }
+        session.problems[source] = nil
     }
 }
 

@@ -24,8 +24,12 @@ package final class LiveEngine: @unchecked Sendable {
     private let backend: CoreAudioBackend
     private let engine: MixerEngine
     private let onReport: @Sendable (Report) -> Void
-    private var report = Report()
+    private var report: Report?
     private var timer: DispatchSourceTimer?
+    private var activity: NSObjectProtocol? {
+        didSet { if let oldValue { ProcessInfo.processInfo.endActivity(oldValue) } }
+    }
+
     private var endpoints: [Endpoint] = []
     private var watches: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private let pending = Mutex<Request?>(nil)
@@ -38,6 +42,8 @@ package final class LiveEngine: @unchecked Sendable {
         meters = engine.meters
         self.onReport = onReport
         queue.async { [self] in
+            // Open devices normally keep a Mac awake. MacMeeter's are open all day, so leave that to the apps it mixes.
+            try? AudioHardwareSystem.shared.setAllowsSleeping(true)
             backend.onChange = { [weak self] in self?.perform { $0.refresh() } }
             watch(kAudioHardwarePropertyDevices) { $0.refresh() }
             watch(kAudioHardwarePropertyProcessObjectList) { $0.refresh() }
@@ -100,7 +106,7 @@ package final class LiveEngine: @unchecked Sendable {
     private func perform(checkingDriver: Bool = false, _ change: (MixerEngine) -> Void) {
         dispatchPrecondition(condition: .onQueue(queue))
         change(engine)
-        var new = report
+        var new = report ?? Report()
         new.status = engine.status
         if checkingDriver {
             new.driver = VirtualAudio.state
@@ -116,7 +122,17 @@ package final class LiveEngine: @unchecked Sendable {
     private func schedule() {
         timer?.cancel()
         timer = nil
-        guard engine.status.isMixing else { return }
+        guard engine.status.isMixing else {
+            activity = nil
+            return
+        }
+        // With its window closed, macOS would otherwise slow these checks right down.
+        if activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep,
+                reason: "Mixing audio"
+            )
+        }
         let new = DispatchSource.makeTimerSource(queue: queue)
         new.schedule(deadline: .now() + engine.tickInterval, leeway: .milliseconds(10))
         new.setEventHandler { [weak self] in self?.tick() }
@@ -126,7 +142,7 @@ package final class LiveEngine: @unchecked Sendable {
 
     private func tick() {
         engine.tick()
-        if engine.status != report.status { perform { _ in } } else { schedule() }
+        if engine.status != report?.status { perform { _ in } } else { schedule() }
     }
 
     private func watch(_ selector: AudioObjectPropertySelector, _ change: @escaping (MixerEngine) -> Void) {
@@ -134,7 +150,8 @@ package final class LiveEngine: @unchecked Sendable {
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             self?.perform(checkingDriver: selector != kAudioHardwarePropertyProcessObjectList, change)
         }
-        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, listener) == noErr {
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, listener) ==
+            noErr {
             watches.append((address, listener))
         }
     }

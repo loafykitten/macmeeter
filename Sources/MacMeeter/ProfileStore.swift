@@ -1,5 +1,3 @@
-import AppKit
-import Combine
 import Foundation
 
 /// Reads and writes saved profiles. Whatever can't be read is set aside before anything replaces it.
@@ -13,10 +11,13 @@ struct ProfileStore {
         var message: String {
             switch self {
             case let .damaged(lost?, _):
-                "\(lost == 1 ? "1 profile" : "\(lost) profiles") couldn’t be read. The rest are here, and the original data is kept."
-            case .damaged(nil, _): "Your saved profiles couldn’t be read. The original data is kept."
+                let count = lost == 1 ? "1 profile" : "\(lost) profiles"
+                return count + " couldn’t be read. The rest are here, and the original data is kept."
+            case .damaged(nil, _):
+                return "Your saved profiles couldn’t be read. The original data is kept."
             case .importedPreview:
-                "Your preview profiles are here. Demo apps are gone, and every input starts off until you send it somewhere."
+                return "Your preview profiles are here, without the demo apps. "
+                    + "Every input starts off until you send it somewhere."
             }
         }
     }
@@ -40,8 +41,7 @@ struct ProfileStore {
             return (ready(profiles ?? Profiles(hardware: hardware), hardware), notice)
         }
         if let data = preview?.data(forKey: Self.previewKey),
-           let old = try? JSONDecoder().decode(PreviewProfiles.self, from: data), let profiles = old.converted
-        {
+           let old = try? JSONDecoder().decode(PreviewProfiles.self, from: data), let profiles = old.converted {
             return (ready(profiles, hardware), .importedPreview)
         }
         return (Profiles(hardware: hardware), nil)
@@ -101,84 +101,5 @@ private struct Saved: Codable {
         init(from decoder: Decoder) throws {
             value = try? Value(from: decoder)
         }
-    }
-}
-
-/// Profiles from the preview app, which had made-up apps and no real audio.
-private struct PreviewProfiles: Decodable {
-    struct Item: Decodable {
-        let id: UUID
-        let name: String
-        let mix: Mix.Preview
-    }
-
-    let items: [Item]
-    let selected: UUID
-
-    var converted: Profiles? {
-        Profiles(items: items.map { Profile($0.name, mix: Mix(preview: $0.mix), id: $0.id) }, selected: selected)
-    }
-}
-
-/// Saves once edits pause, or every `maxDelay` while they don't, and before the app can quit or lose focus.
-@MainActor
-final class ProfileSaver {
-    private let store: ProfileStore
-    private let delay: Duration
-    private let maxDelay: Duration
-    private var pending: Profiles?
-    private var pendingSince: ContinuousClock.Instant?
-    private var task: Task<Void, Never>?
-    private var cancellables: Set<AnyCancellable> = []
-
-    init(
-        store: ProfileStore,
-        delay: Duration = .milliseconds(400),
-        maxDelay: Duration = .seconds(2),
-        center: NotificationCenter = .default
-    ) {
-        self.store = store
-        self.delay = delay
-        self.maxDelay = maxDelay
-        for name in [
-            NSApplication.willTerminateNotification,
-            NSApplication.willResignActiveNotification,
-            NSWindow.willCloseNotification
-        ] {
-            center.publisher(for: name)
-                .sink { [weak self] _ in
-                    // AppKit posts these on the main thread. Flush before returning, or quitting wins the race.
-                    MainActor.assumeIsolated { self?.flush() }
-                }
-                .store(in: &cancellables)
-        }
-    }
-
-    func schedule(_ profiles: Profiles) {
-        let now = ContinuousClock.now
-        let started = pendingSince ?? now
-        pending = profiles
-        pendingSince = started
-        let remaining = maxDelay - (now - started)
-        if remaining <= .zero {
-            flush()
-            return
-        }
-        let wait = min(delay, remaining)
-        task?.cancel()
-        task = Task { [weak self] in
-            try? await Task.sleep(for: wait)
-            guard let self, !Task.isCancelled else { return }
-            self.flush()
-        }
-    }
-
-    func flush() {
-        task?.cancel()
-        task = nil
-        pendingSince = nil
-        guard let profiles = pending else { return }
-        pending = nil
-        store.save(profiles)
     }
 }

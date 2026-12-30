@@ -46,7 +46,8 @@ struct Hardware: Equatable {
                   let name = try? device.name, !name.isEmpty else { continue }
 
             let item = Device(id: uid, name: name)
-            let inputChannels = ((try? device.inputStreamConfiguration) ?? []).reduce(0) { $0 + Int($1.mNumberChannels) }
+            let inputChannels = ((try? device.inputStreamConfiguration) ?? [])
+                .reduce(0) { $0 + Int($1.mNumberChannels) }
             if inputChannels > 0 {
                 channelNames[uid] = (1 ... inputChannels).map { channelName($0, on: device) }
                 let wireless = transport == kAudioDeviceTransportTypeContinuityCaptureWireless

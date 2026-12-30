@@ -275,13 +275,20 @@ private struct ChannelPicker: View {
                 }
                 Section("Stereo") {
                     ForEach(names.indices.dropLast(), id: \.self) { channel in
-                        Text("\(label(channel)) + \(label(channel + 1))").tag(InputChannels.stereo(channel, channel + 1))
+                        Text("\(label(channel)) + \(label(channel + 1))").tag(InputChannels.stereo(
+                            channel,
+                            channel + 1
+                        ))
                     }
                 }
             }
-            if [selection.left, selection.right].contains(where: { names.indices.contains($0) && Hardware.isLoopback(names[$0]) }) {
-                Label("Loopback carries this Mac’s own sound. Sending it back out can echo.", systemImage: "exclamationmark.triangle")
-                    .font(.callout).foregroundStyle(.orange)
+            if [selection.left, selection.right]
+                .contains(where: { names.indices.contains($0) && Hardware.isLoopback(names[$0]) }) {
+                Label(
+                    "Loopback carries this Mac’s own sound. Sending it back out can echo.",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.callout).foregroundStyle(.orange)
             }
         }
     }
