@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
+#include <unistd.h>
 
 // A Core Audio server plug-in that publishes MacMeeter's virtual microphones.
 //
@@ -21,7 +22,8 @@
 #define RING_FRAMES 32768u
 #define RING_MASK (RING_FRAMES - 1)
 #define PERIOD_FRAMES 16384u
-#define SLOT_COUNT (MM_ENDPOINT_LIMIT * 4)
+#define USER_LIMIT 4
+#define SLOT_COUNT (MM_ENDPOINT_LIMIT * USER_LIMIT)
 #define CLIENT_LIMIT 256
 #define UNKNOWN_USER UINT32_MAX
 
@@ -41,8 +43,14 @@ typedef struct {
     _Atomic AudioObjectID base;
     /// The same ID, kept after removal so clients that are still stopping can be counted out.
     AudioObjectID last_base;
-    /// Audio callbacks using this slot right now. A removed endpoint's slot is not reused until there are none.
+    uint32_t owner;
+    /// Audio callbacks using this slot right now. A removed endpoint's slot is not reused until there are none, and
+    /// none can start once `base` has changed. That holds even for clients that vanished without stopping.
     _Atomic uint32_t visitors;
+    /// Whether a feed is running, and callbacks writing for one right now. A new feed starts only after the last
+    /// one's writes are over.
+    _Atomic bool feeding;
+    _Atomic uint32_t writers;
     CFStringRef identifier;
     CFStringRef name;
     Client clients[CLIENT_LIMIT];
@@ -50,7 +58,7 @@ typedef struct {
     /// Clients running on each device. Guarded by `lock`.
     uint32_t microphone_running;
     uint32_t feed_running;
-    uint32_t feed_client;
+    _Atomic uint32_t feed_client;
 
     _Atomic uint64_t anchor;
     _Atomic uint64_t seed;
@@ -62,13 +70,18 @@ typedef struct {
     /// before `reserved - RING_FRAMES`, so readers check it again after they copy.
     _Atomic int64_t end;
     _Atomic int64_t reserved;
-    float *ring;
+    /// Both channels of each frame packed together. Atomic, because a reader that is held up can still be copying a
+    /// frame when the writer comes round to replace it. It then finds out from `reserved` and hears silence.
+    _Atomic uint64_t *ring;
 } Endpoint;
 
 static AudioServerPlugInHostRef host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static Endpoint endpoints[SLOT_COUNT];
-static CFArrayRef configuration;
+/// Each user's endpoints, by user ID as a string.
+static CFMutableDictionaryRef configuration;
+/// Goes up whenever an endpoint is added or removed.
+static uint64_t list_revision = 1;
 static AudioObjectID next_object = kAudioObjectPlugInObject + 1;
 static dispatch_queue_t host_queue;
 static double ticks_per_frame;
@@ -115,8 +128,38 @@ static Endpoint *find_even_removed(AudioObjectID object, uint32_t *part) {
 }
 
 static CFStringRef copy_uid(const Endpoint *endpoint, bool microphone) {
-    return CFStringCreateWithFormat(NULL, NULL, CFSTR("%s%@"),
-                                    microphone ? MM_MICROPHONE_UID_PREFIX : MM_FEED_UID_PREFIX, endpoint->identifier);
+    return CFStringCreateWithFormat(NULL, NULL, CFSTR("%s%u.%@"),
+                                    microphone ? MM_MICROPHONE_UID_PREFIX : MM_FEED_UID_PREFIX, endpoint->owner,
+                                    endpoint->identifier);
+}
+
+static uint32_t user_of(pid_t process) {
+    struct proc_bsdshortinfo info;
+    int size = proc_pidinfo(process, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info);
+    if (size == (int)sizeof info) return info.pbsi_uid;
+    // The driver runs in a sandbox that may refuse the first way of asking.
+    struct kinfo_proc kernel_info;
+    size_t length = sizeof kernel_info;
+    int query[] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, process };
+    if (sysctl(query, 4, &kernel_info, &length, NULL, 0) == 0 && length == sizeof kernel_info) {
+        return kernel_info.kp_eproc.e_ucred.cr_uid;
+    }
+    os_log_error(OS_LOG_DEFAULT, "MacMeeter: could not tell who owns process %d, so it will hear silence", process);
+    return UNKNOWN_USER;
+}
+
+static int64_t sample_now(const Endpoint *endpoint) {
+    int64_t elapsed = (int64_t)(mach_absolute_time() - atomic_load(&endpoint->anchor));
+    return elapsed <= 0 ? 0 : (int64_t)((double)elapsed / ticks_per_frame);
+}
+
+/// Begin again at sample time zero, with nothing to hear.
+static void start_timeline(Endpoint *endpoint) {
+    atomic_store(&endpoint->begin, INT64_MAX);
+    atomic_store(&endpoint->end, 0);
+    atomic_store(&endpoint->reserved, 0);
+    atomic_store(&endpoint->anchor, mach_absolute_time());
+    atomic_fetch_add(&endpoint->seed, 1);
 }
 
 // MARK: Configuration
@@ -165,22 +208,67 @@ static CFDictionaryRef entry_for(CFArrayRef entries, CFStringRef identifier) {
     return NULL;
 }
 
-/// Match the published endpoints to `entries`. Call with `lock` held.
-/// Returns whether the list changed, and the first object ID of each endpoint that was only renamed.
-static bool publish(CFArrayRef entries, AudioObjectID renamed[SLOT_COUNT], uint32_t *renamed_count) {
-    bool changed = false;
-    *renamed_count = 0;
+static CFStringRef copy_user_key(uint32_t user) { return CFStringCreateWithFormat(NULL, NULL, CFSTR("%u"), user); }
+
+static Endpoint *find_published(uint32_t owner, CFStringRef identifier) {
+    for (uint32_t i = 0; i < SLOT_COUNT; i++) {
+        Endpoint *endpoint = &endpoints[i];
+        if (atomic_load(&endpoint->base) != 0 && endpoint->owner == owner && CFEqual(endpoint->identifier, identifier)) {
+            return endpoint;
+        }
+    }
+    return NULL;
+}
+
+/// The removed endpoint nobody has been using for longest, or one never used.
+static Endpoint *find_free_slot(void) {
+    Endpoint *best = NULL;
+    for (uint32_t i = 0; i < SLOT_COUNT; i++) {
+        Endpoint *endpoint = &endpoints[i];
+        if (atomic_load(&endpoint->base) != 0 || atomic_load_explicit(&endpoint->visitors, memory_order_seq_cst) != 0) {
+            continue;
+        }
+        if (!best || endpoint->last_base < best->last_base) best = endpoint;
+    }
+    return best;
+}
+
+static void add_endpoint(uint32_t owner, CFStringRef identifier, CFStringRef name) {
+    Endpoint *endpoint = find_free_slot();
+    if (endpoint && !endpoint->ring) endpoint->ring = calloc(RING_FRAMES, sizeof *endpoint->ring);
+    if (!endpoint || !endpoint->ring) {
+        os_log_error(OS_LOG_DEFAULT, "MacMeeter: no room for another virtual microphone");
+        return;
+    }
+    for (int i = 0; i < CLIENT_LIMIT; i++) atomic_store(&endpoint->clients[i].client, 0);
+    endpoint->owner = owner;
+    endpoint->identifier = CFRetain(identifier);
+    endpoint->name = CFRetain(name);
+    endpoint->microphone_running = endpoint->feed_running = 0;
+    atomic_store(&endpoint->feeding, false);
+    atomic_store(&endpoint->feed_client, 0);
+    atomic_store(&endpoint->feed_user, UNKNOWN_USER);
+    start_timeline(endpoint);
+    endpoint->last_base = next_object;
+    atomic_store_explicit(&endpoint->base, next_object, memory_order_seq_cst);
+    next_object += OBJECTS_PER_ENDPOINT;
+    list_revision++;
+}
+
+/// Match one user's published endpoints to `entries`. Call with `lock` held.
+/// Adds the first object ID of each endpoint that was only renamed to `renamed`.
+static void publish(uint32_t owner, CFArrayRef entries, AudioObjectID renamed[SLOT_COUNT], uint32_t *renamed_count) {
     for (uint32_t i = 0; i < SLOT_COUNT; i++) {
         Endpoint *endpoint = &endpoints[i];
         AudioObjectID base = atomic_load(&endpoint->base);
-        if (base == 0) continue;
+        if (base == 0 || endpoint->owner != owner) continue;
         CFDictionaryRef entry = entry_for(entries, endpoint->identifier);
         if (!entry) {
             atomic_store_explicit(&endpoint->base, 0, memory_order_seq_cst);
             CFRelease(endpoint->identifier);
             CFRelease(endpoint->name);
             endpoint->identifier = endpoint->name = NULL;
-            changed = true;
+            list_revision++;
             continue;
         }
         CFStringRef name = CFDictionaryGetValue(entry, CFSTR(MM_ENDPOINT_NAME_KEY));
@@ -193,41 +281,36 @@ static bool publish(CFArrayRef entries, AudioObjectID renamed[SLOT_COUNT], uint3
     for (CFIndex i = 0; i < CFArrayGetCount(entries); i++) {
         CFDictionaryRef entry = CFArrayGetValueAtIndex(entries, i);
         CFStringRef identifier = CFDictionaryGetValue(entry, CFSTR(MM_ENDPOINT_ID_KEY));
-        Endpoint *empty = NULL;
-        bool exists = false;
-        for (uint32_t slot = 0; slot < SLOT_COUNT && !exists; slot++) {
-            Endpoint *endpoint = &endpoints[slot];
-            if (atomic_load(&endpoint->base) != 0) {
-                exists = CFEqual(endpoint->identifier, identifier);
-                continue;
-            }
-            // The server may still be stopping a removed endpoint. Its slot stays untouched until every client has
-            // stopped and no callback is inside it. There are four slots for each endpoint allowed.
-            bool idle = endpoint->microphone_running == 0 && endpoint->feed_running == 0 &&
-                atomic_load_explicit(&endpoint->visitors, memory_order_seq_cst) == 0;
-            if (idle && !empty) empty = endpoint;
-        }
-        if (!exists && !empty) os_log_error(OS_LOG_DEFAULT, "MacMeeter: no free slot for a virtual microphone");
-        if (exists || !empty) continue;
-        if (!empty->ring) empty->ring = malloc(RING_FRAMES * 2 * sizeof(float));
-        if (!empty->ring) continue;
-        memset(empty->ring, 0, RING_FRAMES * 2 * sizeof(float));
-        memset(empty->clients, 0, sizeof empty->clients);
-        empty->identifier = CFRetain(identifier);
-        empty->name = CFRetain(CFDictionaryGetValue(entry, CFSTR(MM_ENDPOINT_NAME_KEY)));
-        empty->feed_client = 0;
-        atomic_store(&empty->feed_user, UNKNOWN_USER);
-        atomic_store(&empty->begin, INT64_MAX);
-        atomic_store(&empty->end, 0);
-        atomic_store(&empty->reserved, 0);
-        atomic_store(&empty->anchor, mach_absolute_time());
-        atomic_fetch_add(&empty->seed, 1);
-        empty->last_base = next_object;
-        atomic_store_explicit(&empty->base, next_object, memory_order_release);
-        next_object += OBJECTS_PER_ENDPOINT;
-        changed = true;
+        if (find_published(owner, identifier)) continue;
+        add_endpoint(owner, identifier, CFDictionaryGetValue(entry, CFSTR(MM_ENDPOINT_NAME_KEY)));
     }
-    return changed;
+}
+
+/// Publish whatever every user has asked for. Call with `lock` held.
+static void publish_all(AudioObjectID renamed[SLOT_COUNT], uint32_t *renamed_count) {
+    const void *keys[USER_LIMIT], *values[USER_LIMIT];
+    CFIndex count = CFDictionaryGetCount(configuration);
+    CFDictionaryGetKeysAndValues(configuration, keys, values);
+    *renamed_count = 0;
+    for (CFIndex i = 0; i < count; i++) {
+        publish((uint32_t)CFStringGetIntValue(keys[i]), values[i], renamed, renamed_count);
+    }
+}
+
+/// The endpoints one user really has, which may be fewer than asked for. Call with `lock` held.
+static CFArrayRef copy_published(uint32_t owner) {
+    CFMutableArrayRef result = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    CFStringRef key = copy_user_key(owner);
+    CFArrayRef entries = CFDictionaryGetValue(configuration, key);
+    CFRelease(key);
+    for (CFIndex i = 0; entries && i < CFArrayGetCount(entries); i++) {
+        CFDictionaryRef entry = CFArrayGetValueAtIndex(entries, i);
+        const Endpoint *endpoint = find_published(owner, CFDictionaryGetValue(entry, CFSTR(MM_ENDPOINT_ID_KEY)));
+        if (endpoint && CFEqual(endpoint->name, CFDictionaryGetValue(entry, CFSTR(MM_ENDPOINT_NAME_KEY)))) {
+            CFArrayAppendValue(result, entry);
+        }
+    }
+    return result;
 }
 
 static const AudioObjectPropertyAddress device_list_changes[] = {
@@ -238,14 +321,20 @@ static const AudioObjectPropertyAddress device_list_changes[] = {
 
 /// Runs on `host_queue`.
 static void apply_configuration(void *context) {
-    CFArrayRef entries = context;
+    (void)context;
     AudioObjectID renamed[SLOT_COUNT];
     uint32_t renamed_count;
     pthread_mutex_lock(&lock);
-    bool changed = publish(entries, renamed, &renamed_count);
+    // Forgetting a user changes the list before this runs, so compare with what was last announced.
+    publish_all(renamed, &renamed_count);
+    static uint64_t announced;
+    uint64_t revision = list_revision;
+    bool changed = revision != announced;
+    announced = revision;
+    CFDictionaryRef stored = CFDictionaryCreateCopy(NULL, configuration);
     pthread_mutex_unlock(&lock);
     if (host) {
-        host->WriteToStorage(host, storage_key, entries);
+        host->WriteToStorage(host, storage_key, stored);
         host->PropertiesChanged(host, kAudioObjectPlugInObject, changed ? 3 : 1,
                                 changed ? device_list_changes : &device_list_changes[2]);
         AudioObjectPropertyAddress name = { kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
@@ -255,7 +344,7 @@ static void apply_configuration(void *context) {
             host->PropertiesChanged(host, renamed[i] + FEED, 1, &name);
         }
     }
-    CFRelease(entries);
+    CFRelease(stored);
 }
 
 // MARK: Properties
@@ -299,7 +388,7 @@ static const AudioStreamBasicDescription stream_format = {
 
 // The property functions run with `lock` held. With no `out`, they only report the size.
 
-static OSStatus plug_in_property(const AudioObjectPropertyAddress *address, UInt32 qualifier_size,
+static OSStatus plug_in_property(pid_t client, const AudioObjectPropertyAddress *address, UInt32 qualifier_size,
                                  const void *qualifier, UInt32 in_size, UInt32 *out_size, void *out) {
     switch (address->mSelector) {
     case kAudioObjectPropertyBaseClass: RETURN_VALUE(AudioClassID, kAudioObjectClassID);
@@ -347,7 +436,7 @@ static OSStatus plug_in_property(const AudioObjectPropertyAddress *address, UInt
         };
         RETURN_LIST(custom, 2);
     }
-    case kMacMeeterPropertyEndpoints: RETURN_VALUE(CFPropertyListRef, CFRetain(configuration));
+    case kMacMeeterPropertyEndpoints: RETURN_VALUE(CFPropertyListRef, copy_published(user_of(client)));
     case kMacMeeterPropertyVersion: RETURN_VALUE(CFStringRef, CFRetain(CFSTR(MM_DRIVER_VERSION)));
     default: return kAudioHardwareUnknownPropertyError;
     }
@@ -432,13 +521,13 @@ static OSStatus stream_property(const Endpoint *endpoint, bool microphone, const
     }
 }
 
-static OSStatus read_property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32 qualifier_size,
+static OSStatus read_property(AudioObjectID object, pid_t client, const AudioObjectPropertyAddress *address, UInt32 qualifier_size,
                               const void *qualifier, UInt32 in_size, UInt32 *out_size, void *out) {
     OSStatus status = kAudioHardwareBadObjectError;
     pthread_mutex_lock(&lock);
     uint32_t part;
     if (object == kAudioObjectPlugInObject) {
-        status = plug_in_property(address, qualifier_size, qualifier, in_size, out_size, out);
+        status = plug_in_property(client, address, qualifier_size, qualifier, in_size, out_size, out);
     } else {
         Endpoint *endpoint = find(object, &part);
         if (endpoint && (part == MICROPHONE || part == FEED)) {
@@ -453,9 +542,9 @@ static OSStatus read_property(AudioObjectID object, const AudioObjectPropertyAdd
 
 static Boolean has_property(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t client,
                             const AudioObjectPropertyAddress *address) {
-    (void)driver, (void)client;
+    (void)driver;
     UInt32 size;
-    return address && read_property(object, address, 0, NULL, 0, &size, NULL) == noErr;
+    return address && read_property(object, client, address, 0, NULL, 0, &size, NULL) == noErr;
 }
 
 static OSStatus is_property_settable(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t client,
@@ -469,17 +558,42 @@ static OSStatus is_property_settable(AudioServerPlugInDriverRef driver, AudioObj
 static OSStatus get_property_data_size(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t client,
                                        const AudioObjectPropertyAddress *address, UInt32 qualifier_size,
                                        const void *qualifier, UInt32 *size) {
-    (void)driver, (void)client;
+    (void)driver;
     if (!address || !size) return kAudioHardwareIllegalOperationError;
-    return read_property(object, address, qualifier_size, qualifier, 0, size, NULL);
+    return read_property(object, client, address, qualifier_size, qualifier, 0, size, NULL);
 }
 
 static OSStatus get_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t client,
                                   const AudioObjectPropertyAddress *address, UInt32 qualifier_size,
                                   const void *qualifier, UInt32 size, UInt32 *out_size, void *out) {
-    (void)driver, (void)client;
+    (void)driver;
     if (!address || !out_size || !out) return kAudioHardwareIllegalOperationError;
-    return read_property(object, address, qualifier_size, qualifier, size, out_size, out);
+    return read_property(object, client, address, qualifier_size, qualifier, size, out_size, out);
+}
+
+/// Forget a user none of whose endpoints are in use, to make room for another. Call with `lock` held.
+static void forget_idle_user(void) {
+    const void *keys[USER_LIMIT], *values[USER_LIMIT];
+    CFIndex count = CFDictionaryGetCount(configuration);
+    CFDictionaryGetKeysAndValues(configuration, keys, values);
+    for (CFIndex i = 0; i < count; i++) {
+        uint32_t user = (uint32_t)CFStringGetIntValue(keys[i]);
+        bool in_use = false;
+        for (uint32_t slot = 0; slot < SLOT_COUNT; slot++) {
+            const Endpoint *endpoint = &endpoints[slot];
+            in_use |= atomic_load(&endpoint->base) != 0 && endpoint->owner == user &&
+                endpoint->microphone_running + endpoint->feed_running > 0;
+        }
+        if (in_use) continue;
+        // Keep the entry until the endpoints are taken down with it.
+        CFArrayRef none = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+        AudioObjectID renamed[SLOT_COUNT];
+        uint32_t renamed_count = 0;
+        publish(user, none, renamed, &renamed_count);
+        CFRelease(none);
+        CFDictionaryRemoveValue(configuration, keys[i]);
+        return;
+    }
 }
 
 static OSStatus set_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t client,
@@ -493,31 +607,26 @@ static OSStatus set_property_data(AudioServerPlugInDriverRef driver, AudioObject
     if (size != sizeof(CFPropertyListRef) || !data) return kAudioHardwareBadPropertySizeError;
     CFArrayRef entries = copy_configuration(*(const CFPropertyListRef *)data);
     if (!entries) return kAudioHardwareIllegalOperationError;
+    uint32_t user = user_of(client);
+    CFStringRef key = copy_user_key(user);
     pthread_mutex_lock(&lock);
-    CFRelease(configuration);
-    configuration = CFRetain(entries);
-    // Queued inside the lock, so the last value set is also the last one applied.
-    dispatch_async_f(host_queue, (void *)entries, apply_configuration);
+    bool is_known = CFDictionaryContainsKey(configuration, key);
+    if (user != UNKNOWN_USER && !is_known && CFDictionaryGetCount(configuration) == USER_LIMIT) forget_idle_user();
+    bool has_room = is_known || CFDictionaryGetCount(configuration) < USER_LIMIT;
+    if (user == UNKNOWN_USER || !has_room) {
+        status = kAudioHardwareIllegalOperationError;
+    } else {
+        CFDictionarySetValue(configuration, key, entries);
+        // Queued inside the lock, so the last value set is also the last one applied.
+        dispatch_async_f(host_queue, NULL, apply_configuration);
+    }
     pthread_mutex_unlock(&lock);
-    return noErr;
+    CFRelease(key);
+    CFRelease(entries);
+    return status;
 }
 
 // MARK: Clients
-
-static uint32_t user_of(pid_t process) {
-    struct proc_bsdshortinfo info;
-    int size = proc_pidinfo(process, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info);
-    if (size == (int)sizeof info) return info.pbsi_uid;
-    // The driver runs in a sandbox that may refuse the first way of asking.
-    struct kinfo_proc kernel_info;
-    size_t length = sizeof kernel_info;
-    int query[] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, process };
-    if (sysctl(query, 4, &kernel_info, &length, NULL, 0) == 0 && length == sizeof kernel_info) {
-        return kernel_info.kp_eproc.e_ucred.cr_uid;
-    }
-    os_log_error(OS_LOG_DEFAULT, "MacMeeter: could not tell who owns process %d, so it will hear silence", process);
-    return UNKNOWN_USER;
-}
 
 static OSStatus add_device_client(AudioServerPlugInDriverRef driver, AudioObjectID device,
                                   const AudioServerPlugInClientInfo *info) {
@@ -572,9 +681,13 @@ static const Client *find_client(const Endpoint *endpoint, AudioObjectID device,
 
 // MARK: IO
 
-static int64_t sample_now(const Endpoint *endpoint) {
-    int64_t elapsed = (int64_t)(mach_absolute_time() - atomic_load(&endpoint->anchor));
-    return elapsed <= 0 ? 0 : (int64_t)((double)elapsed / ticks_per_frame);
+/// Wait for writes that are under way to finish. None that start after `feeding` is cleared do anything.
+static bool wait_for_writers(const Endpoint *endpoint) {
+    for (int i = 0; i < 1000; i++) {
+        if (atomic_load_explicit(&endpoint->writers, memory_order_seq_cst) == 0) return true;
+        usleep(100);
+    }
+    return false;
 }
 
 static OSStatus start_io(AudioServerPlugInDriverRef driver, AudioObjectID device, UInt32 client_id) {
@@ -588,26 +701,27 @@ static OSStatus start_io(AudioServerPlugInDriverRef driver, AudioObjectID device
     } else if (part == FEED) {
         // One MacMeeter at a time may feed an endpoint, and nothing else may.
         const Client *client = find_client(endpoint, device, client_id);
-        if (!client || !client->trusted || endpoint->feed_running > 0) status = kAudioHardwareIllegalOperationError;
+        bool is_free = endpoint->feed_running == 0 && wait_for_writers(endpoint);
+        // An endpoint belongs to the user who published it.
+        if (!client || !client->trusted || atomic_load(&client->user) != endpoint->owner || !is_free) {
+            status = kAudioHardwareIllegalOperationError;
+        }
     }
     if (status == noErr) {
         if (endpoint->microphone_running == 0 && endpoint->feed_running == 0) {
             // Nobody is on the old timeline, so start a new one with nothing in it.
-            atomic_store(&endpoint->begin, INT64_MAX);
-            atomic_store(&endpoint->end, 0);
-            atomic_store(&endpoint->reserved, 0);
-            atomic_store(&endpoint->anchor, mach_absolute_time());
-            atomic_fetch_add(&endpoint->seed, 1);
+            start_timeline(endpoint);
         }
         if (part == FEED) {
             endpoint->feed_running = 1;
-            endpoint->feed_client = client_id;
+            atomic_store(&endpoint->feed_client, client_id);
             // Close the endpoint to everyone, move past what the last feed left, then admit this feed's user.
             atomic_store(&endpoint->feed_user, UNKNOWN_USER);
             int64_t now = sample_now(endpoint);
             int64_t end = atomic_load(&endpoint->end);
             atomic_store(&endpoint->begin, now > end ? now : end);
-            atomic_store(&endpoint->feed_user, atomic_load(&find_client(endpoint, device, client_id)->user));
+            atomic_store(&endpoint->feed_user, endpoint->owner);
+            atomic_store(&endpoint->feeding, true);
         } else {
             endpoint->microphone_running++;
         }
@@ -621,9 +735,12 @@ static OSStatus stop_io(AudioServerPlugInDriverRef driver, AudioObjectID device,
     pthread_mutex_lock(&lock);
     uint32_t part;
     Endpoint *endpoint = find_even_removed(device, &part);
-    if (endpoint && part == FEED && endpoint->feed_running > 0 && endpoint->feed_client == client_id) {
+    if (endpoint && part == FEED && endpoint->feed_running > 0 && atomic_load(&endpoint->feed_client) == client_id) {
+        // Admit no more writes, and let one that is part way through finish, so it can't land in the next feed.
+        atomic_store_explicit(&endpoint->feeding, false, memory_order_seq_cst);
+        wait_for_writers(endpoint);
         endpoint->feed_running = 0;
-        endpoint->feed_client = 0;
+        atomic_store(&endpoint->feed_client, 0);
         // Drop what was queued to play later, so nobody hears a mix that has been stopped.
         int64_t now = sample_now(endpoint);
         if (now < atomic_load(&endpoint->end)) atomic_store(&endpoint->end, now);
@@ -670,22 +787,28 @@ static OSStatus begin_or_end_io_operation(AudioServerPlugInDriverRef driver, Aud
     return noErr;
 }
 
-/// Copy between the ring and a buffer, or clear the ring when there is no buffer.
-static void copy_ring(float *ring, int64_t start, float *buffer, uint32_t frames, bool writing) {
-    while (frames > 0) {
-        uint32_t index = (uint32_t)start & RING_MASK;
-        uint32_t run = frames < RING_FRAMES - index ? frames : RING_FRAMES - index;
-        size_t bytes = run * 2 * sizeof(float);
-        if (!buffer) memset(ring + index * 2, 0, bytes);
-        else if (writing) memcpy(ring + index * 2, buffer, bytes);
-        else memcpy(buffer, ring + index * 2, bytes);
-        if (buffer) buffer += run * 2;
-        start += run;
-        frames -= run;
+static void write_ring(_Atomic uint64_t *ring, int64_t start, const float *buffer, uint32_t frames) {
+    for (uint32_t i = 0; i < frames; i++) {
+        uint64_t frame;
+        memcpy(&frame, buffer + i * 2, sizeof frame);
+        atomic_store_explicit(&ring[(start + i) & RING_MASK], frame, memory_order_relaxed);
     }
 }
 
-static void write_feed(Endpoint *endpoint, int64_t start, float *buffer, uint32_t frames) {
+static void read_ring(const _Atomic uint64_t *ring, int64_t start, float *buffer, uint32_t frames) {
+    for (uint32_t i = 0; i < frames; i++) {
+        uint64_t frame = atomic_load_explicit(&ring[(start + i) & RING_MASK], memory_order_relaxed);
+        memcpy(buffer + i * 2, &frame, sizeof frame);
+    }
+}
+
+static void clear_ring(_Atomic uint64_t *ring, int64_t start, uint32_t frames) {
+    for (uint32_t i = 0; i < frames; i++) {
+        atomic_store_explicit(&ring[(start + i) & RING_MASK], 0, memory_order_relaxed);
+    }
+}
+
+static void write_feed(Endpoint *endpoint, int64_t start, const float *buffer, uint32_t frames) {
     int64_t end = atomic_load_explicit(&endpoint->end, memory_order_relaxed);
     if (start < 0 || frames > RING_FRAMES / 4) return;
     int64_t new_end = start + frames > end ? start + frames : end;
@@ -694,12 +817,24 @@ static void write_feed(Endpoint *endpoint, int64_t start, float *buffer, uint32_
     atomic_thread_fence(memory_order_release);
     if (start > end) {
         // Clear what was skipped, or readers would hear whatever the ring held a lap ago.
-        int64_t skipped = start - end;
-        if (skipped > RING_FRAMES) skipped = RING_FRAMES;
-        copy_ring(endpoint->ring, start - skipped, NULL, (uint32_t)skipped, true);
+        int64_t skipped = start - end < RING_FRAMES ? start - end : RING_FRAMES;
+        clear_ring(endpoint->ring, start - skipped, (uint32_t)skipped);
     }
-    copy_ring(endpoint->ring, start, buffer, frames, true);
+    write_ring(endpoint->ring, start, buffer, frames);
     atomic_store_explicit(&endpoint->end, new_end, memory_order_release);
+}
+
+/// Write only for the feed that is running. A finished mix may come from the server itself and name no client. Any
+/// other name has to be the current feed's, or this is a late write from one that has stopped.
+static void write_if_feeding(Endpoint *endpoint, uint32_t client_id, int64_t start, const float *buffer,
+                             uint32_t frames) {
+    atomic_fetch_add_explicit(&endpoint->writers, 1, memory_order_seq_cst);
+    bool is_named_right = client_id == kAudioServerPlugInHostClientID ||
+        client_id == atomic_load_explicit(&endpoint->feed_client, memory_order_seq_cst);
+    if (atomic_load_explicit(&endpoint->feeding, memory_order_seq_cst) && is_named_right) {
+        write_feed(endpoint, start, buffer, frames);
+    }
+    atomic_fetch_sub_explicit(&endpoint->writers, 1, memory_order_release);
 }
 
 /// With two people logged in, one must not hear the other. If it isn't certain who is asking, the answer is no.
@@ -720,7 +855,7 @@ static void read_microphone(const Endpoint *endpoint, AudioObjectID device, uint
     int64_t from = start > oldest ? start : oldest;
     int64_t to = start + frames < end ? start + frames : end;
     if (from >= to) return;
-    copy_ring(endpoint->ring, from, buffer + (from - start) * 2, (uint32_t)(to - from), false);
+    read_ring(endpoint->ring, from, buffer + (from - start) * 2, (uint32_t)(to - from));
     // The feed may have changed hands, or lapped a reader that was held up. Then none of it can be trusted.
     atomic_thread_fence(memory_order_acquire);
     bool kept = atomic_load_explicit(&endpoint->reserved, memory_order_relaxed) - from <= RING_FRAMES;
@@ -741,7 +876,7 @@ static OSStatus do_io_operation(AudioServerPlugInDriverRef driver, AudioObjectID
         return kAudioHardwareBadObjectError;
     }
     if (main && cycle && part == FEED && operation == kAudioServerPlugInIOOperationWriteMix) {
-        write_feed(endpoint, llround(cycle->mOutputTime.mSampleTime), main, frames);
+        write_if_feeding(endpoint, client, llround(cycle->mOutputTime.mSampleTime), main, frames);
     } else if (main && cycle && part == MICROPHONE && operation == kAudioServerPlugInIOOperationReadInput) {
         read_microphone(endpoint, device, client, llround(cycle->mInputTime.mSampleTime), main, frames);
     }
@@ -750,6 +885,20 @@ static OSStatus do_io_operation(AudioServerPlugInDriverRef driver, AudioObjectID
 }
 
 // MARK: Plug-in
+
+/// Copy the usable parts of what was stored.
+static void restore(CFPropertyListRef stored, CFMutableDictionaryRef into) {
+    if (CFGetTypeID(stored) != CFDictionaryGetTypeID() || CFDictionaryGetCount(stored) > USER_LIMIT) return;
+    const void *keys[USER_LIMIT], *values[USER_LIMIT];
+    CFIndex count = CFDictionaryGetCount(stored);
+    CFDictionaryGetKeysAndValues(stored, keys, values);
+    for (CFIndex i = 0; i < count; i++) {
+        CFArrayRef entries = usable_string(keys[i], 10) ? copy_configuration(values[i]) : NULL;
+        if (!entries) continue;
+        CFDictionarySetValue(into, keys[i], entries);
+        CFRelease(entries);
+    }
+}
 
 static OSStatus initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef new_host) {
     (void)driver;
@@ -760,19 +909,30 @@ static OSStatus initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
     if (!host_queue) {
         host_queue = dispatch_queue_create(MM_DRIVER_BUNDLE_ID ".host", DISPATCH_QUEUE_SERIAL);
     }
+    CFMutableDictionaryRef restored = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+                                                                &kCFTypeDictionaryValueCallBacks);
     CFPropertyListRef stored = NULL;
-    CFArrayRef entries = NULL;
     if (host->CopyFromStorage(host, storage_key, &stored) == noErr && stored) {
-        entries = copy_configuration(stored);
+        restore(stored, restored);
         CFRelease(stored);
     }
-    if (!entries) entries = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
     AudioObjectID renamed[SLOT_COUNT];
     uint32_t renamed_count;
     pthread_mutex_lock(&lock);
     if (configuration) CFRelease(configuration);
-    configuration = entries;
-    publish(entries, renamed, &renamed_count);
+    configuration = restored;
+    // Only a test starts the driver twice. Take down whatever the first start had.
+    for (uint32_t i = 0; i < SLOT_COUNT; i++) {
+        CFStringRef key = copy_user_key(endpoints[i].owner);
+        if (atomic_load(&endpoints[i].base) != 0 && !CFDictionaryContainsKey(configuration, key)) {
+            CFArrayRef none = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+            renamed_count = 0;
+            publish(endpoints[i].owner, none, renamed, &renamed_count);
+            CFRelease(none);
+        }
+        CFRelease(key);
+    }
+    publish_all(renamed, &renamed_count);
     pthread_mutex_unlock(&lock);
     return noErr;
 }

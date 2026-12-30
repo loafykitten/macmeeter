@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import Synchronization
 import Testing
 import VirtualAudioDriver
 
@@ -10,8 +11,8 @@ struct DriverTests {
 
     @Test func publishesAMicrophoneAndAHiddenFeedForEachEndpoint() throws {
         try driver.configure(["a": "Stream", "b": "Friends"])
-        let microphone = try #require(driver.device(MM_MICROPHONE_UID_PREFIX + "a"))
-        let feed = try #require(driver.device(MM_FEED_UID_PREFIX + "a"))
+        let microphone = try #require(driver.device(microphoneUID("a")))
+        let feed = try #require(driver.device(feedUID("a")))
         #expect(driver.string(microphone, kAudioObjectPropertyName) == "Stream")
         #expect(driver.number(microphone, kAudioDevicePropertyIsHidden) == 0)
         #expect(driver.number(feed, kAudioDevicePropertyIsHidden) == 1)
@@ -20,7 +21,7 @@ struct DriverTests {
         #expect(driver.objects(feed, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput).isEmpty)
         #expect(driver.objects(feed, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput).count == 1)
         #expect(driver.objects(driver.plugIn, kAudioPlugInPropertyDeviceList).count == 4)
-        let clocks = try [microphone, feed, #require(driver.device(MM_MICROPHONE_UID_PREFIX + "b"))].map {
+        let clocks = try [microphone, feed, #require(driver.device(microphoneUID("b")))].map {
             driver.number($0, kAudioDevicePropertyClockDomain)
         }
         #expect(clocks[0] == clocks[1] && clocks[0] != clocks[2] && clocks[0] != 0)
@@ -29,8 +30,8 @@ struct DriverTests {
 
     @Test func everyPropertyReportsTheSizeItReturns() throws {
         try driver.configure(["a": "Stream"])
-        let microphone = try #require(driver.device(MM_MICROPHONE_UID_PREFIX + "a"))
-        let feed = try #require(driver.device(MM_FEED_UID_PREFIX + "a"))
+        let microphone = try #require(driver.device(microphoneUID("a")))
+        let feed = try #require(driver.device(feedUID("a")))
         let selectors = [
             kAudioObjectPropertyBaseClass, kAudioObjectPropertyClass, kAudioObjectPropertyOwner,
             kAudioObjectPropertyOwnedObjects, kAudioPlugInPropertyDeviceList, kAudioPlugInPropertyBoxList,
@@ -160,6 +161,76 @@ struct DriverTests {
         #expect(reader.read(at: 2048).allSatisfy { $0 == 0.5 })
     }
 
+    @Test func lateWritesNeverReachTheNextFeed() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        let first = try endpoint.startFeed(client: 1)
+        first.write(at: 0) { _ in 1 }
+        first.stop(removing: false)
+        // Nobody is feeding it now.
+        first.write(at: 512) { _ in 1 }
+        #expect(reader.read(at: 512).allSatisfy { $0 == 0 })
+        let second = try endpoint.startFeed(client: 3)
+        first.write(at: 1024) { _ in 1 }
+        #expect(reader.read(at: 1024).allSatisfy { $0 == 0 })
+        second.write(at: 1024) { _ in 0.5 }
+        #expect(reader.read(at: 1024).allSatisfy { $0 == 0.5 })
+        // Core Audio may not say which client a finished mix is for.
+        TestClient(driver: driver, device: endpoint.feed, id: 0).write(at: 1536) { _ in 0.25 }
+        #expect(reader.read(at: 1536).allSatisfy { $0 == 0.25 })
+    }
+
+    @Test func eachUserHasTheirOwnEndpoints() throws {
+        // launchd belongs to root, which stands in for a second person.
+        let other: pid_t = 1
+        try driver.configure(["a": "Mine"])
+        try driver.configure(["a": "Theirs", "b": "Theirs too"], as: other)
+        let mine = try driver.endpoint("a")
+        let theirs = try #require(driver.device(MM_MICROPHONE_UID_PREFIX + "0.a"))
+        #expect(theirs != mine.microphone)
+        #expect(driver.string(theirs, kAudioObjectPropertyName) == "Theirs")
+        // Changing one list leaves the other alone.
+        try driver.configure(["c": "Mine"])
+        #expect(driver.device(MM_MICROPHONE_UID_PREFIX + "0.a") == theirs)
+        #expect(driver.published() == ["c": "Mine"])
+        #expect(driver.published(as: other) == ["a": "Theirs", "b": "Theirs too"])
+        // Nobody feeds a microphone that isn't theirs.
+        let feed = try #require(driver.device(MM_FEED_UID_PREFIX + "0.a"))
+        let intruder = TestClient(driver: driver, device: feed, id: 5)
+        intruder.add(process: getpid(), bundle: MM_APP_BUNDLE_ID)
+        #expect(driver.interface.StartIO(driver.reference, feed, 5) != noErr)
+        try driver.configure([:], as: other)
+    }
+
+    /// Run with `--sanitize=thread`. A feed changes hands again and again while its old writer keeps writing.
+    @Test func feedsChangeHandsWhileWritesAreUnderWay() async throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        nonisolated(unsafe) let old = TestClient(driver: driver, device: endpoint.feed, id: 1)
+        let finished = Atomic(false)
+        let writer = Task.detached {
+            var block = 0
+            while !finished.load(ordering: .relaxed) {
+                old.write(at: block * 512) { _ in 1 }
+                block = (block + 1) % 40
+            }
+        }
+        for _ in 0 ..< 60 {
+            let first = try endpoint.startFeed(client: 1)
+            first.stop()
+            let second = try endpoint.startFeed(client: 3)
+            // Only silence from the new feed, so any sound is the old one's.
+            for block in 0 ..< 40 {
+                #expect(reader.read(at: block * 512).allSatisfy { $0 == 0 })
+            }
+            second.stop()
+        }
+        finished.store(true, ordering: .relaxed)
+        await writer.value
+    }
+
     @Test func tooManyClientsAreRefusedInsteadOfUnchecked() throws {
         try driver.configure(["a": "One"])
         let endpoint = try driver.endpoint("a")
@@ -204,12 +275,12 @@ struct DriverTests {
         let feed = try endpoint.startFeed(client: 1)
         feed.write(at: 0) { _ in 1 }
         try driver.configure(["a": "Renamed", "b": "Two"])
-        #expect(driver.device(MM_MICROPHONE_UID_PREFIX + "a") == endpoint.microphone)
+        #expect(driver.device(microphoneUID("a")) == endpoint.microphone)
         #expect(driver.string(endpoint.microphone, kAudioObjectPropertyName) == "Renamed")
         #expect(FakeHost.shared.changes.contains { $0 == (endpoint.microphone, kAudioObjectPropertyName) })
         #expect(reader.read(at: 0).allSatisfy { $0 == 1 })
         try driver.configure(["b": "Two"])
-        #expect(driver.device(MM_MICROPHONE_UID_PREFIX + "a") == nil)
+        #expect(driver.device(microphoneUID("a")) == nil)
         #expect(reader.read(at: 0).allSatisfy { $0 == 0 })
         // The same endpoint added back is a new device, and starts empty.
         try driver.configure(["a": "One", "b": "Two"])
@@ -221,7 +292,7 @@ struct DriverTests {
     }
 
     @Test func endpointsRemovedWhileInUseDoNotUseUpTheLimit() throws {
-        for round in 0 ..< 60 {
+        for round in 0 ..< 200 {
             try driver.configure(["round-\(round)": "Round"])
             // Never stopped, as when the client crashes along with its device.
             _ = try driver.endpoint("round-\(round)").startReader(client: 2)
@@ -282,7 +353,7 @@ extension DriverTests {
         try driver.configure([:])
         FakeHost.shared.storage = stored
         driver.initialize()
-        let microphone = try #require(driver.device(MM_MICROPHONE_UID_PREFIX + "a"))
+        let microphone = try #require(driver.device(microphoneUID("a")))
         #expect(driver.string(microphone, kAudioObjectPropertyName) == "Kept")
         FakeHost.shared.storage = ["endpoints": "damaged" as CFString]
         driver.initialize()
@@ -299,7 +370,15 @@ extension DriverTests {
         #expect(ContinuousClock.now - started < .seconds(1))
         FakeHost.shared.unblock()
         FakeHost.shared.settle()
-        #expect(driver.device(MM_MICROPHONE_UID_PREFIX + "a") == nil)
-        #expect(driver.device(MM_MICROPHONE_UID_PREFIX + "b") != nil)
+        #expect(driver.device(microphoneUID("a")) == nil)
+        #expect(driver.device(microphoneUID("b")) != nil)
     }
+}
+
+func microphoneUID(_ id: String) -> String {
+    "\(MM_MICROPHONE_UID_PREFIX)\(getuid()).\(id)"
+}
+
+func feedUID(_ id: String) -> String {
+    "\(MM_FEED_UID_PREFIX)\(getuid()).\(id)"
 }

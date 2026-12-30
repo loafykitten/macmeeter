@@ -289,7 +289,7 @@ package extension RoutePlan.Destination {
     var uid: String {
         switch self {
         case let .device(uid): uid
-        case let .endpoint(id): MM_FEED_UID_PREFIX + id
+        case let .endpoint(id): VirtualAudio.feedUID(id)
         }
     }
 }

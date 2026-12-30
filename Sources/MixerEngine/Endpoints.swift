@@ -32,7 +32,7 @@ package enum VirtualAudio {
         return version as String == MM_DRIVER_VERSION ? .ready : .outdated(installed: version as String)
     }
 
-    /// Publish exactly these endpoints. Does nothing if they are already there.
+    /// Publish exactly these endpoints for this user. Does nothing if they are already there.
     package static func publish(_ endpoints: [Endpoint]) throws {
         guard let plugIn else { return }
         let wanted = endpoints.prefix(limit).map { [MM_ENDPOINT_ID_KEY: $0.id, MM_ENDPOINT_NAME_KEY: $0.name] }
@@ -46,9 +46,15 @@ package enum VirtualAudio {
         if status != noErr { throw AudioHardwareError(status) }
     }
 
+    /// The hidden device that feeds an endpoint. Each user has their own.
+    static func feedUID(_ id: String) -> String {
+        "\(MM_FEED_UID_PREFIX)\(getuid()).\(id)"
+    }
+
     /// Whether any app is recording from this endpoint.
     package static func isInUse(_ id: String) -> Bool {
-        guard let device = try? AudioHardwareSystem.shared.device(forUID: MM_MICROPHONE_UID_PREFIX + id)
+        guard let device = try? AudioHardwareSystem.shared
+            .device(forUID: "\(MM_MICROPHONE_UID_PREFIX)\(getuid()).\(id)")
         else { return false }
         return (try? device.isRunning) == true || (try? device.isRunningInAProcess) == true
     }

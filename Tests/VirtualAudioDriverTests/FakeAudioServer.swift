@@ -89,18 +89,26 @@ final class Driver {
         #expect(interface.Initialize(reference, hostInterface) == noErr)
     }
 
-    func set(_ value: CFPropertyList) -> OSStatus {
+    func set(_ value: CFPropertyList, as process: pid_t = getpid()) -> OSStatus {
         var address = AudioObjectPropertyAddress(mSelector: kMacMeeterPropertyEndpoints,
                                                  mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
         var pointer = Unmanaged.passUnretained(value as AnyObject).toOpaque()
-        return interface.SetPropertyData(reference, plugIn, getpid(), &address, 0, nil,
+        return interface.SetPropertyData(reference, plugIn, process, &address, 0, nil,
                                          UInt32(MemoryLayout<UnsafeRawPointer>.size), &pointer)
     }
 
-    func configure(_ endpoints: [String: String]) throws {
-        let status = set(endpoints.map { ["id": $0.key, "name": $0.value] } as CFArray)
+    func configure(_ endpoints: [String: String], as process: pid_t = getpid()) throws {
+        let status = set(endpoints.map { ["id": $0.key, "name": $0.value] } as CFArray, as: process)
         guard status == noErr else { throw OSStatusError(status: status) }
         FakeHost.shared.settle()
+    }
+
+    /// The endpoints a user really has, by identifier.
+    func published(as process: pid_t = getpid()) -> [String: String] {
+        guard let bytes = read(plugIn, kMacMeeterPropertyEndpoints, size: 8, as: process) else { return [:] }
+        let pointer = bytes.withUnsafeBytes { $0.load(as: UnsafeRawPointer.self) }
+        let list = Unmanaged<CFArray>.fromOpaque(pointer).takeRetainedValue() as? [[String: String]] ?? []
+        return Dictionary(uniqueKeysWithValues: list.map { ($0["id"] ?? "", $0["name"] ?? "") })
     }
 
     func size(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
@@ -113,11 +121,22 @@ final class Driver {
     }
 
     func read(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
-              _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, size: Int) -> [UInt8]? {
+              _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, size: Int,
+              as process: pid_t = 0) -> [UInt8]? {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: 0)
         var bytes = [UInt8](repeating: 0, count: max(size, 1))
         var used: UInt32 = 0
-        let status = interface.GetPropertyData(reference, object, 0, &address, 0, nil, UInt32(size), &used, &bytes)
+        let status = interface.GetPropertyData(
+            reference,
+            object,
+            process,
+            &address,
+            0,
+            nil,
+            UInt32(size),
+            &used,
+            &bytes
+        )
         return status == noErr ? Array(bytes.prefix(Int(used))) : nil
     }
 
@@ -164,8 +183,8 @@ final class Driver {
     }
 
     func endpoint(_ id: String) throws -> TestEndpoint {
-        try TestEndpoint(driver: self, microphone: #require(device(MM_MICROPHONE_UID_PREFIX + id)),
-                         feed: #require(device(MM_FEED_UID_PREFIX + id)))
+        try TestEndpoint(driver: self, microphone: #require(device(microphoneUID(id))),
+                         feed: #require(device(feedUID(id))))
     }
 }
 
@@ -218,8 +237,9 @@ struct TestClient {
         return driver.interface.AddDeviceClient(driver.reference, device, &info)
     }
 
-    func stop() {
+    func stop(removing: Bool = true) {
         _ = driver.interface.StopIO(driver.reference, device, id)
+        guard removing else { return }
         var info = AudioServerPlugInClientInfo(
             mClientID: id,
             mProcessID: getpid(),
