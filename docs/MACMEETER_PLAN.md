@@ -1,73 +1,70 @@
-# MacMeeter implementation plan
+# MacMeeter plan
 
-**Build a small, instrumented audio test first.** Route two applications independently to two physical outputs. Prove that each plays exactly once, an unplugged device stays silent, and quitting restores ordinary playback. Use the results to choose the audio engine before connecting it to the SwiftUI mixer.
+**Status, 30 December 2026:** all five sections are built. Everything that can be checked without real audio is tested. What remains needs real devices, an administrator password or a paid Apple Developer account, and is listed under each section.
 
-**Status, 30 December 2026:** the preview is finished and on `main`. None of the five sections below has been started. Section 1 is next.
+The order changed. The plan began with a live two-app test, but the Mac's audio was in use, so the engine was chosen by design and tested on simulated clocks first. [How the engine works](ENGINE.md) records the reasoning. The live test can still overturn it.
 
-## What already works
+## Rules the code must keep
 
-The macOS 26+ [Swift package](../Package.swift) has a working mixer UI, [Core Audio device discovery](../Sources/MacMeeter/Hardware.swift), a [routing model](../Sources/MacMeeter/Mix.swift) and [locally saved profiles](../Sources/MacMeeter/Profiles.swift). The preview has per-send levels, row and output mutes, output masters, exclusions, editable device labels and icons, and separate physical and virtual groups.
-
-The app list, audio, meters, failure states and virtual devices are simulated. The demo mix, fake levels and fake failures are in [Demo.swift](../Sources/MacMeeter/Demo.swift). The app list is `Source.apps` in the routing model, and the looping meter is [Meter.swift](../Sources/MacMeeter/Meter.swift).
-
-The [existing tests](../Tests/MacMeeterTests) cover model behavior, layout, saving and slider edits in a hosted window. They provide no evidence about audio quality, timing or isolation between real clients.
-
-## Rules the live version must keep
-
-- **Strips draw from snapshots and act on the live mix.** Rows and outputs skip redraws by comparing the values in [MixerState.swift](../Sources/MacMeeter/MixerState.swift). Anything new a strip shows must be added there, or it can go stale. Actions and slider values go through `LiveMix`, never through a snapshot.
-- **Every edit reaches the saver as it happens.** Change profiles through the root binding in [MixerView.swift](../Sources/MacMeeter/MixerView.swift). An earlier version saved from `onChange` and could lose the last edit on quit. `ProfileSaver` writes 400 ms after edits pause, at least every 2 seconds, and on quit, deactivation or window close.
+- **Strips draw from snapshots and act on the live mix.** Rows and outputs skip redraws by comparing the values in [MixerState.swift](../Sources/MacMeeter/MixerState.swift). Anything new a strip shows must be added there, or it can go stale. Actions and slider values go through `LiveMix`, never through a snapshot. Meters are drawn outside SwiftUI.
+- **Every edit reaches the saver and the engine as it happens.** Change profiles only through `MixerModel.profiles`. An earlier version saved from `onChange` and could lose the last edit on quit. `ProfileSaver` writes 400 ms after edits pause, at least every 2 seconds, and on quit, deactivation or window close.
+- **Status is not an edit.** What the engine reports goes in `Session`, which is never saved.
 - **Device loading at launch stays synchronous.** An asynchronous version hid a one-off 67 ms read, but briefly showed a blank window and could miss a device change.
-- **Dragging a slider stays fast.** On the development Mac, each step fell from 14.7 to 5.3 ms, and from 28.8 to 7.9 ms with 21 sources. These are release-build medians from simulated mouse drags. The benchmark is not in the repo, so rebuild it before relying on a comparison.
+- **Dragging a slider stays fast.** On an M2 Max, `scripts/benchmark.sh` measures 4.3 ms a step with 5 sources and 12.4 ms with 21. The same benchmark on the preview gave 5.7 and 13.8 ms.
+- **Nothing on an audio thread allocates, locks, logs or waits.** That code is all in [MixerKernel](../Sources/MixerKernel) and the driver's IO functions.
+- **Never choose for the user when a guess could open the wrong microphone.** Moved devices and duplicate apps wait for a decision.
+- **Nothing depends on particular hardware.** Clock, channels and formats come from what each device reports.
 
-## First release scope
+## Scope of the first release
 
 - Manage only apps the user adds. A send controls that app’s volume in one destination. The row mute affects all its sends. Other apps keep their normal playback.
-- Allow **up to three distinct physical outputs per profile**, any number of detected physical input devices, and independently named virtual mixes. Each virtual mix should appear as a microphone another app can select.
-- Start with one renameable **Untitled** profile. Keep create, duplicate, switch, rename, delete and autosave. Use hardware names by default and show them beneath custom labels. Keep all controls independent of specific apps or use cases.
-- Leave recording, effects, per-browser-tab controls and automatic routing of every running app outside this release.
+- Up to three physical outputs per profile, any number of physical inputs, and named virtual mixes that other apps can pick as microphones.
+- Profiles that can be created, duplicated, switched, renamed and deleted, and save by themselves.
+- No recording, effects, per-tab controls or automatic routing of every app.
 
-## 1. Prove playback control
+## 1. Playback control
 
-- [ ] Add a small test target with a stable app identity and `NSAudioCaptureUsageDescription`. Follow Apple’s [Core Audio taps sample](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps). Start with one private process tap and one output, then two taps and two outputs. Leave the Mac’s default devices unchanged.
-- [ ] Play distinguishable test signals in two apps. Verify capture before suppressing direct playback. Measure each destination with the other muted, then check both together at different gains. Exercise [`mutedWhenTapped`](https://developer.apple.com/documentation/coreaudio/catapmutebehavior), including a paused app, denied access and failed startup. Silence alone cannot distinguish a paused source from a permission failure.
-- [ ] Start with a private aggregate device, one clock source and [drift correction](https://support.apple.com/guide/audio-midi-setup/ams094c7edb4/mac) for independent clocks. Measure added latency, drift, dropouts and CPU use. If reconfiguration disrupts healthy routes, compare separate output callbacks with bounded buffers and adaptive resampling.
-- [ ] Relaunch a source, change the default output, unplug the active clock device, revoke access, quit normally and force-quit the test app. Check direct playback as well as the mixer’s output. Record any jump back to the source’s original volume.
+- [x] A test tool with a stable identity: two stand-in apps to two outputs, a third left alone, measured from what each device is sent. See [live-test.sh](../scripts/live-test.sh).
+- [x] Capture is verified before direct playback is muted. A denied permission is told apart from a paused app.
+- [x] Clock drift is corrected. Delay, drift, dropouts and CPU use are all reported.
+- [ ] **Live:** run it for an hour, then the routing and permission parts of the [hardware checklist](HARDWARE_CHECKLIST.md). Keep the report in `docs/measurements/`.
 
-**Pass when** a one-hour run shows independent gains, no duplicate signal, no accumulating drift or dropouts, and no rerouting to another speaker during device loss. An unmanaged third app must remain unaffected. Verify restoration after exit and document any failure the app cannot control. Keep the measurements and engine decision in the repo. If device loss exposes a private route, resolve that before enabling live playback in the main app.
+**Passes when** the hour shows independent gains, no duplicate signal, no drift or dropouts, no rerouting when a device is lost, an unaffected third app, and normal playback after quitting and force quitting.
 
-## 2. Connect the physical mixer
+## 2. Physical mixer
 
-- [ ] Keep demo data in previews and tests. A fresh live profile starts with no managed apps or active input sends. Never activate the preview’s example routes during migration.
-- [ ] Replace the fixed app list with running audio processes, names and icons. Persist bundle identity, resolve current process IDs at runtime, and test macOS 26 tap restoration with helper processes and browsers. Exclude MacMeeter itself. Keep closed apps visible with their settings.
-- [ ] Separate saved routing intent from runtime availability. Compile each change into an immutable routing snapshot off the audio thread. Preallocate buffers, ramp gain changes, and keep locks, allocation, logging and SwiftUI work out of audio callbacks.
-- [ ] Sum enabled sends into each destination, then apply its master gain. Check that a 50% send at 50% master produces 25% of the source amplitude below clipping. Preserve the distinction between off, 0% and muted. Add overload protection and a clip indicator. Feed the meters real pre-send and post-master peaks at a bounded UI refresh rate. Update them outside the strip snapshots, or every peak will redraw its strip.
-- [ ] Add `NSMicrophoneUsageDescription` and open only selected inputs after [microphone authorization](https://developer.apple.com/documentation/bundleresources/requesting-authorization-for-media-capture-on-macos). Support mono and stereo channel selection on multichannel interfaces. Leave input sends off initially, warn before monitoring, and avoid including loopback channels by default.
-- [ ] Exercise all three outputs with different device clocks and sample rates. Hold unavailable routes silent and reconnect by device UID. Surface unsupported devices and resource limits without imposing an input count cap.
+- [x] Fresh profiles are empty. Demo data is used only by previews, tests and `--demo`.
+- [x] Running apps with their names and icons. Helper processes are credited to their app. Closed apps keep their settings.
+- [x] Saved intent is separate from what is available. Each edit compiles to an immutable plan. Gains ramp.
+- [x] Sends are summed, then scaled by the output level. Off, 0% and muted stay distinct. Overloads are limited and shown. Meters read real peaks.
+- [x] Inputs open only when sent somewhere. Mono and stereo channels can be chosen. Loopback channels are avoided and flagged.
+- [x] Three outputs with different clocks and rates, and forty inputs, on simulated devices.
+- [ ] **Live:** three real outputs, one real microphone and one stereo input.
 
-**Pass when** the SwiftUI controls change measured audio on three outputs independently, including with more than three input sources in a test fixture. Muting, unplugging or changing one route must leave the others intact. Verify at least one real microphone and one stereo hardware input.
+## 3. Profiles
 
-## 3. Make live profiles safe
+- [x] The saved format has a version. Unreadable data is set aside before anything replaces it, and one damaged profile doesn't take the others with it.
+- [x] Preview profiles are imported with every send off.
+- [x] A switch is one checked update. A bad one leaves the last mix playing. Failures name the cause and offer a way forward.
+- [x] Mixing continues with the window closed. Stopping and quitting explain what happens to volume.
+- [x] Moved devices and duplicate apps wait for approval.
+- [ ] **Live:** relaunch, sleep and device changes with profiles in use.
 
-- [ ] Do this before changing the saved format: today, profiles that fail to decode are replaced by a new one at launch. Version stored profiles, preserve names, icons, levels and exclusions, and retain the original data if decoding fails. Support for formats older than the first commit has been removed. Require review of ambiguous device or app matches before enabling them.
-- [ ] Apply profile changes as one validated routing update. If activation fails, keep the previous safe mix or silence affected routes. Show the actual state and recovery action for each failure.
-- [ ] Replace simulation controls with live permission, routing and device status. Keep mixing when the window closes, provide an explicit stop or quit action, and explain when normal app volume will resume.
+## 4. Virtual microphones
 
-**Pass when** switching, duplicating, deleting and reopening profiles preserves independent mixes across relaunch, sleep and device changes. A failed load or switch must never open a new microphone route.
+- [x] A driver with independent endpoints, stable identities, several readers and up to 32 endpoints, tested in process against a stand-in audio server.
+- [x] Silence when the mixer stops, falls behind or crashes. Queued audio is dropped. Users are kept apart.
+- [x] Endpoints outlive renames and profile switches, and can be shared between profiles.
+- [x] Exclusions are enforced in the plan and again in the engine.
+- [x] Installer and remover packages.
+- [ ] **Live, with an administrator password:** install it and work through the virtual microphone part of the checklist. Installing interrupts all sound for a moment.
 
-## 4. Make virtual outputs usable by other apps
+The step that used another loopback driver was dropped. MacMeeter's own driver can be tested in process, so it added nothing.
 
-- [ ] Validate one mix through an existing loopback device in a test environment. Confirm that a separate client can select it and receives only the intended sources. Keep this dependency out of the physical mixer.
-- [ ] Prototype a MacMeeter-owned virtual input using Apple’s [Audio Server plug-in sample](https://developer.apple.com/documentation/coreaudio/creating-an-audio-server-driver-plug-in). Prove two independent endpoints, concurrent readers, stable device IDs, installation, upgrade and removal before committing to distribution. Measure the practical endpoint limit.
-- [ ] Define how the app delivers samples to the plug-in. Test bounded shared buffers, validate the producer and isolate user sessions. Supply silence when the producer disconnects or falls behind.
-- [ ] Keep endpoint identity separate from profile names. Define how profiles reuse an endpoint, how an unused endpoint returns silence, and what happens when a client is still connected during rename or removal. Clear queued audio on switches and engine failure.
-- [ ] Prevent self-capture and enforce exclusions in the engine. Show which sources reach each virtual mix and whether the endpoint is available. Explain that muting a MacMeeter route cannot mute a client using the hardware directly.
+## 5. Release
 
-**Pass when** one receiving client gets microphone and music without its own return audio, while a second mix can include that return. Switch profiles with both clients open. Confirm no excluded samples, stale audio or device reselection for retained endpoints.
-
-## 5. Validate and distribute
-
-- [ ] Add deterministic audio-buffer tests for gain, channel mapping, clipping, exclusions, transitions and silence. Keep a separate hardware checklist for latency, drift, reconnects, app restarts, permission changes, sleep and crashes.
-- [ ] Verify keyboard and VoiceOver use, light and dark appearance, narrow windows and large source lists. Test a clean Mac with only one physical output and no virtual device installed.
-- [ ] Replace the [ad hoc preview build](../scripts/build.sh) with a signed, notarized release. Validate clean install, upgrade, rollback and uninstall, including any virtual audio component. The physical mixer should work independently if that component is absent.
-
-**Release when** a clean install can reproduce the physical and virtual checks above, preserve profiles through an upgrade, and return ordinary playback on exit. Publish measured latency, supported configurations and known limitations with the build.
+- [x] Automated tests for gain, channels, clipping, exclusions, transitions and silence. A separate checklist for hardware.
+- [x] Light and dark appearance, narrow windows and long lists.
+- [x] Signed local builds and a [release script](../scripts/release.sh) that notarizes.
+- [ ] **Needs a paid Apple Developer account:** Developer ID certificates and a notarized build.
+- [ ] **Live:** VoiceOver, a clean Mac, upgrade, rollback and removal. Then publish measured latency and known limits.

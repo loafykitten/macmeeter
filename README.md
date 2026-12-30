@@ -2,38 +2,65 @@
 
 # MacMeeter
 
-A SwiftUI mixer preview for macOS 26 or later. The preview reads physical device names from Core Audio. Application sources, meters, mixes and virtual outputs are simulated. It never captures audio, changes the Mac’s routing or installs a virtual device.
+A mixer for the apps and microphones on your Mac. Give each one its own volume in each output, and send any mix to other apps as a virtual microphone. For macOS 26 or later.
 
-## Run locally
+- Send an app to your headphones at 80% and your speakers at 30%, at the same time.
+- Mix up to three physical outputs and any number of microphones and interfaces.
+- Create virtual microphones, and keep a call's own sound out of the mix that goes back to it.
+- Save each setup as a profile.
 
-Open the package in Xcode, or build a local, ad hoc signed app with Swift 6.2 or later and the macOS 26 SDK or later.
+Only apps you add are affected. Everything else plays as usual, and your default devices never change. Nothing is recorded or leaves your Mac.
+
+> [!IMPORTANT]
+> The mixer is complete and tested on simulated devices. It has not been measured on real hardware yet, and there is no notarized release. See [what is left](docs/MACMEETER_PLAN.md).
+
+## Build it
+
+You need Xcode with Swift 6.2 or later and the macOS 26 SDK.
 
 ```sh
-./scripts/build.sh
+scripts/build.sh
 open .build/MacMeeter.app
-swift test
 ```
 
-Before committing, check formatting and lint. Name the folders for SwiftLint so it skips build output.
+The script signs with your Apple Development or Developer ID certificate if you have one. Without one, macOS asks for audio permission again after every build.
+
+To look around without touching any audio, run the demo:
 
 ```sh
-swiftformat --lint .
-swiftlint lint --quiet Sources Tests
+.build/MacMeeter.app/Contents/MacOS/MacMeeter --demo
 ```
 
-The tests briefly open a mixer window off screen.
+## Use it
 
-## Try the mixer
+1. **Add source** lists open apps and connected inputs. A new app goes to your first output at full volume. A new input goes nowhere until you send it somewhere.
+2. macOS asks to capture audio when you add the first app, and for the microphone when you first send an input. An app keeps playing as usual until MacMeeter has heard it once.
+3. Click **Send** to put a source in another output. The power button stops that send and remembers its level. Muting a row or column leaves its sends in place.
+4. Use **+** to add outputs. The menu under an output's name switches its device or removes it. An unplugged output stays silent until it returns, and is never sent anywhere else.
+5. **Mixing** in the toolbar stops and starts everything. Closing the window doesn't. When you stop or quit, added apps go straight back to their own volume and output.
 
-- Open **Untitled** to rename, duplicate, create or switch profiles. Edits save automatically on this Mac, shortly after you pause and whenever you quit or switch apps. A new profile starts without sources. Duplicating copies the current mix.
-- Use **Add source** to add a simulated app or any physical input Core Audio detects. Right-click a source to remove it.
-- Use **+** beside **Physical outputs** to add up to three devices per profile. The menu beneath an output name lets you switch devices or remove an output. Unplugging a device leaves its mix silent until it returns.
-- Click the name or icon of a physical input or output to customize it. The device name appears under your nickname. Choose **Use device name** to reset the label without changing the icon.
-- Click **Send** to add a source to an output. The power button stops that send and remembers its level. Muting an entire row or column leaves its sends in place.
-- Use **+** beside **Virtual outputs** to create a named mix. Use **Output settings** to rename it, exclude sources, simulate a disconnect or remove the output. Exclude a receiving app’s own audio to avoid feeding it back to itself.
-- Click the virtual output summary at the bottom to inspect which sources reach each mix. When the window is narrow, arrow buttons page through each output group independently.
-- Use **Simulated audio** to try device loss and permission changes. Those conditions expire when the app quits.
+**Interfaces with several inputs:** click the input's name to choose one channel or a pair. Loopback channels are never chosen for you.
 
-## Remaining work
+**Virtual microphones** need a small driver. Press **Set up…** under a virtual output. macOS asks for your password, and all sound stops for a moment while it installs. Then choose the microphone by name in any app. In its settings, exclude the app that is listening, so it never hears itself. To remove the driver, use **View options**.
 
-The [implementation plan](docs/MACMEETER_PLAN.md) starts with a two-app, two-output audio test and covers the live mixer, profile safety, virtual microphones and release checks. None of that has started yet. The plan also lists the rules any change to the current code should keep.
+**Latency** is in **View options**. Low is best for hearing yourself. Safe leaves more room on a busy Mac.
+
+## Limits
+
+- Up to three physical outputs per profile, and 32 virtual microphones across all profiles.
+- All tabs in a browser share one level.
+- Recording, effects and automatic routing are not included.
+- Muting here can't mute an app that uses a microphone directly.
+
+## Work on it
+
+```sh
+swift test                                   # makes no sound; opens one window off screen
+swift test --sanitize=thread --scratch-path .build/tsan
+swiftformat --lint . && swiftlint lint --quiet Sources Tests
+scripts/benchmark.sh                         # makes no sound
+SNAPSHOTS=/tmp/mixer swift test --filter drawsSnapshots
+scripts/live-test.sh list                    # `run` uses your real outputs
+```
+
+[How the engine works](docs/ENGINE.md) · [Hardware checklist](docs/HARDWARE_CHECKLIST.md) · [Plan](docs/MACMEETER_PLAN.md)
