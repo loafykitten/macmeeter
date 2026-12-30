@@ -5,40 +5,62 @@ extension Mix {
     /// This mix as the engine needs it. It says nothing about what is connected, so an unplugged device or closed app
     /// keeps its place and comes back as it was.
     var routePlan: RoutePlan {
-        RoutePlan(
-            sources: sources.compactMap { source in
-                if let bundleID = source.bundleID {
-                    return RoutePlan.Source(id: source.rawValue, kind: .app(
-                        bundleID: bundleID, everyCopy: channels[source]?.everyCopy == true
-                    ))
-                }
-                guard let device = channels[source]?.device,
-                      let selection = channels[source]?.inputChannels else { return nil }
-                return RoutePlan.Source(id: source.rawValue, kind: .input(uid: device.id, channels: selection))
-            },
-            outputs: buses.compactMap { bus in
-                let output = busMix(bus)
-                guard let destination = destination(of: bus) else { return nil }
-                return RoutePlan.Output(
-                    id: bus.key,
-                    destination: destination,
-                    gain: output.muted ? 0 : Float(output.level) / 100,
-                    excluded: Set(output.exclusions.map(\.rawValue)),
-                    // Off means no route at all. Muted and 0% keep the route, silent.
-                    sends: sources.compactMap { source in
-                        let route = send(source, bus)
-                        guard route.enabled, !isProtected(source, bus), canRoute(source) else { return nil }
-                        let muted = channels[source]?.muted == true
-                        return RoutePlan.Send(source: source.rawValue, gain: muted ? 0 : Float(route.level) / 100)
-                    }
-                )
-            }
-        )
-    }
+        let ordered = sources
+        var planSources: [RoutePlan.Source] = []
+        planSources.reserveCapacity(ordered.count)
+        var routable: [(source: Source, channel: Channel)] = []
+        routable.reserveCapacity(ordered.count)
 
-    private func destination(of bus: Bus) -> RoutePlan.Destination? {
-        if case let .virtual(id) = bus { return .endpoint(id: id) }
-        return outputs[bus]?.device.map { .device(uid: $0.id) }
+        for source in ordered {
+            let channel = channels[source]
+            if let bundleID = source.bundleID {
+                planSources.append(RoutePlan.Source(id: source.rawValue, kind: .app(
+                    bundleID: bundleID, everyCopy: channel?.everyCopy == true
+                )))
+                if let channel { routable.append((source, channel)) }
+            } else if let channel, let device = channel.device, let selection = channel.inputChannels {
+                planSources.append(RoutePlan.Source(
+                    id: source.rawValue,
+                    kind: .input(uid: device.id, channels: selection)
+                ))
+                routable.append((source, channel))
+            }
+        }
+
+        let allBuses = buses
+        var planOutputs: [RoutePlan.Output] = []
+        planOutputs.reserveCapacity(allBuses.count)
+        for bus in allBuses {
+            guard let output = outputs[bus] else { continue }
+            let destination: RoutePlan.Destination
+            if case let .virtual(id) = bus {
+                destination = .endpoint(id: id)
+            } else if let device = output.device {
+                destination = .device(uid: device.id)
+            } else {
+                continue
+            }
+            let exclusions = output.exclusions
+            let excluded: Set<String> = exclusions.isEmpty ? [] : Set(exclusions.map(\.rawValue))
+            var sends: [RoutePlan.Send] = []
+            sends.reserveCapacity(routable.count)
+            for (source, channel) in routable {
+                guard let route = channel.sends[bus], route.enabled,
+                      exclusions.isEmpty || !exclusions.contains(source) else { continue }
+                sends.append(RoutePlan.Send(
+                    source: source.rawValue,
+                    gain: channel.muted ? 0 : Float(route.level) / 100
+                ))
+            }
+            planOutputs.append(RoutePlan.Output(
+                id: bus.key,
+                destination: destination,
+                gain: output.muted ? 0 : Float(output.level) / 100,
+                excluded: excluded,
+                sends: sends
+            ))
+        }
+        return RoutePlan(sources: planSources, outputs: planOutputs)
     }
 
     /// An input can't be used until it is clear which channels to take. Taking the wrong ones could send out the Mac's
