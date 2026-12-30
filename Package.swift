@@ -11,8 +11,15 @@ let package = Package(
             cSettings: [.unsafeFlags(["-O3", "-Wall", "-Wextra"])],
             linkerSettings: [.linkedFramework("CoreAudio")]
         ),
-        .executableTarget(name: "MacMeeter", dependencies: ["MixerKernel"]),
+        // scripts/build.sh turns this into MacMeeter.driver. The app only uses its header.
+        .target(
+            name: "VirtualAudioDriver",
+            cSettings: [.unsafeFlags(["-Wall", "-Wextra"])],
+            linkerSettings: [.linkedFramework("CoreAudio")]
+        ),
+        .executableTarget(name: "MacMeeter", dependencies: ["MixerKernel", "VirtualAudioDriver"]),
         .testTarget(name: "MixerKernelTests", dependencies: ["MixerKernel"]),
+        .testTarget(name: "VirtualAudioDriverTests", dependencies: ["VirtualAudioDriver"]),
         .testTarget(name: "MacMeeterTests", dependencies: ["MacMeeter"])
     ]
 )
