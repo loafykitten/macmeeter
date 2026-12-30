@@ -82,10 +82,15 @@ func resumedSourceNeverReplaysWhatCameBefore(clock: String, pause: Double) {
         #expect(abs((output.left.last ?? 0) + 0.5) < 0.001)
         // The end of the old sound may still play out. Once it has stopped, it must not come back. The step from
         // silence
-        // to the new sound rings a little, up to a tenth of its size.
+        // to the new sound rings, but that changes sign with every sample. Old sound stays positive.
         let after = output.left[heard...]
         guard let quiet = after.firstIndex(where: { abs($0) < 0.0001 }) else { continue }
-        #expect(after[quiet...].allSatisfy { $0 < 0.06 }, "\(clock), \(pause) s, \(block) frames")
+        var run = 0, longest = 0
+        for sample in after[quiet...] {
+            run = sample > 0.001 ? run + 1 : 0
+            longest = max(longest, run)
+        }
+        #expect(longest <= 3, "\(clock), \(pause) s, \(block) frames")
     }
 }
 
