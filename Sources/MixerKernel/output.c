@@ -14,7 +14,7 @@ uint32_t mm_limiter_delay(void) { return MM_LOOKAHEAD; }
 
 void mm_limiter_init(mm_limiter *limiter, double sample_rate) {
     memset(limiter, 0, sizeof *limiter);
-    for (uint32_t i = 0; i <= MM_LOOKAHEAD; i++) limiter->required[i] = limiter->envelope[i] = 1;
+    for (uint32_t i = 0; i <= MM_LOOKAHEAD; i++) limiter->envelope[i] = 1;
     limiter->gain = 1;
     limiter->release = (float)(1 - exp(-1 / (RELEASE_SECONDS * sample_rate)));
 }
@@ -25,28 +25,58 @@ void mm_limiter_process(mm_limiter *limiter, float *left, float *right, uint32_t
 
     if (peak <= 1 && limiter->engaged == 0) {
         for (int c = 0; c < 2; c++) memcpy(channels[c], limiter->history[c], frames * sizeof(float));
+        limiter->min_head = limiter->min_tail = 0;
     } else {
         const uint32_t window = MM_LOOKAHEAD + 1;
+        const uint32_t mask = MM_LIMITER_DEQUE - 1;
+        uint32_t idx = limiter->index;
+        uint32_t head = limiter->min_head;
+        uint32_t tail = limiter->min_tail;
+        uint64_t sample = limiter->sample;
+        uint32_t engaged = limiter->engaged;
+        float gain = limiter->gain;
+        const float release = limiter->release;
+        const float *hist0 = limiter->history[0];
+        const float *hist1 = limiter->history[1];
+        double sum = 0;
+        for (uint32_t k = 0; k < window; k++) sum += limiter->envelope[k];
+
         for (uint32_t i = 0; i < frames; i++) {
+            sample++;
+            if (head != tail && limiter->min_pos[head & mask] + window <= sample) head++;
+
             float level = fmaxf(fabsf(left[i]), fabsf(right[i]));
-            limiter->index = (limiter->index + 1) % window;
-            limiter->required[limiter->index] = level > 1 ? 1 / level : 1;
-            float lowest = 1;
-            for (uint32_t k = 0; k < window; k++) lowest = fminf(lowest, limiter->required[k]);
+            if (level > 1) {
+                float req = 1 / level;
+                while (head != tail && limiter->min_val[(tail - 1) & mask] >= req) tail--;
+                limiter->min_pos[tail & mask] = sample;
+                limiter->min_val[tail & mask] = req;
+                tail++;
+            }
+            float lowest = head != tail ? limiter->min_val[head & mask] : 1;
+
             // Drop at once, recover slowly. Averaging over the lookahead turns the drop into a ramp that
             // still reaches the needed gain by the time its peak comes out of the delay.
-            float recovered = limiter->gain + limiter->release * (1 - limiter->gain);
+            float recovered = gain + release * (1 - gain);
             // Close to 1, the next step is too small for a float to hold. Finish there, or it never lets go.
-            if (recovered <= limiter->gain || recovered > 0.99999f) recovered = 1;
-            limiter->gain = fminf(lowest, recovered);
-            limiter->envelope[limiter->index] = limiter->gain;
-            float smooth = 0;
-            for (uint32_t k = 0; k < window; k++) smooth += limiter->envelope[k];
-            smooth = fminf(1, smooth / window);
-            left[i] = fmaxf(-1, fminf(1, limiter->history[0][i] * smooth));
-            right[i] = fmaxf(-1, fminf(1, limiter->history[1][i] * smooth));
-            limiter->engaged = limiter->gain < 1 ? window : limiter->engaged > 0 ? limiter->engaged - 1 : 0;
+            if (recovered <= gain || recovered > 0.99999f) recovered = 1;
+            gain = fminf(lowest, recovered);
+
+            if (++idx == window) idx = 0;
+            sum += (double)gain - (double)limiter->envelope[idx];
+            limiter->envelope[idx] = gain;
+
+            float smooth = fminf(1, (float)sum / window);
+            left[i] = fmaxf(-1, fminf(1, hist0[i] * smooth));
+            right[i] = fmaxf(-1, fminf(1, hist1[i] * smooth));
+            engaged = gain < 1 ? window : engaged > 0 ? engaged - 1 : 0;
         }
+        limiter->index = idx;
+        limiter->min_head = head;
+        limiter->min_tail = tail;
+        limiter->sample = sample;
+        limiter->engaged = engaged;
+        limiter->gain = gain;
     }
     for (int c = 0; c < 2; c++) {
         memmove(limiter->history[c], limiter->history[c] + frames, MM_LOOKAHEAD * sizeof(float));
