@@ -1,0 +1,174 @@
+import AudioSimulation
+import CoreAudio
+import Foundation
+@testable import MixerEngine
+import MixerKernel
+
+/// A Mac whose apps, microphones and outputs all run on simulated clocks. It keeps track of what each app would
+/// be heard playing by itself, so tests can check that nothing is heard twice or left silent.
+final class SimulatedMac: AudioBackend {
+    struct OutputDevice {
+        var rate = 48000.0
+        var drift = 0.0
+        var block = 512
+    }
+
+    struct InputDevice {
+        var rate = 48000.0
+        var drift = 0.0
+        var channels = 1
+        var signal: (Double, Int) -> Float
+    }
+
+    final class App {
+        let identity: AppIdentity
+        var signal: (Double, Int) -> Float
+        var isPlaying = true
+
+        init(_ bundleID: String, copy: String = "", signal: @escaping (Double, Int) -> Float) {
+            identity = AppIdentity(bundleID: bundleID, name: bundleID, url: URL(filePath: "/Applications\(copy)/\(bundleID).app"))
+            self.signal = signal
+        }
+    }
+
+    let simulation = Simulation()
+    var outputDevices: [RoutePlan.Destination: OutputDevice] = [:]
+    var inputDevices: [String: InputDevice] = [:]
+    var apps: [AudioObjectID: App] = [:]
+    var microphoneAllowed = true
+    /// A denied permission delivers silence and no error, and nothing is muted.
+    var captureAllowed = true
+    /// Mimics taps that go silent on their own.
+    var tapsAreStuck = false
+    var failing: Set<String> = []
+
+    private(set) var players: [RoutePlan.Destination: SimulatedOutput] = [:]
+    private(set) var openInputs: Set<String> = []
+    private(set) var log: [String] = []
+    fileprivate var taps: [ObjectIdentifier: (processes: Set<AudioObjectID>, muting: Bool)] = [:]
+
+    var processes: [AudioProcess] {
+        apps.map { AudioProcess(id: $0.key, app: $0.value.identity, isPlaying: $0.value.isPlaying) }
+    }
+
+    var now: Double {
+        simulation.now
+    }
+
+    func wait(_ seconds: Double) {
+        simulation.run(seconds)
+    }
+
+    func isConnected(_ destination: RoutePlan.Destination) -> Bool {
+        outputDevices[destination] != nil
+    }
+
+    func isConnected(input uid: String) -> Bool {
+        inputDevices[uid] != nil
+    }
+
+    /// Whether this app can be heard outside the mixer.
+    func playsDirectly(_ process: AudioObjectID) -> Bool {
+        guard let app = apps[process], app.isPlaying else { return false }
+        return !(captureAllowed && taps.values.contains { $0.muting && $0.processes.contains(process) })
+    }
+
+    func openOutput(_ destination: RoutePlan.Destination) throws -> OutputUnit {
+        guard let device = outputDevices[destination] else { throw AudioFailure("gone") }
+        guard !failing.contains("\(destination)") else { throw AudioFailure("The output would not open.") }
+        log.append("open \(destination)")
+        let unit = SimulatedOutputUnit(mac: self, destination: destination, mixer: SimulatedOutput.makeMixer(rate: device.rate))
+        let player = SimulatedOutput(playing: unit.mixer, drift: device.drift, block: device.block)
+        players[destination] = player
+        simulation.add(player)
+        return unit
+    }
+
+    fileprivate func close(_ destination: RoutePlan.Destination) {
+        log.append("close \(destination)")
+        if let player = players.removeValue(forKey: destination) { simulation.remove(player) }
+    }
+
+    func openInput(uid: String, channels: InputChannels) throws -> CaptureUnit {
+        guard let device = inputDevices[uid] else { throw AudioFailure("gone") }
+        guard !failing.contains(uid) else { throw AudioFailure("The input would not open.") }
+        log.append("open input \(uid)")
+        openInputs.insert(uid)
+        let capture = Self.capture(rate: device.rate, channels: device.channels, left: channels.left, right: channels.right)
+        let source = SimulatedSource(feeding: capture, drift: device.drift, channels: device.channels) { [weak self] time, channel in
+            self?.inputDevices[uid]?.signal(time, channel) ?? 0
+        }
+        simulation.add(source)
+        return SimulatedCaptureUnit(mac: self, source: source, input: uid)
+    }
+
+    func openTap(on processes: Set<AudioObjectID>, muting: Bool) throws -> CaptureUnit {
+        guard !failing.contains("tap") else { throw AudioFailure("The tap would not open.") }
+        log.append("tap \(processes.sorted()) muting: \(muting)")
+        let capture = Self.capture(rate: 48000, channels: 2, left: 0, right: 1)
+        let stuck = tapsAreStuck
+        let source = SimulatedSource(feeding: capture) { [weak self] time, channel in
+            guard let self, captureAllowed, !(stuck || tapsAreStuck) else { return 0 }
+            return processes.reduce(0) { total, process in
+                guard let app = self.apps[process], app.isPlaying else { return total }
+                return total + app.signal(time, channel)
+            }
+        }
+        simulation.add(source)
+        let unit = SimulatedCaptureUnit(mac: self, source: source, input: nil)
+        taps[ObjectIdentifier(unit)] = (processes, muting)
+        return unit
+    }
+
+    private static func capture(rate: Double, channels: Int, left: Int, right: Int) -> OpaquePointer {
+        let stride = UInt32(channels)
+        return mm_capture_create(rate, mm_channel(buffer: 0, offset: UInt32(left), stride: stride),
+                                 mm_channel(buffer: 0, offset: UInt32(right), stride: stride))!
+    }
+
+    fileprivate func close(_ unit: SimulatedCaptureUnit) {
+        simulation.remove(unit.source)
+        taps[ObjectIdentifier(unit)] = nil
+        if let input = unit.input {
+            openInputs.remove(input)
+            log.append("close input \(input)")
+        }
+    }
+
+    func forget() {
+        players.values.forEach { $0.forget() }
+        log = []
+    }
+}
+
+private final class SimulatedOutputUnit: OutputUnit {
+    private let mac: SimulatedMac
+    private let destination: RoutePlan.Destination
+
+    init(mac: SimulatedMac, destination: RoutePlan.Destination, mixer: OpaquePointer) {
+        self.mac = mac
+        self.destination = destination
+        super.init(mixer: mixer)
+    }
+
+    override func close() {
+        mac.close(destination)
+    }
+}
+
+private final class SimulatedCaptureUnit: CaptureUnit {
+    let source: SimulatedSource
+    let input: String?
+    private let mac: SimulatedMac
+
+    init(mac: SimulatedMac, source: SimulatedSource, input: String?) {
+        self.mac = mac
+        self.source = source
+        self.input = input
+        super.init(capture: source.capture)
+    }
+
+    override func close() {
+        mac.close(self)
+    }
+}

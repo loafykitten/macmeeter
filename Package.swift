@@ -17,8 +17,12 @@ let package = Package(
             cSettings: [.unsafeFlags(["-Wall", "-Wextra"])],
             linkerSettings: [.linkedFramework("CoreAudio")]
         ),
-        .executableTarget(name: "MacMeeter", dependencies: ["MixerKernel", "VirtualAudioDriver"]),
-        .testTarget(name: "MixerKernelTests", dependencies: ["MixerKernel"]),
+        .target(name: "MixerEngine", dependencies: ["MixerKernel", "VirtualAudioDriver"]),
+        .executableTarget(name: "MacMeeter", dependencies: ["MixerEngine"]),
+        // Devices on simulated clocks, for tests that must not touch real audio.
+        .target(name: "AudioSimulation", dependencies: ["MixerKernel"], path: "Tests/AudioSimulation"),
+        .testTarget(name: "MixerKernelTests", dependencies: ["MixerKernel", "AudioSimulation"]),
+        .testTarget(name: "MixerEngineTests", dependencies: ["MixerEngine", "AudioSimulation"]),
         .testTarget(name: "VirtualAudioDriverTests", dependencies: ["VirtualAudioDriver"]),
         .testTarget(name: "MacMeeterTests", dependencies: ["MacMeeter"])
     ]

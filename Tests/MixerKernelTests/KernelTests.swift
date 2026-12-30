@@ -1,3 +1,4 @@
+import AudioSimulation
 import CoreAudio
 import Foundation
 import MixerKernel
