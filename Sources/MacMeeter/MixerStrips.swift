@@ -13,7 +13,7 @@ struct OutputView: View, Equatable {
 
     var levelBinding: Binding<Int> {
         Binding(
-            get: { liveMix.get().busMix(bus).level },
+            get: { liveMix.observeOutputLevel?(bus) ?? liveMix.get().busMix(bus).level },
             set: { value in liveMix.update { $0.setOutputLevel(value, bus) } }
         )
     }
@@ -299,7 +299,10 @@ struct SendView: View, Equatable {
 
     var levelBinding: Binding<Int> {
         Binding(
-            get: { liveMix.get().send(state.source, state.bus).level },
+            get: {
+                liveMix.observeSendLevel?(state.source, state.bus)
+                    ?? liveMix.get().send(state.source, state.bus).level
+            },
             set: { value in liveMix.update { $0.setLevel(value, state.source, state.bus) } }
         )
     }

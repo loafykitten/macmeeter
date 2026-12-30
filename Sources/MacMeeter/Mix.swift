@@ -280,6 +280,14 @@ struct Mix: Codable, Equatable {
         let names = sources.filter { gain($0, bus) > 0 }.map { name($0) }
         return names.isEmpty ? "Silence" : names.joined(separator: " + ")
     }
+
+    func hasSameLayout(as other: Self) -> Bool {
+        order == other.order &&
+            virtualBuses == other.virtualBuses &&
+            cachedOutputStyles == other.cachedOutputStyles &&
+            session == other.session &&
+            hardware == other.hardware
+    }
 }
 
 // Some devices get a new identity when they are plugged into another port. Matching them by name is a guess, and

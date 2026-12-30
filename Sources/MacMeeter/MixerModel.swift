@@ -29,6 +29,21 @@ enum Latency: Int, CaseIterable {
     }
 }
 
+private enum LevelKey: Hashable {
+    case send(Source, Bus)
+    case output(Bus)
+}
+
+@MainActor
+@Observable
+private final class LevelBox {
+    var value: Int
+
+    init(_ value: Int) {
+        self.value = value
+    }
+}
+
 /// Owns the profiles for as long as the app runs, whether or not its window is open. Every edit goes through
 /// `profiles`, which hands it to the saver and the engine as it happens.
 @MainActor
@@ -46,7 +61,9 @@ final class MixerModel {
     @ObservationIgnored private var hardwareTask: Task<Void, Never>?
     @ObservationIgnored private var askingForMicrophone = false
 
-    private var stored: Profiles
+    @ObservationIgnored private var stored: Profiles
+    @ObservationIgnored private var levelBoxes: [LevelKey: LevelBox] = [:]
+    private var panelRevision = 0
     /// Nil until the engine has looked at this Mac.
     private(set) var report: LiveEngine.Report?
     private(set) var isMixing: Bool
@@ -57,10 +74,20 @@ final class MixerModel {
     private static let mixingKey = "isMixing"
     private static let latencyKey = "latency"
 
+    /// Current profiles without registering panel-wide observation.
+    var liveProfiles: Profiles {
+        stored
+    }
+
     var profiles: Profiles {
-        get { stored }
+        get {
+            _ = panelRevision
+            return stored
+        }
         set {
+            let previous = stored
             stored = newValue
+            publishChanges(from: previous, to: newValue)
             // What the last report means depends on the mix it is shown in.
             showReport()
             saver.schedule(newValue)
@@ -227,7 +254,10 @@ final class MixerModel {
     private func showReport() {
         guard let report else { return }
         let session = Session(report: report, mix: stored.mix)
-        if session != stored.mix.session { stored.mix.session = session }
+        if session != stored.mix.session {
+            stored.mix.session = session
+            panelRevision &+= 1
+        }
     }
 
     // MARK: Apps
@@ -265,5 +295,80 @@ final class MixerModel {
               id != Bundle.main.bundleIdentifier else { return }
         let name = FileManager.default.displayName(atPath: url.path)
         profiles.mix.add(AppInfo(bundleID: id, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name))
+    }
+}
+
+private extension MixerModel {
+    func levelBox(for key: LevelKey, initial: Int) -> LevelBox {
+        if let box = levelBoxes[key] { return box }
+        let box = LevelBox(initial)
+        levelBoxes[key] = box
+        return box
+    }
+
+    func publishChanges(from previous: Profiles, to current: Profiles) {
+        if !isDemo, let edit = singleLevelEdit(from: previous, to: current) {
+            switch edit {
+            case .unchanged:
+                break
+            case let .send(source, bus, level):
+                if let box = levelBoxes[.send(source, bus)], box.value != level { box.value = level }
+            case let .output(bus, level):
+                if let box = levelBoxes[.output(bus)], box.value != level { box.value = level }
+            }
+            return
+        }
+        syncLevelBoxes()
+        panelRevision &+= 1
+    }
+
+    func singleLevelEdit(from previous: Profiles, to current: Profiles) -> Mix.LevelEdit? {
+        guard previous.selected == current.selected, previous.items.count == current.items.count else { return nil }
+        for index in previous.items.indices {
+            let old = previous.items[index]
+            let new = current.items[index]
+            if old.id == current.selected {
+                guard new.id == old.id, old.name == new.name else { return nil }
+                guard let edit = old.mix.singleLevelEdit(to: new.mix) else { return nil }
+                for rest in previous.items.indices where rest > index {
+                    if previous.items[rest] != current.items[rest] { return nil }
+                }
+                return edit
+            } else if old != new {
+                return nil
+            }
+        }
+        return nil
+    }
+
+    func syncLevelBoxes() {
+        let mix = stored.mix
+        for (key, box) in levelBoxes {
+            switch key {
+            case let .send(source, bus):
+                guard mix.channels[source] != nil, mix.outputs[bus] != nil else {
+                    levelBoxes[key] = nil
+                    continue
+                }
+                let level = mix.send(source, bus).level
+                if box.value != level { box.value = level }
+            case let .output(bus):
+                guard let output = mix.outputs[bus] else {
+                    levelBoxes[key] = nil
+                    continue
+                }
+                if box.value != output.level { box.value = output.level }
+            }
+        }
+    }
+}
+
+extension MixerModel {
+    func sendLevel(_ source: Source, _ bus: Bus) -> Int {
+        levelBox(for: .send(source, bus), initial: stored.mix.send(source, bus).level).value
+    }
+
+    func outputLevel(_ bus: Bus) -> Int {
+        levelBox(for: .output(bus), initial: stored.mix.busMix(bus).level).value
     }
 }
