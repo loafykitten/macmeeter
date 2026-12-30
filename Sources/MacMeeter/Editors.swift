@@ -57,7 +57,8 @@ struct EditSheet: View {
     @State private var name: String
     @State private var exclusions: Set<Source>
     @State private var icon: DeviceIcon
-    @State private var inputChannels: InputChannels
+    /// Nil if the user hasn't chosen, and the choice wasn't obvious. Saving other changes must not choose for them.
+    @State private var inputChannels: InputChannels?
     /// The other profile's microphone to use, or nil for a new one.
     @State private var reused: Endpoint?
     @Environment(\.dismiss) private var dismiss
@@ -71,7 +72,7 @@ struct EditSheet: View {
         var name = ""
         var exclusions = Set<Source>()
         var icon = DeviceIcon.microphone
-        var inputChannels = InputChannels.mono(0)
+        var inputChannels: InputChannels?
         switch editor {
         case .rename: name = original.current.name
         case .duplicate: name = original.current.name + " copy"
@@ -79,7 +80,7 @@ struct EditSheet: View {
         case let .input(source):
             name = mix.name(source)
             icon = mix.channels[source]?.icon ?? .microphone
-            inputChannels = mix.channels[source]?.inputChannels ?? inputChannels
+            inputChannels = mix.channels[source]?.inputChannels
         case let .output(bus):
             let output = mix.busMix(bus)
             name = output.name
@@ -254,7 +255,7 @@ struct EditSheet: View {
         case let .input(source):
             var mix = profiles.mix
             mix.customize(source, name: name, icon: icon)
-            mix.setInputChannels(inputChannels, of: source)
+            if let inputChannels { mix.setInputChannels(inputChannels, of: source) }
             profiles.mix = mix
         case let .output(bus): profiles.mix.customize(bus, name: name, icon: icon)
         }
@@ -265,13 +266,14 @@ struct EditSheet: View {
 /// Any single channel, or any neighbouring pair.
 private struct ChannelPicker: View {
     let names: [String]
-    @Binding var selection: InputChannels
+    @Binding var selection: InputChannels?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Picker("Channels", selection: $selection) {
+                if selection == nil { Text("Choose…").tag(InputChannels?.none) }
                 Section("Mono") {
-                    ForEach(names.indices, id: \.self) { Text(label($0)).tag(InputChannels.mono($0)) }
+                    ForEach(names.indices, id: \.self) { Text(label($0)).tag(Optional(InputChannels.mono($0))) }
                 }
                 Section("Stereo") {
                     ForEach(names.indices.dropLast(), id: \.self) { channel in
@@ -282,8 +284,7 @@ private struct ChannelPicker: View {
                     }
                 }
             }
-            if [selection.left, selection.right]
-                .contains(where: { names.indices.contains($0) && Hardware.isLoopback(names[$0]) }) {
+            if usesLoopback {
                 Label(
                     "Loopback carries this Mac’s own sound. Sending it back out can echo.",
                     systemImage: "exclamationmark.triangle"
@@ -291,6 +292,13 @@ private struct ChannelPicker: View {
                 .font(.callout).foregroundStyle(.orange)
             }
         }
+    }
+
+    /// Before anything is chosen, warn if every channel is one.
+    private var usesLoopback: Bool {
+        guard let selection else { return names.allSatisfy(Hardware.isLoopback) }
+        return [selection.left, selection.right]
+            .contains { names.indices.contains($0) && Hardware.isLoopback(names[$0]) }
     }
 
     private func label(_ channel: Int) -> String {

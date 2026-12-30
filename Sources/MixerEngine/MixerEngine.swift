@@ -57,9 +57,9 @@ package final class MixerEngine {
 
     /// The user asked to try again, so give everything that had been given up on another chance.
     package func retry() {
-        for runtime in sources.values {
-            runtime.rebuilds = 0
-            runtime.rebuiltAt = -.infinity
+        for history in sources.values.flatMap(\.captures).map(\.history) {
+            history.rebuilds = 0
+            history.rebuiltAt = -.infinity
         }
         refresh()
     }

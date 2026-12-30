@@ -113,6 +113,31 @@ import Testing
     #expect(rig.hears(desk, 1000, at: 0.5))
 }
 
+/// A browser, say, with one helper playing and another that only claims to be.
+@Test func silentHelperIsNotRebuiltForeverBecauseAnotherIsPlaying() throws {
+    let rig = Rig()
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.run(3)
+    rig.mac.apps[11] = SimulatedMac.App("music") { _, _ in 0 }
+    rig.engine.refresh()
+    rig.mac.forget()
+    rig.run(200)
+    #expect(rig.mac.log == [String](repeating: "tap [11] muting: true", count: 3))
+    #expect(rig.engine.status.sources["music"] == .running)
+    // The one that plays was never touched.
+    #expect(!rig.mac.playsDirectly(10) && !rig.mac.playsDirectly(11))
+    #expect(try largestStep(#require(rig.mac.players[desk]?.left)) < 0.066)
+    #expect(rig.hears(desk, 1000, at: 0.5))
+    // When it does speak up, it gets its three tries back.
+    rig.mac.apps[11]?.signal = tone(2000, 0.25)
+    rig.run(3)
+    #expect(rig.hears(desk, 2000, at: 0.25))
+    rig.mac.apps[11]?.signal = { _, _ in 0 }
+    rig.mac.forget()
+    rig.run(60)
+    #expect(rig.mac.log.count == 3)
+}
+
 @Test func appWhoseTapNeverWorksIsGivenItsSoundBack() {
     let rig = Rig()
     let both = RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])])

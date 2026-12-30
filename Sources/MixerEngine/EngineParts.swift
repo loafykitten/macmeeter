@@ -8,16 +8,19 @@ final class Capture {
     let processes: Set<AudioObjectID>
     /// Whether the source's own playback is off, so its routes may be heard.
     let isLive: Bool
+    let history: TapHistory
     let openedAt: Double
     var callbacks: UInt64 = 0
     var advancedAt: Double
     var signals: UInt64 = 0
     var heardAt: Double?
 
-    init(unit: CaptureUnit, processes: Set<AudioObjectID> = [], isLive: Bool, now: Double) {
+    init(unit: CaptureUnit, processes: Set<AudioObjectID> = [], isLive: Bool, history: TapHistory = TapHistory(),
+         now: Double) {
         self.unit = unit
         self.processes = processes
         self.isLive = isLive
+        self.history = history
         openedAt = now
         advancedAt = now
     }
@@ -35,19 +38,24 @@ final class Capture {
     }
 }
 
+/// What has happened to one group of processes, handed on each time their tap is replaced. An app can have several
+/// groups, and each is judged by its own sound: one helper playing says nothing about another's tap.
+final class TapHistory {
+    var playingSince: Double?
+    var rebuilds = 0
+    var rebuiltAt = -Double.infinity
+}
+
 final class SourceRuntime {
     var kind: RoutePlan.Kind
     var captures: [Capture] = []
     var state = EngineStatus.SourceState.idle
     var retry = Retry()
-    var playingSince: Double?
     /// Whether this app has been heard through any tap. Permission and a working tap are then beyond doubt.
     var isProven = false
     /// Its first tap delivered nothing while the app said it was playing. Let the app play normally, and take over
     /// once it is heard.
     var listensOnly = false
-    var rebuilds = 0
-    var rebuiltAt = -Double.infinity
 
     init(kind: RoutePlan.Kind) {
         self.kind = kind

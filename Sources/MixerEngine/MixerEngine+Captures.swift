@@ -32,7 +32,6 @@ extension MixerEngine {
     private func openTaps(for runtime: SourceRuntime, everyCopy: Bool, processes: [AudioProcess], now: Double) {
         guard !processes.isEmpty else {
             runtime.state = .notRunning
-            runtime.playingSince = nil
             return
         }
         let copies = Set(processes.compactMap(\.app.url)).count
@@ -45,19 +44,29 @@ extension MixerEngine {
             runtime.state = .severalCopies(copies)
             return
         }
-        let isPlaying = processes.contains(where: \.isPlaying)
-        runtime.playingSince = isPlaying ? runtime.playingSince ?? now : nil
+        let playing = Set(processes.filter(\.isPlaying).map(\.id))
+        for capture in runtime.captures {
+            let isPlaying = !capture.processes.isDisjoint(with: playing)
+            capture.history.playingSince = isPlaying ? capture.history.playingSince ?? now : nil
+        }
 
         let isLive = shouldMute(runtime, now: now)
-        // A tap can't change which processes it covers, so each new one gets its own.
         let ids = Set(processes.map(\.id))
-        let current = runtime.captures.filter { $0.isLive == isLive }
-        let covered = current.reduce(into: Set()) { $0.formUnion($1.processes) }
-        let stuck = stuckCaptures(of: runtime, now: now)
-        let replacing = stuck.reduce(into: Set()) { $0.formUnion($1.processes) }
-        let opening = ids.subtracting(covered).union(replacing.intersection(ids))
-        if !opening.isEmpty, runtime.retry.isDue(at: now) {
-            openTap(on: opening, for: runtime, muting: isLive, replacing: stuck, now: now)
+        for old in runtime.captures where runtime.retry.isDue(at: now) {
+            let isStuck = needsReplacing(old, runtime, now: now)
+            guard isStuck || old.isLive != isLive else { continue }
+            let isOpen = openTap(on: old.processes.intersection(ids), for: runtime, muting: isLive, replacing: old,
+                                 now: now)
+            if isStuck, isOpen {
+                old.history.rebuilds += 1
+                old.history.rebuiltAt = now
+            }
+        }
+        // A tap can't change which processes it covers, so new ones get their own.
+        let covered = runtime.captures.reduce(into: Set()) { $0.formUnion($1.processes) }
+        let uncovered = ids.subtracting(covered)
+        if !uncovered.isEmpty, runtime.retry.isDue(at: now) {
+            openTap(on: uncovered, for: runtime, muting: isLive, replacing: nil, now: now)
         }
         runtime.state = appState(of: runtime, now: now)
     }
@@ -73,38 +82,31 @@ extension MixerEngine {
             runtime.listensOnly = false
             return false
         }
-        if !runtime.isProven, let playingSince = runtime.playingSince,
-           let openedAt = runtime.captures.filter(\.isLive).map(\.openedAt).min(),
-           now - max(playingSince, openedAt) > 8 {
+        if !runtime.isProven, runtime.captures.contains(where: { $0.isLive && isSilent($0, now: now) }) {
             // Never heard, although it says it is playing. Its tap may not work, and muting it could lose it for good.
             runtime.listensOnly = true
         }
         return !runtime.listensOnly
     }
 
+    @discardableResult
     private func openTap(on processes: Set<AudioObjectID>, for runtime: SourceRuntime, muting: Bool,
-                         replacing stuck: [Capture], now: Double) {
+                         replacing old: Capture?, now: Double) -> Bool {
         do {
             let unit = try backend.openTap(on: processes, muting: muting)
             runtime.retry.reset()
-            let old = runtime.captures.filter { capture in
-                stuck.contains { $0 === capture } || capture.isLive != muting
-            }
-            runtime.captures.append(Capture(unit: unit, processes: processes, isLive: muting, now: now))
-            if !old.isEmpty {
-                // The new tap is open before the old one closes, so the app is never heard twice or let go.
-                connect(plan)
-                let ids = Set(old.map { ObjectIdentifier($0) })
-                remove(captures: ids, outputs: [])
-                old.forEach { $0.unit.close() }
-                runtime.captures.removeAll { ids.contains(ObjectIdentifier($0)) }
-            }
-            if !stuck.isEmpty {
-                runtime.rebuilds += 1
-                runtime.rebuiltAt = now
-            }
+            runtime.captures.append(Capture(unit: unit, processes: processes, isLive: muting,
+                                            history: old?.history ?? TapHistory(), now: now))
+            guard let old else { return true }
+            // The new tap is open before the old one closes, so the app is never heard twice or let go.
+            connect(plan)
+            remove(captures: [ObjectIdentifier(old)], outputs: [])
+            old.unit.close()
+            runtime.captures.removeAll { $0 === old }
+            return true
         } catch {
             runtime.retry.failed(error, at: now)
+            return false
         }
     }
 
@@ -113,34 +115,30 @@ extension MixerEngine {
         if captureProven { return runtime.listensOnly ? .waiting : isQuiet(runtime, now: now) ? .quiet : .running }
         if let allowed = backend.captureAllowed { return allowed ? .waiting : .noSignal }
         // macOS won't say. An app that has been playing for a while without a sound arriving is the only clue.
-        guard let playingSince = runtime.playingSince,
-              let openedAt = runtime.captures.map(\.openedAt).min() else { return .waiting }
-        return now - max(playingSince, openedAt) > 3 ? .noSignal : .waiting
+        return runtime.captures.contains { isSilent($0, for: 3, now: now) } ? .noSignal : .waiting
     }
 
-    /// Taps that stopped calling back, or that deliver only silence from an app that was heard and is still playing.
-    /// macOS 26 has a fault that causes the second. A quiet app looks the same, so give up after three rebuilds.
-    private func stuckCaptures(of runtime: SourceRuntime, now: Double) -> [Capture] {
-        for capture in runtime.captures where capture.heardAt.map({ $0 > runtime.rebuiltAt }) == true {
-            runtime.rebuilds = 0
-        }
-        let mayRebuild = runtime.rebuilds < 3 && now - runtime.rebuiltAt > 10
-        return runtime.captures.filter { capture in
-            if !capture.unit.isHealthy { return true }
-            if now - capture.advancedAt > 3, now - capture.openedAt > 3 { return mayRebuild }
-            return mayRebuild && capture.isLive && isSilent(capture, runtime, now: now)
-        }
+    /// Whether a tap has stopped calling back, or delivers only silence from an app that was heard and is still
+    /// playing. macOS 26 has a fault that causes the second. A pause looks the same, so give up after three tries.
+    private func needsReplacing(_ capture: Capture, _ runtime: SourceRuntime, now: Double) -> Bool {
+        let history = capture.history
+        if let heardAt = capture.heardAt, heardAt > history.rebuiltAt { history.rebuilds = 0 }
+        if !capture.unit.isHealthy { return true }
+        guard history.rebuilds < 3, now - history.rebuiltAt > 10 else { return false }
+        if now - capture.advancedAt > 3 { return true }
+        return capture.isLive && runtime.isProven && isSilent(capture, now: now)
     }
 
-    /// Nothing has arrived for a while from an app that was heard before and says it is playing.
-    private func isSilent(_ capture: Capture, _ runtime: SourceRuntime, now: Double) -> Bool {
-        guard runtime.isProven, let playingSince = runtime.playingSince else { return false }
-        return now - max(capture.heardAt ?? capture.openedAt, playingSince) > 8
+    /// Nothing has arrived for a while from processes that say they are playing.
+    private func isSilent(_ capture: Capture, for seconds: Double = 8, now: Double) -> Bool {
+        guard let playingSince = capture.history.playingSince else { return false }
+        return now - max(capture.heardAt ?? capture.openedAt, playingSince) > seconds
     }
 
-    /// New taps didn't bring the sound back, so the app is probably just quiet.
+    /// New taps brought no sound from anything that says it is playing, so the app is probably just quiet.
     private func isQuiet(_ runtime: SourceRuntime, now: Double) -> Bool {
-        runtime.rebuilds >= 3 && runtime.captures.allSatisfy { isSilent($0, runtime, now: now) }
+        let playing = runtime.captures.filter { $0.history.playingSince != nil }
+        return !playing.isEmpty && playing.allSatisfy { $0.history.rebuilds >= 3 && isSilent($0, now: now) }
     }
 
     private func openInput(
