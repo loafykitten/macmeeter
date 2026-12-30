@@ -9,20 +9,6 @@ import MixerEngine
 struct LiveMix {
     let get: () -> Mix
     let update: ((inout Mix) -> Void) -> Void
-    let observeSendLevel: ((Source, Bus) -> Int)?
-    let observeOutputLevel: ((Bus) -> Int)?
-
-    init(
-        get: @escaping () -> Mix,
-        update: @escaping ((inout Mix) -> Void) -> Void,
-        observeSendLevel: ((Source, Bus) -> Int)? = nil,
-        observeOutputLevel: ((Bus) -> Int)? = nil
-    ) {
-        self.get = get
-        self.update = update
-        self.observeSendLevel = observeSendLevel
-        self.observeOutputLevel = observeOutputLevel
-    }
 }
 
 struct SourceState: Equatable {

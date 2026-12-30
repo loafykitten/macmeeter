@@ -29,21 +29,6 @@ enum Latency: Int, CaseIterable {
     }
 }
 
-private enum LevelKey: Hashable {
-    case send(Source, Bus)
-    case output(Bus)
-}
-
-@MainActor
-@Observable
-private final class LevelBox {
-    var value: Int
-
-    init(_ value: Int) {
-        self.value = value
-    }
-}
-
 /// Owns the profiles for as long as the app runs, whether or not its window is open. Every edit goes through
 /// `profiles`, which hands it to the saver and the engine as it happens.
 @MainActor
@@ -62,7 +47,7 @@ final class MixerModel {
     @ObservationIgnored private var askingForMicrophone = false
 
     @ObservationIgnored private var stored: Profiles
-    @ObservationIgnored private var levelBoxes: [LevelKey: LevelBox] = [:]
+    @ObservationIgnored private var levelViews: [LevelKey: [ObjectIdentifier: WeakLevelView]] = [:]
     private var panelRevision = 0
     /// Nil until the engine has looked at this Mac.
     private(set) var report: LiveEngine.Report?
@@ -298,28 +283,32 @@ final class MixerModel {
     }
 }
 
-private extension MixerModel {
-    func levelBox(for key: LevelKey, initial: Int) -> LevelBox {
-        if let box = levelBoxes[key] { return box }
-        let box = LevelBox(initial)
-        levelBoxes[key] = box
-        return box
-    }
+private struct WeakLevelView {
+    weak var view: LevelSliderView?
+}
 
+private extension MixerModel {
     func publishChanges(from previous: Profiles, to current: Profiles) {
         if !isDemo, let edit = singleLevelEdit(from: previous, to: current) {
             switch edit {
             case .unchanged:
                 break
             case let .send(source, bus, level):
-                if let box = levelBoxes[.send(source, bus)], box.value != level { box.value = level }
+                notifyLevelViews(for: .send(source, bus), level: level)
             case let .output(bus, level):
-                if let box = levelBoxes[.output(bus)], box.value != level { box.value = level }
+                notifyLevelViews(for: .output(bus), level: level)
             }
             return
         }
-        syncLevelBoxes()
+        syncLevelViews()
         panelRevision &+= 1
+    }
+
+    func notifyLevelViews(for key: LevelKey, level: Int) {
+        guard let views = levelViews[key] else { return }
+        for entry in views.values {
+            entry.view?.showLevel(level)
+        }
     }
 
     func singleLevelEdit(from previous: Profiles, to current: Profiles) -> Mix.LevelEdit? {
@@ -341,34 +330,27 @@ private extension MixerModel {
         return nil
     }
 
-    func syncLevelBoxes() {
+    func syncLevelViews() {
         let mix = stored.mix
-        for (key, box) in levelBoxes {
-            switch key {
-            case let .send(source, bus):
-                guard mix.channels[source] != nil, mix.outputs[bus] != nil else {
-                    levelBoxes[key] = nil
-                    continue
-                }
-                let level = mix.send(source, bus).level
-                if box.value != level { box.value = level }
-            case let .output(bus):
-                guard let output = mix.outputs[bus] else {
-                    levelBoxes[key] = nil
-                    continue
-                }
-                if box.value != output.level { box.value = output.level }
+        for (key, views) in levelViews {
+            let level = switch key {
+            case let .send(source, bus): mix.send(source, bus).level
+            case let .output(bus): mix.busMix(bus).level
+            }
+            for entry in views.values {
+                entry.view?.showLevel(level)
             }
         }
     }
 }
 
 extension MixerModel {
-    func sendLevel(_ source: Source, _ bus: Bus) -> Int {
-        levelBox(for: .send(source, bus), initial: stored.mix.send(source, bus).level).value
+    func addLevelView(_ view: LevelSliderView, for key: LevelKey) {
+        levelViews[key, default: [:]][ObjectIdentifier(view)] = WeakLevelView(view: view)
     }
 
-    func outputLevel(_ bus: Bus) -> Int {
-        levelBox(for: .output(bus), initial: stored.mix.busMix(bus).level).value
+    func removeLevelView(_ view: LevelSliderView, for key: LevelKey) {
+        levelViews[key]?[ObjectIdentifier(view)] = nil
+        if levelViews[key]?.isEmpty == true { levelViews[key] = nil }
     }
 }

@@ -263,9 +263,7 @@ private extension MixerPanel {
                 var copy = model.liveProfiles
                 change(&copy.mix)
                 model.profiles = copy
-            },
-            observeSendLevel: { source, bus in model.sendLevel(source, bus) },
-            observeOutputLevel: { bus in model.outputLevel(bus) }
+            }
         )
     }
 
