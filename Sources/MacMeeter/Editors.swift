@@ -181,7 +181,7 @@ struct EditSheet: View {
                         .disabled(name.trimmed == device.name)
                 }
             }
-            if case .input = editor, channelNames.count > 1 {
+            if case .input = editor, channelNames.count > 1 || channelNames.contains(where: Hardware.isLoopback) {
                 ChannelPicker(names: channelNames, selection: $inputChannels)
             }
             IconPicker(selection: $icon)

@@ -69,6 +69,9 @@ package class AudioUnit {
 
     package init() {}
 
+    /// Ask the device to call back with this many frames from now on. Best effort.
+    package func setBufferFrames(_: Int) {}
+
     /// Stop the callback. The kernel object may be freed as soon as this returns.
     package func close() {}
 }

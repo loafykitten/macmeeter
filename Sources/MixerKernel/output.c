@@ -35,8 +35,10 @@ void mm_limiter_process(mm_limiter *limiter, float *left, float *right, uint32_t
             for (uint32_t k = 0; k < window; k++) lowest = fminf(lowest, limiter->required[k]);
             // Drop at once, recover slowly. Averaging over the lookahead turns the drop into a ramp that
             // still reaches the needed gain by the time its peak comes out of the delay.
-            limiter->gain = fminf(lowest, limiter->gain + limiter->release * (1 - limiter->gain));
-            if (limiter->gain > 0.99999f) limiter->gain = 1;
+            float recovered = limiter->gain + limiter->release * (1 - limiter->gain);
+            // Close to 1, the next step is too small for a float to hold. Finish there, or it never lets go.
+            if (recovered <= limiter->gain || recovered > 0.99999f) recovered = 1;
+            limiter->gain = fminf(lowest, recovered);
             limiter->envelope[limiter->index] = limiter->gain;
             float smooth = 0;
             for (uint32_t k = 0; k < window; k++) smooth += limiter->envelope[k];
@@ -78,6 +80,7 @@ struct mm_output {
     _Atomic uint64_t overloads;
     _Atomic uint64_t busy_ticks;
     _Atomic uint64_t slowest_ticks;
+    _Atomic bool is_limiting;
 };
 
 mm_output *mm_output_create(double sample_rate, mm_channel left, mm_channel right, bool mono) {
@@ -197,6 +200,7 @@ void mm_output_process(mm_output *output, AudioBufferList *data, const AudioTime
     atomic_store_explicit(&output->current_gain, output->gain, memory_order_relaxed);
     mm_raise_peak(&output->peak, highest);
     mm_count(&output->callbacks, 1);
+    atomic_store_explicit(&output->is_limiting, output->limiter.engaged > 0, memory_order_relaxed);
     if (highest > 1) mm_count(&output->overloads, 1);
     uint64_t spent = mach_absolute_time() - began;
     mm_count(&output->busy_ticks, spent);
@@ -222,6 +226,7 @@ mm_output_stats mm_output_get_stats(const mm_output *output) {
         .overloads = atomic_load_explicit(&output->overloads, memory_order_relaxed),
         .busy_ticks = atomic_load_explicit(&output->busy_ticks, memory_order_relaxed),
         .slowest_ticks = atomic_load_explicit(&output->slowest_ticks, memory_order_relaxed),
+        .is_limiting = atomic_load_explicit(&output->is_limiting, memory_order_relaxed),
     };
 }
 

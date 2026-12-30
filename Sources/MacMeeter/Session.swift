@@ -25,6 +25,8 @@ struct Session: Equatable {
     var stopped = Set<Source>()
     /// Open apps that haven't played anything MacMeeter could capture yet. They still play normally.
     var waiting = Set<Source>()
+    /// Apps that say they are playing but have been silent for a while.
+    var quiet = Set<Source>()
     var problems: [Source: Problem] = [:]
     var driver = DriverState.ready
     /// Only the demo sets this, to act out unplugging a device.
@@ -59,6 +61,7 @@ struct Session: Equatable {
         switch state {
         case .notRunning: stopped.insert(source)
         case .waiting: waiting.insert(source)
+        case .quiet: quiet.insert(source)
         case .noSignal: captureAllowed = false
         case .needsMicrophoneAccess: microphoneAllowed = false
         case let .severalCopies(count): problems[source] = .severalCopies(count)

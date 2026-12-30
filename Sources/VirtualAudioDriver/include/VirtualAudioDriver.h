@@ -17,6 +17,8 @@
 
 #define MM_ENDPOINT_LIMIT 32
 #define MM_ENDPOINT_RATE 48000.0
+/// The longest identifier or name, in UTF-16 units. One longer makes the driver refuse the whole list.
+#define MM_ENDPOINT_NAME_LIMIT 128
 
 CF_ENUM(AudioObjectPropertySelector) {
     /// On the plug-in object. A CFArray of { "id": CFString, "name": CFString }. Set it to publish those endpoints.

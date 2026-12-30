@@ -227,6 +227,7 @@ struct Mix: Codable, Equatable {
         if source.isInput {
             guard let device = channels[source]?.device, device.id != session.missingOutput?.id,
                   hardware.inputs.contains(where: { $0.id == device.id }) else { return "Disconnected" }
+            if channels[source]?.inputChannels == nil { return "Choose a channel" }
             if !session.microphoneAllowed { return "No microphone access" }
         } else {
             if session.stopped.contains(source) { return "Not running" }
@@ -309,7 +310,8 @@ extension Mix {
         let new = Source.input(device)
         channel.device = device
         let names = hardware.channelNames[device.id] ?? []
-        if let selection = channel.inputChannels, max(selection.left, selection.right) >= names.count {
+        if let selection = channel.inputChannels, !names.isEmpty,
+           max(selection.left, selection.right) >= names.count {
             channel.inputChannels = hardware.usualChannels(of: device)
         }
         channels[new] = channel

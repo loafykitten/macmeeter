@@ -18,7 +18,8 @@ private struct TemporaryDefaults: ~Copyable {
 
 @Test func freshStartHasNothingToHearOrRecord() {
     let settings = TemporaryDefaults()
-    let (profiles, notice) = ProfileStore(defaults: settings.defaults, preview: nil).load(hardware: .fixture)
+    let loaded = ProfileStore(defaults: settings.defaults, preview: nil).load(hardware: .fixture)
+    let (profiles, notice) = (loaded.profiles, loaded.notice)
     #expect(notice == nil)
     #expect(profiles.items.map(\.name) == ["Untitled"])
     #expect(profiles.mix.sources.isEmpty)
@@ -43,7 +44,8 @@ private let previewData = Data(#"""
     let old = TemporaryDefaults()
     old.defaults.set(previewData, forKey: ProfileStore.previewKey)
     let store = ProfileStore(defaults: settings.defaults, preview: old.defaults)
-    let (profiles, notice) = store.load(hardware: .fixture)
+    let loaded = store.load(hardware: .fixture)
+    let (profiles, notice) = (loaded.profiles, loaded.notice)
     #expect(notice == .importedPreview)
     let mix = profiles.mix
     let input = Source.input(.interface)
@@ -70,7 +72,8 @@ private let previewData = Data(#"""
     for damaged in ["not json", #"{"version":3,"items":[],"selected":"x"}"#, #"{"version":2,"items":[]}"#] {
         let data = Data(damaged.utf8)
         settings.defaults.set(data, forKey: ProfileStore.key)
-        let (profiles, notice) = store.load(hardware: .fixture, now: Date(timeIntervalSince1970: Double(damaged.count)))
+        let loaded = store.load(hardware: .fixture, now: Date(timeIntervalSince1970: Double(damaged.count)))
+        let (profiles, notice) = (loaded.profiles, loaded.notice)
         guard case let .damaged(nil, key) = notice else {
             Issue.record("Expected a notice for \(damaged)")
             continue
@@ -95,15 +98,50 @@ private let previewData = Data(#"""
     json["items"] = items
     let damaged = try JSONSerialization.data(withJSONObject: json)
     settings.defaults.set(damaged, forKey: ProfileStore.key)
-    let (profiles, notice) = store.load(hardware: .fixture)
+    let loaded = store.load(hardware: .fixture)
+    let (profiles, notice) = (loaded.profiles, loaded.notice)
     #expect(profiles.items.map(\.name) == ["Untitled", "Second"])
-    guard case let .damaged(1, key) = notice else {
+    // The profile in use is the one that's gone.
+    #expect(!loaded.isSafeToStart)
+    guard case let .unselected(1, key) = notice else {
         Issue.record("Expected one lost profile")
         return
     }
     #expect(settings.defaults.data(forKey: key) == damaged)
-    // The profile that was selected is the one that's gone.
     #expect(profiles.current.name == "Untitled")
+}
+
+@MainActor
+@Test func recoveryNeverStartsAProfileTheUserDidNotChoose() throws {
+    let settings = TemporaryDefaults()
+    let store = ProfileStore(defaults: settings.defaults, preview: nil)
+    var library = Profiles.demo(hardware: .fixture)
+    #expect(library.mix.usesMicrophone)
+    library.create("Quiet", copyCurrent: false)
+    store.save(library)
+    let saved = try #require(settings.defaults.data(forKey: ProfileStore.key))
+    var json = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+    json["selected"] = "nonsense"
+    try settings.defaults.set(JSONSerialization.data(withJSONObject: json), forKey: ProfileStore.key)
+    func launch() -> MixerModel {
+        MixerModel(store: store, readHardware: { .fixture }, center: NotificationCenter())
+    }
+    let model = launch()
+    #expect(model.profiles.items.count == 2 && !model.isMixing)
+    #expect(model.notices.first?.actions.map(\.title) == ["Save a copy…", "OK"])
+    // Nor the next time.
+    #expect(!launch().isMixing)
+}
+
+@Test func longNamesStillReachTheDriver() {
+    var library = Profiles.demo(hardware: .fixture)
+    let long = String(repeating: "🎙️ Podcast ", count: 40)
+    library.mix.configureVirtual(.virtual("a"), name: long)
+    library.rename(long)
+    library.create("Second", copyCurrent: false)
+    library.mix.configureVirtual(.virtual("b"), name: long)
+    #expect(library.endpoints.count == 3)
+    #expect(library.endpoints.allSatisfy { $0.name.utf16.count <= 128 && !$0.name.isEmpty })
 }
 
 @Test func virtualMicrophonesOutliveProfileSwitches() {

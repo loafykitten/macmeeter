@@ -79,7 +79,7 @@ import Testing
     #expect(rig.mac.players.isEmpty)
 }
 
-@Test func tapThatGoesSilentIsRebuiltButNotForever() {
+@Test func tapThatGoesSilentIsReplacedAndHeardAgain() {
     let rig = Rig()
     rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
     rig.run(35)
@@ -87,11 +87,119 @@ import Testing
     rig.mac.tapsAreStuck = true
     rig.run(7)
     #expect(rig.mac.log.isEmpty)
+    rig.mac.tapsAreStuck = false
+    rig.mac.stopHearing()
+    rig.run(5)
+    #expect(rig.mac.log == ["tap [10] muting: true"])
+    #expect(!rig.mac.playsDirectly(10))
+    #expect(rig.hears(desk, 1000, at: 0.5))
+}
+
+@Test func silentAppIsNotRebuiltForeverAndCanBeRetried() {
+    let rig = Rig()
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.run(35)
+    rig.mac.forget()
+    rig.mac.tapsAreStuck = true
     rig.run(120)
     #expect(rig.mac.log.count { $0.hasPrefix("tap") } == 3)
+    // It was heard before, so this is most likely a pause. It stays off its own output, and the user is told.
     #expect(!rig.mac.playsDirectly(10))
+    #expect(rig.engine.status.sources["music"] == .quiet)
     rig.mac.tapsAreStuck = false
+    rig.engine.retry()
+    rig.run(3)
+    #expect(rig.engine.status.sources["music"] == .running)
+    #expect(rig.hears(desk, 1000, at: 0.5))
+}
+
+@Test func appWhoseTapNeverWorksIsGivenItsSoundBack() {
+    let rig = Rig()
+    let both = RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])])
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.run(2)
+    rig.mac.tapsAreStuck = true
+    rig.engine.apply(both)
+    // Capture works for one app, so the next is muted at once.
+    #expect(!rig.mac.playsDirectly(20))
     rig.run(10)
+    #expect(rig.mac.playsDirectly(20) && rig.engine.status.sources["chat"] == .waiting)
+    // When it can be heard after all, it is taken over.
+    rig.mac.tapsAreStuck = false
+    rig.run(3)
+    #expect(!rig.mac.playsDirectly(20) && rig.engine.status.sources["chat"] == .running)
+    #expect(rig.hears(desk, 1500, at: 0.5))
+}
+
+@Test func losingPermissionLetsEveryAppPlay() {
+    let rig = Rig()
+    rig.mac.captureAllowed = true
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.run(3)
+    #expect(!rig.mac.playsDirectly(10))
+    rig.mac.captureAllowed = false
+    rig.mac.captureWorks = false
+    rig.run(2)
+    #expect(rig.mac.log.last == "tap [10] muting: false")
+    #expect(rig.mac.playsDirectly(10) && rig.engine.status.sources["music"] == .noSignal)
+    rig.mac.captureAllowed = true
+    rig.mac.captureWorks = true
+    rig.run(3)
+    #expect(!rig.mac.playsDirectly(10) && rig.hears(desk, 1000, at: 0.5))
+}
+
+/// Both mixes are silent, one because the source is muted and the other because the output is.
+@Test func swappingWhichMuteIsOnNeverLetsSoundThrough() throws {
+    let rig = Rig()
+    rig.mac.inputDevices["mic"]?.signal = { _, _ in 1 }
+    let mutedOutput = RoutePlan(sources: [input("mic")], outputs: [output(stream, gain: 0, ["mic": 1])])
+    let mutedSource = RoutePlan(sources: [input("mic")], outputs: [output(stream, gain: 1, ["mic": 0])])
+    rig.engine.apply(mutedOutput)
+    rig.run(2)
+    rig.mac.forget()
+    for plan in [mutedSource, mutedOutput, mutedSource, mutedOutput] {
+        rig.engine.apply(plan)
+        rig.run(0.0137)
+    }
+    rig.run(1)
+    #expect(try #require(rig.mac.players[stream]?.left.count) > 48000)
+    #expect(try peak(#require(rig.mac.players[stream]?.left)) == 0)
+}
+
+@Test func revokedSendsAreSilentBeforeAnythingSlowHappens() {
+    let rig = Rig()
+    rig.mac.inputDevices["mic"]?.signal = { _, _ in 0.5 }
+    rig.engine.apply(RoutePlan(
+        sources: [input("mic")],
+        outputs: [output(desk, ["mic": 1]), output(stream, ["mic": 1])]
+    ))
+    rig.run(2)
+    rig.mac.forget()
+    // The new profile keeps the microphone on one output only, and adds an app that takes a second to open.
+    rig.mac.whileOpeningTap = { rig.mac.wait(1) }
+    rig.engine.apply(RoutePlan(sources: [input("mic"), app("music")],
+                               outputs: [output(desk, ["mic": 1]), output(stream, ["music": 0])]))
+    let after = rig.mac.players[stream]!.left.dropFirst(48000 / 50)
+    #expect(after.count > 40000 && peak(after) == 0)
+}
+
+@Test func changingLatencyKeepsAppsMuted() throws {
+    let rig = Rig()
+    rig.engine.apply(RoutePlan(sources: [app("music"), input("mic")], outputs: [output(desk, ["music": 1, "mic": 1])]))
+    rig.run(3)
+    let before = try #require(rig.engine.statistics(output: desk)?.sends[0].delay)
+    for frames in [128, 1024, 512] {
+        rig.mac.forget()
+        rig.engine.setBufferFrames(frames)
+        #expect(!rig.mac.playsDirectly(10))
+        rig.run(2)
+        // Nothing was closed or reopened, and the change made no click.
+        #expect(rig.mac.log.isEmpty)
+        #expect(try largestStep(#require(rig.mac.players[desk]?.left)) < 0.1)
+        #expect(rig.hears(desk, 1000, at: 0.5) && rig.hears(desk, 400, at: 0.5))
+        let send = try #require(rig.engine.statistics(output: desk)?.sends[0])
+        #expect(send.dropouts == 0 && (frames < 512) == (send.delay < before - 0.005))
+    }
 }
 
 @Test func quietAppsAreLeftAlone() {
@@ -129,7 +237,8 @@ import Testing
     rig.run(3)
     rig.mac.forget()
     rig.engine.reset()
-    #expect(rig.mac.log.contains("tap [10] muting: false"))
+    // It was allowed to capture a moment ago, so the app stays off its own output.
+    #expect(rig.mac.log.contains("tap [10] muting: true"))
     rig.run(3)
     #expect(rig.hears(desk, 1000, at: 0.5))
 }

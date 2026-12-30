@@ -9,6 +9,7 @@ struct MixerView: View {
         let profiles = Binding(get: { model.profiles }, set: { model.profiles = $0 })
         MixerPanel(model: model, profiles: profiles, mix: profiles.mix)
             .environment(\.meterStore, model.meters)
+            .environment(model)
             .onDisappear { model.saveNow() }
     }
 }

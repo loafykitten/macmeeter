@@ -27,7 +27,12 @@ struct mm_capture {
     // Each channel holds MM_HISTORY frames, then repeats the first MM_MAX_TAPS, so any filter window is contiguous.
     float *samples[2];
 
+    /// Frames ready to read, and frames written once the callback in progress ends. History older than
+    /// `reserved - MM_HISTORY` may already be changing, so readers check it again after they copy.
     _Alignas(128) _Atomic uint64_t written;
+    _Atomic uint64_t reserved;
+    /// The first frame since the source last stopped. Nothing before it belongs to what plays now.
+    _Atomic uint64_t fresh_from;
     // A sequence lock. The writer never waits. A reader that loses the race keeps its last copy.
     _Atomic uint32_t sequence;
     _Atomic uint64_t clock_position;
@@ -38,6 +43,7 @@ struct mm_capture {
 
     // Writer only.
     _Alignas(128) double next_sample_time;
+    uint64_t last_callback;
     double lateness;
 
     _Alignas(128) _Atomic float peak;
@@ -48,6 +54,12 @@ struct mm_capture {
 };
 
 bool mm_capture_clock(const mm_capture *capture, mm_clock *clock);
+
+/// Whether frames from `first` on were still intact after a reader finished with them.
+static inline bool mm_capture_kept(const mm_capture *capture, uint64_t first) {
+    atomic_thread_fence(memory_order_acquire);
+    return atomic_load_explicit(&capture->reserved, memory_order_relaxed) - first <= MM_HISTORY;
+}
 
 // MARK: Filter
 

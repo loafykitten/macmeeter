@@ -70,8 +70,9 @@ import Testing
     #expect(!library.mix.session.captureAllowed)
     library.select(library.items[1].id)
     store.save(library)
-    var (restored, notice) = store.load(hardware: .fixture)
-    #expect(notice == nil)
+    let loaded = store.load(hardware: .fixture)
+    #expect(loaded.notice == nil && loaded.isSafeToStart)
+    var restored = loaded.profiles
     #expect(restored.selected == library.selected)
     #expect(restored.mix.session == Session())
     #expect(restored.mix.virtualBuses == [.virtualMic, second])

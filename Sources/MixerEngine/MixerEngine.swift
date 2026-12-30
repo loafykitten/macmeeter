@@ -16,8 +16,9 @@ package final class MixerEngine {
     var sources: [String: SourceRuntime] = [:]
     var outputs: [RoutePlan.Destination: OutputRuntime] = [:]
 
-    /// Whether any tap has delivered sound. Until one has, a denied permission would look the same as a quiet app,
-    /// so taps listen without muting and their routes stay silent. A refusal then leaves apps playing normally.
+    /// Whether any tap has delivered sound, and capture hasn't been denied since. Until then a denied permission would
+    /// look the same as a quiet app, so taps listen without muting and their routes stay silent. A refusal then
+    /// leaves apps playing normally.
     var captureProven = false
     var reconciledAt = -Double.infinity
 
@@ -43,7 +44,7 @@ package final class MixerEngine {
         reconcile()
     }
 
-    /// Devices or processes came or went, or the user asked to try again.
+    /// Devices or processes came or went.
     package func refresh() {
         for runtime in outputs.values {
             runtime.retry.tryNow()
@@ -54,33 +55,57 @@ package final class MixerEngine {
         reconcile()
     }
 
+    /// The user asked to try again, so give everything that had been given up on another chance.
+    package func retry() {
+        for runtime in sources.values {
+            runtime.rebuilds = 0
+            runtime.rebuiltAt = -.infinity
+        }
+        refresh()
+    }
+
     /// The audio server restarted, so nothing that was open still exists.
     package func reset() {
-        captureProven = false
         let resume = isMixing
         stop()
         isMixing = resume
         reconcile()
     }
 
-    /// Watch over open routes. Call about once a second, or `tickInterval` apart.
+    /// Change how often devices call back. They stay open, so apps stay muted and only a moment is lost.
+    package func setBufferFrames(_ frames: Int) {
+        let routes = outputs.values.flatMap(\.routes)
+        routes.forEach { $0.gain = 0 }
+        waitUntil { routes.allSatisfy { mm_send_is_silent($0.send) } }
+        for unit in outputs.values.compactMap(\.unit) {
+            unit.setBufferFrames(frames)
+        }
+        for unit in sources.values.flatMap(\.captures).map(\.unit) {
+            unit.setBufferFrames(frames)
+        }
+        // Each route chooses its delay from the sizes in use when it starts again, so let the new ones settle in.
+        if !routes.isEmpty { backend.wait(0.1) }
+        connect(isMixing ? plan : RoutePlan())
+    }
+
+    /// Watch over open routes. Call every `tickInterval`.
     package func tick() {
         guard isMixing else { return }
         let now = backend.now
         observeCaptures(now: now)
-        if !captureProven {
-            captureProven = sources.values.contains { runtime in
-                runtime.isApp && runtime.captures.contains { $0.heardAt != nil }
-            }
-            if !captureProven, now - reconciledAt < 1 { return }
+        let justHeard = sources.values.contains { runtime in
+            runtime.isApp && runtime.captures.contains { !$0.isLive && $0.heardAt != nil }
         }
-        reconcile()
+        if justHeard { captureProven = true }
+        if justHeard || now - reconciledAt > 0.9 { reconcile() }
     }
 
-    /// The first sound from an app is what proves capture works, so look for it often until then.
+    /// Some app is still playing outside the mixer, and should be taken over as soon as it is heard.
     package var tickInterval: Double {
-        let waiting = !captureProven && sources.values.contains { $0.isApp && !$0.captures.isEmpty }
-        return waiting ? 0.05 : 1
+        let isListening = sources.values.contains { runtime in
+            runtime.isApp && runtime.captures.contains { !$0.isLive }
+        }
+        return isListening ? 0.05 : 1
     }
 
     package func statistics(output destination: RoutePlan
@@ -95,6 +120,11 @@ package final class MixerEngine {
         let now = backend.now
         reconciledAt = now
         let wanted = isMixing ? plan : RoutePlan()
+        restrict(to: wanted)
+        if captureProven, isMixing, backend.captureAllowed == false {
+            // Permission was taken away. Taps now deliver silence, so let the apps go.
+            captureProven = false
+        }
         let processes = isMixing ? backend.processes : []
         let useful = usefulDestinations(in: wanted, processes: processes)
         observeCaptures(now: now)
@@ -196,16 +226,11 @@ package final class MixerEngine {
                 if unit.isHealthy { fading.append { mm_output_is_silent(unit.mixer) } }
             }
             for route in runtime.routes where captures.contains(ObjectIdentifier(route.capture)) {
-                mm_send_set_gain(route.send, 0)
+                route.gain = 0
                 if unit.isHealthy { fading.append { mm_send_is_silent(route.send) } }
             }
         }
-        // A device that has stopped calling back never finishes its fade, so don't wait for long.
-        var waited = 0.0
-        while waited < 0.06, !fading.allSatisfy({ $0() }) {
-            backend.wait(0.005)
-            waited += 0.005
-        }
+        waitUntil { fading.allSatisfy { $0() } }
         // Meters read these units from another thread. Take them away first.
         publishMeters(RoutePlan())
         for (destination, runtime) in outputs {
@@ -230,7 +255,10 @@ package final class MixerEngine {
             outputs[destination] = runtime
             guard runtime.unit == nil, runtime.retry.isDue(at: now) else { continue }
             do {
-                runtime.unit = try backend.openOutput(destination)
+                let unit = try backend.openOutput(destination)
+                // Levels are set on each route. This one is only for fading out when it closes.
+                mm_output_set_gain(unit.mixer, 1)
+                runtime.unit = unit
                 runtime.callbacks = 0
                 runtime.advancedAt = now
                 runtime.retry.reset()

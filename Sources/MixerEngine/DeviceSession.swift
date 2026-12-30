@@ -23,6 +23,10 @@ final class LiveOutput: OutputUnit {
         session?.isHealthy ?? false
     }
 
+    override func setBufferFrames(_ frames: Int) {
+        session?.setBufferFrames(frames)
+    }
+
     override func close() {
         session?.stop()
         // The mixer is freed with this unit. Keep it a little longer in case a last callback is still leaving.
@@ -38,6 +42,10 @@ final class LiveCapture: CaptureUnit {
 
     override var isHealthy: Bool {
         session?.isHealthy ?? false
+    }
+
+    override func setBufferFrames(_ frames: Int) {
+        session?.setBufferFrames(frames)
     }
 
     override func close() {
@@ -99,6 +107,10 @@ final class DeviceSession {
         self.procedure = nil
     }
 
+    func setBufferFrames(_ frames: Int) {
+        device.requestBufferFrames(frames)
+    }
+
     private func use(_ streams: [Bool]?, scope: AudioObjectPropertyScope) throws {
         guard let streams, !streams.isEmpty, !streams.allSatisfy(\.self), let procedure else { return }
         // A C struct that ends in one flag per stream.
@@ -156,5 +168,13 @@ final class DeviceSession {
 
     private func check(_ status: OSStatus) throws {
         if status != noErr { throw AudioHardwareError(status) }
+    }
+}
+
+extension AudioHardwareDevice {
+    /// Best effort. The mixer adapts to whatever size the device ends up using.
+    func requestBufferFrames(_ frames: Int) {
+        guard let range = try? bufferFrameSizeRange else { return }
+        try? setBufferFrameSize(Int(min(max(Double(frames), range.mMinimum), range.mMaximum)))
     }
 }

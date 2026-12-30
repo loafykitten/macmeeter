@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 /// What the app needs from the audio engine. Tests record these calls instead of making sound.
 protocol EngineControl: AnyObject, Sendable {
-    func apply(_ plan: RoutePlan?, endpoints: [Endpoint])
+    func apply(_ plan: RoutePlan?, endpoints: [Endpoint]?)
     func retry()
     func setBufferFrames(_ frames: Int)
     func shutDown(timeout: Double)
@@ -42,6 +42,7 @@ final class MixerModel {
     @ObservationIgnored private let readHardware: () throws -> Hardware
     @ObservationIgnored private var applied: (plan: RoutePlan?, endpoints: [Endpoint])?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var hardwareTask: Task<Void, Never>?
     @ObservationIgnored private var askingForMicrophone = false
 
     private var stored: Profiles
@@ -76,11 +77,11 @@ final class MixerModel {
         isDemo = demo
         let hardware = (try? readHardware()) ?? Hardware()
         let isNew = store.defaults.data(forKey: ProfileStore.key) == nil
-        if demo, isNew {
-            stored = .demo(hardware: hardware)
-        } else {
-            (stored, notice) = store.load(hardware: hardware)
-        }
+        let loaded = demo && isNew ? .init(profiles: .demo(hardware: hardware)) : store.load(hardware: hardware)
+        stored = loaded.profiles
+        notice = loaded.notice
+        // Remembered, so relaunching doesn't start a profile the user never chose.
+        if !loaded.isSafeToStart { store.defaults.set(false, forKey: Self.mixingKey) }
         saver = ProfileSaver(store: store, center: center)
         defaults = store.defaults
         self.readHardware = readHardware
@@ -108,11 +109,7 @@ final class MixerModel {
     /// Follow devices and apps as they come and go.
     func watch() {
         guard tasks.isEmpty else { return }
-        tasks.append(Task { [weak self] in
-            for await _ in Hardware.changes() {
-                self?.refreshDevices()
-            }
-        })
+        watchHardware()
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             tasks.append(Task { [weak self] in
@@ -127,6 +124,15 @@ final class MixerModel {
                 self?.engine?.retry()
             }
         })
+    }
+
+    private func watchHardware() {
+        hardwareTask?.cancel()
+        hardwareTask = Task { [weak self] in
+            for await _ in Hardware.changes() {
+                self?.refreshDevices()
+            }
+        }
     }
 
     func saveNow() {
@@ -202,8 +208,14 @@ final class MixerModel {
 
     /// Show what the engine says without treating it as an edit.
     func receive(_ new: LiveEngine.Report) {
+        let serverRestarted = new.serverRestarts != (report?.serverRestarts ?? 0)
         report = new
         showReport()
+        if serverRestarted {
+            // Listeners don't survive the audio server restarting, and devices may have changed meanwhile.
+            if hardwareTask != nil { watchHardware() }
+            refreshDevices()
+        }
     }
 
     private func showReport() {

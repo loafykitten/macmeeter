@@ -31,6 +31,7 @@ let package = Package(
         .testTarget(name: "MixerKernelTests", dependencies: ["MixerKernel", "AudioSimulation"]),
         .testTarget(name: "MixerEngineTests", dependencies: ["MixerEngine", "AudioSimulation"]),
         .testTarget(name: "VirtualAudioDriverTests", dependencies: ["VirtualAudioDriver"]),
+        .testTarget(name: "RoutingProbeTests", dependencies: ["RoutingProbe"]),
         .testTarget(name: "MacMeeterTests", dependencies: ["MacMeeter"])
     ]
 )

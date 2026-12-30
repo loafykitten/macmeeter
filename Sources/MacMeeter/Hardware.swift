@@ -15,11 +15,12 @@ struct Hardware: Equatable {
     /// What each input device calls its channels, by device UID. An empty name means it doesn't say.
     var channelNames: [String: [String]] = [:]
 
-    /// A sensible first choice of channels. Interfaces with separate inputs start on the first one, because stereo
-    /// would put a microphone in one ear. Loopback channels carry the computer's own sound, so never start there.
+    /// A sensible first choice of channels, or nil if the user has to choose. Interfaces with separate inputs start on
+    /// the first one, because stereo would put a microphone in one ear. Loopback channels carry the computer's own
+    /// sound, so those are never chosen for the user.
     func usualChannels(of device: Device) -> InputChannels? {
-        guard let names = channelNames[device.id], !names.isEmpty else { return nil }
-        let first = names.firstIndex { !Self.isLoopback($0) } ?? 0
+        guard let names = channelNames[device.id],
+              let first = names.firstIndex(where: { !Self.isLoopback($0) }) else { return nil }
         guard names.count == 2, first == 0, !Self.isLoopback(names[1]) else { return .mono(first) }
         let isPair = names.allSatisfy { $0.isEmpty || Int($0) != nil } ||
             (names[0].localizedCaseInsensitiveContains("left") && names[1].localizedCaseInsensitiveContains("right"))

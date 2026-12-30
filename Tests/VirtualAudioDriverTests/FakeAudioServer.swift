@@ -198,17 +198,24 @@ struct TestEndpoint {
 }
 
 struct TestClient {
+    /// Tests count from here. The server always writes ahead of now, and what is behind a new feed is off limits.
+    static let origin = 96000
+
     let driver: Driver
     let device: AudioObjectID
     let id: UInt32
 
     func add(process: pid_t, bundle: String?) {
+        #expect(register(process: process, bundle: bundle) == noErr)
+    }
+
+    func register(process: pid_t, bundle: String?) -> OSStatus {
         var info = AudioServerPlugInClientInfo(
             mClientID: id, mProcessID: process, mIsNativeEndian: true,
             mBundleID: bundle.map { Unmanaged.passRetained($0 as CFString) }
         )
-        #expect(driver.interface.AddDeviceClient(driver.reference, device, &info) == noErr)
-        info.mBundleID?.release()
+        defer { info.mBundleID?.release() }
+        return driver.interface.AddDeviceClient(driver.reference, device, &info)
     }
 
     func stop() {
@@ -225,7 +232,7 @@ struct TestClient {
     func write(at time: Int, _ value: (Int) -> Float) {
         var samples = (0 ..< 512).flatMap { index in [value(time + index), value(time + index)] }
         var cycle = AudioServerPlugInIOCycleInfo()
-        cycle.mOutputTime.mSampleTime = Double(time)
+        cycle.mOutputTime.mSampleTime = Double(Self.origin + time)
         _ = driver.interface.DoIOOperation(driver.reference, device, device + 1, id,
                                            AudioServerPlugInIOOperation.writeMix.rawValue, 512, &cycle, &samples, nil)
     }
@@ -234,7 +241,7 @@ struct TestClient {
     func read(at time: Int) -> [Float] {
         var samples = [Float](repeating: 9, count: 1024)
         var cycle = AudioServerPlugInIOCycleInfo()
-        cycle.mInputTime.mSampleTime = Double(time)
+        cycle.mInputTime.mSampleTime = Double(Self.origin + time)
         _ = driver.interface.DoIOOperation(driver.reference, device, device + 1, id,
                                            AudioServerPlugInIOOperation.readInput.rawValue, 512, &cycle, &samples, nil)
         return stride(from: 0, to: 1024, by: 2).map { samples[$0] }

@@ -2,6 +2,16 @@ import Foundation
 import MixerKernel
 
 extension MixerEngine {
+    /// Turn down or silence whatever the new plan allows less of, before doing anything that could take time.
+    func restrict(to wanted: RoutePlan) {
+        for (destination, runtime) in outputs {
+            let output = wanted.outputs.first { $0.destination == destination }
+            for route in runtime.routes {
+                route.gain = min(route.gain, output?.gain(of: route.source) ?? 0)
+            }
+        }
+    }
+
     /// Give every open output a route from every capture its sends name, at the level the plan says.
     func connect(_ wanted: RoutePlan) {
         for output in wanted.outputs {
@@ -9,34 +19,40 @@ extension MixerEngine {
             var old = Dictionary(uniqueKeysWithValues: runtime.routes.map { (ObjectIdentifier($0.capture), $0) })
             var routes: [Route] = []
             var changed = false
+            runtime.isIncomplete = false
             for send in output.sends where !output.excluded.contains(send.source) {
                 for capture in sources[send.source]?.captures ?? [] {
                     let route: Route
                     if let existing = old.removeValue(forKey: ObjectIdentifier(capture)) {
                         route = existing
-                    } else if let new = Route(capture: capture, output: unit) {
+                    } else if let new = Route(source: send.source, capture: capture, output: unit) {
                         route = new
                         changed = true
                     } else {
+                        runtime.isIncomplete = true
                         continue
                     }
-                    mm_send_set_gain(route.send, capture.isLive ? send.gain : 0)
+                    route.gain = capture.isLive ? output.gain(of: send.source) : 0
                     routes.append(route)
                 }
             }
             if !old.isEmpty {
                 // These sends were switched off. Fade them while the rest carry on, then let them go.
-                old.values.forEach { mm_send_set_gain($0.send, 0) }
+                old.values.forEach { $0.gain = 0 }
                 setRoutes(routes + old.values, on: runtime)
-                var waited = 0.0
-                while waited < 0.06, !old.values.allSatisfy({ mm_send_is_silent($0.send) }) {
-                    backend.wait(0.005)
-                    waited += 0.005
-                }
+                waitUntil { old.values.allSatisfy { mm_send_is_silent($0.send) } }
                 changed = true
             }
             if changed { setRoutes(routes, on: runtime) }
-            mm_output_set_gain(unit.mixer, output.gain)
+        }
+    }
+
+    /// Give fades time to finish. A device that has stopped calling back never does, so don't wait for long.
+    func waitUntil(_ isDone: () -> Bool) {
+        var waited = 0.0
+        while waited < 0.06, !isDone() {
+            backend.wait(0.005)
+            waited += 0.005
         }
     }
 
@@ -49,7 +65,7 @@ extension MixerEngine {
         // Returns once the audio thread has let go of the old set, so the old routes can be freed.
         let accepted = sends
             .withUnsafeBufferPointer { mm_output_set_sends(unit.mixer, $0.baseAddress, UInt32($0.count)) }
-        if accepted { runtime.routes = routes }
+        if accepted { runtime.routes = routes } else { runtime.isIncomplete = true }
     }
 
     func publishMeters(_ wanted: RoutePlan) {
@@ -69,6 +85,7 @@ extension MixerEngine {
         guard isUseful else { return .idle }
         guard let runtime = outputs[destination] else { return .disconnected }
         if let message = runtime.retry.message { return .failed(message) }
+        if runtime.isIncomplete { return .failed("Some of its sources couldn’t be connected.") }
         return runtime.unit == nil ? .disconnected : .running
     }
 }

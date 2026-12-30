@@ -48,28 +48,49 @@ extension MixerEngine {
         let isPlaying = processes.contains(where: \.isPlaying)
         runtime.playingSince = isPlaying ? runtime.playingSince ?? now : nil
 
+        let isLive = shouldMute(runtime, now: now)
         // A tap can't change which processes it covers, so each new one gets its own.
         let ids = Set(processes.map(\.id))
-        let current = runtime.captures.filter { $0.isLive == captureProven }
+        let current = runtime.captures.filter { $0.isLive == isLive }
         let covered = current.reduce(into: Set()) { $0.formUnion($1.processes) }
         let stuck = stuckCaptures(of: runtime, now: now)
         let replacing = stuck.reduce(into: Set()) { $0.formUnion($1.processes) }
         let opening = ids.subtracting(covered).union(replacing.intersection(ids))
         if !opening.isEmpty, runtime.retry.isDue(at: now) {
-            openTap(on: opening, for: runtime, replacing: stuck, now: now)
+            openTap(on: opening, for: runtime, muting: isLive, replacing: stuck, now: now)
         }
         runtime.state = appState(of: runtime, now: now)
     }
 
-    private func openTap(on processes: Set<AudioObjectID>, for runtime: SourceRuntime, replacing stuck: [Capture],
-                         now: Double) {
+    /// Whether to take an app's own playback away. Only when nothing suggests that it would then be lost.
+    private func shouldMute(_ runtime: SourceRuntime, now: Double) -> Bool {
+        if runtime.captures.contains(where: { $0.heardAt != nil }) {
+            runtime.isProven = true
+            runtime.listensOnly = false
+        }
+        guard captureProven else {
+            runtime.isProven = false
+            runtime.listensOnly = false
+            return false
+        }
+        if !runtime.isProven, let playingSince = runtime.playingSince,
+           let openedAt = runtime.captures.filter(\.isLive).map(\.openedAt).min(),
+           now - max(playingSince, openedAt) > 8 {
+            // Never heard, although it says it is playing. Its tap may not work, and muting it could lose it for good.
+            runtime.listensOnly = true
+        }
+        return !runtime.listensOnly
+    }
+
+    private func openTap(on processes: Set<AudioObjectID>, for runtime: SourceRuntime, muting: Bool,
+                         replacing stuck: [Capture], now: Double) {
         do {
-            let unit = try backend.openTap(on: processes, muting: captureProven)
+            let unit = try backend.openTap(on: processes, muting: muting)
             runtime.retry.reset()
             let old = runtime.captures.filter { capture in
-                stuck.contains { $0 === capture } || capture.isLive != captureProven
+                stuck.contains { $0 === capture } || capture.isLive != muting
             }
-            runtime.captures.append(Capture(unit: unit, processes: processes, isLive: captureProven, now: now))
+            runtime.captures.append(Capture(unit: unit, processes: processes, isLive: muting, now: now))
             if !old.isEmpty {
                 // The new tap is open before the old one closes, so the app is never heard twice or let go.
                 connect(plan)
@@ -89,7 +110,7 @@ extension MixerEngine {
 
     private func appState(of runtime: SourceRuntime, now: Double) -> EngineStatus.SourceState {
         if let message = runtime.retry.message { return .failed(message) }
-        if captureProven { return .running }
+        if captureProven { return runtime.listensOnly ? .waiting : isQuiet(runtime, now: now) ? .quiet : .running }
         if let allowed = backend.captureAllowed { return allowed ? .waiting : .noSignal }
         // macOS won't say. An app that has been playing for a while without a sound arriving is the only clue.
         guard let playingSince = runtime.playingSince,
@@ -103,14 +124,23 @@ extension MixerEngine {
         for capture in runtime.captures where capture.heardAt.map({ $0 > runtime.rebuiltAt }) == true {
             runtime.rebuilds = 0
         }
-        let mayRebuild = runtime.rebuilds < 3 && now - runtime.rebuiltAt > 30
+        let mayRebuild = runtime.rebuilds < 3 && now - runtime.rebuiltAt > 10
         return runtime.captures.filter { capture in
             if !capture.unit.isHealthy { return true }
             if now - capture.advancedAt > 3, now - capture.openedAt > 3 { return mayRebuild }
-            guard mayRebuild, let playingSince = runtime.playingSince, capture.isLive else { return false }
-            guard let heardAt = capture.heardAt ?? (runtime.rebuilds > 0 ? capture.openedAt : nil) else { return false }
-            return now - max(heardAt, playingSince) > 8
+            return mayRebuild && capture.isLive && isSilent(capture, runtime, now: now)
         }
+    }
+
+    /// Nothing has arrived for a while from an app that was heard before and says it is playing.
+    private func isSilent(_ capture: Capture, _ runtime: SourceRuntime, now: Double) -> Bool {
+        guard runtime.isProven, let playingSince = runtime.playingSince else { return false }
+        return now - max(capture.heardAt ?? capture.openedAt, playingSince) > 8
+    }
+
+    /// New taps didn't bring the sound back, so the app is probably just quiet.
+    private func isQuiet(_ runtime: SourceRuntime, now: Double) -> Bool {
+        runtime.rebuilds >= 3 && runtime.captures.allSatisfy { isSilent($0, runtime, now: now) }
     }
 
     private func openInput(

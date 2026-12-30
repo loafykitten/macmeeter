@@ -9,7 +9,7 @@ scripts/live-test.sh list
 scripts/live-test.sh run --first UID --second UID --minutes 60
 ```
 
-It plays three tones 60 dB below full scale and captures only its own test apps. It covers levels, muting, pausing, relaunching, an hour's drift and dropouts, CPU, quitting, force quitting, and an app that isn't managed.
+It plays three tones 60 dB below full scale and captures only its own test apps. It covers levels, muting, pausing, relaunching, CPU, quitting, force quitting, and an app that isn't managed. For the whole run it checks every sample on both channels for gaps, clicks and level.
 
 ## Routing
 

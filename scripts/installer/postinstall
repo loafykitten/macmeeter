@@ -1,4 +1,5 @@
 #!/bin/bash
 # The audio server only looks for drivers when it starts. It restarts itself, and sound stops for a moment.
-/usr/bin/killall -9 coreaudiod
+# $3 is the disk being installed to. Another disk's driver is no business of the running system.
+[[ "${3:-/}" == / ]] && /usr/bin/killall -9 coreaudiod
 exit 0

@@ -41,6 +41,11 @@ final class SourceRuntime {
     var state = EngineStatus.SourceState.idle
     var retry = Retry()
     var playingSince: Double?
+    /// Whether this app has been heard through any tap. Permission and a working tap are then beyond doubt.
+    var isProven = false
+    /// Its first tap delivered nothing while the app said it was playing. Let the app play normally, and take over
+    /// once it is heard.
+    var listensOnly = false
     var rebuilds = 0
     var rebuiltAt = -Double.infinity
 
@@ -55,12 +60,19 @@ final class SourceRuntime {
 
 /// One capture feeding one output.
 final class Route {
+    let source: String
     let capture: Capture
     let send: OpaquePointer
+    /// The whole way from source to device: the send's level times the output's. Ramping one number means that
+    /// swapping which of the two is muted can't let a moment of sound through.
+    var gain: Float = 0 {
+        didSet { mm_send_set_gain(send, gain) }
+    }
 
-    init?(capture: Capture, output: OutputUnit) {
+    init?(source: String, capture: Capture, output: OutputUnit) {
         guard let send = mm_send_create(capture.unit.capture, mm_output_sample_rate(output.mixer))
         else { return nil }
+        self.source = source
         self.capture = capture
         self.send = send
     }
@@ -74,6 +86,8 @@ final class OutputRuntime {
     var unit: OutputUnit?
     var routes: [Route] = []
     var retry = Retry()
+    /// Set when some route couldn't be made, so its source would be missing here.
+    var isIncomplete = false
     var callbacks: UInt64 = 0
     var advancedAt = 0.0
 }

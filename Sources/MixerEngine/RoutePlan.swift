@@ -51,6 +51,12 @@ package struct RoutePlan: Equatable {
             self.excluded = excluded
             self.sends = sends
         }
+
+        /// How loud a source should be on this output, from its send and the output's own level.
+        func gain(of source: String) -> Float {
+            guard !excluded.contains(source), let send = sends.first(where: { $0.source == source }) else { return 0 }
+            return send.gain * gain
+        }
     }
 
     package let sources: [Source]
@@ -116,6 +122,8 @@ package struct EngineStatus: Equatable {
         case waiting
         /// The app says it is playing, but only silence arrives. macOS gives no other sign of a denied permission.
         case noSignal
+        /// The app says it is playing, but has been silent for a while, even through new taps.
+        case quiet
         case notRunning
         case severalCopies(Int)
         case disconnected

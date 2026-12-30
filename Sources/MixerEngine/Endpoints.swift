@@ -9,7 +9,7 @@ package struct Endpoint: Hashable {
 
     package init(id: String, name: String) {
         self.id = id
-        self.name = name
+        self.name = name.fitting(Int(MM_ENDPOINT_NAME_LIMIT))
     }
 }
 
@@ -66,5 +66,20 @@ package enum VirtualAudio {
         var size = UInt32(MemoryLayout<Unmanaged<Value>?>.size)
         guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr else { return nil }
         return value?.takeRetainedValue()
+    }
+}
+
+private extension String {
+    /// Shortened to at most `limit` UTF-16 units, which is how the driver counts, without splitting a character.
+    func fitting(_ limit: Int) -> String {
+        guard utf16.count > limit else { return self }
+        var result = ""
+        var length = 1
+        for character in self {
+            length += character.utf16.count
+            if length > limit { break }
+            result.append(character)
+        }
+        return result + "…"
     }
 }

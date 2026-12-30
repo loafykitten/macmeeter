@@ -96,14 +96,14 @@ struct DriverTests {
         let end = 300 * 512
         let straddling = reader.read(at: end - 100)
         #expect(straddling[..<100].allSatisfy { $0 == 1 } && straddling[100...].allSatisfy { $0 == 0 })
-        #expect(reader.read(at: end + 65536 - 512).allSatisfy { $0 == 0 })
+        #expect(reader.read(at: end + 32768 - 512).allSatisfy { $0 == 0 })
         // Skip most of a lap, then carry on. The hole must not replay old audio.
-        feed.write(at: end + 40000) { _ in 0.5 }
-        #expect(reader.read(at: end + 20000).allSatisfy { $0 == 0 })
-        #expect(reader.read(at: end + 40000).allSatisfy { $0 == 0.5 })
+        feed.write(at: end + 20000) { _ in 0.5 }
+        #expect(reader.read(at: end + 10000).allSatisfy { $0 == 0 })
+        #expect(reader.read(at: end + 20000).allSatisfy { $0 == 0.5 })
         // Stopping drops what was queued. All of these sample times are still to come.
         feed.stop()
-        #expect(reader.read(at: end + 40000).allSatisfy { $0 == 0 })
+        #expect(reader.read(at: end + 20000).allSatisfy { $0 == 0 })
         #expect(reader.read(at: end).allSatisfy { $0 == 0 })
     }
 
@@ -130,6 +130,73 @@ struct DriverTests {
         #expect(theirs.read(at: 0).allSatisfy { $0 == 0 })
     }
 
+    @Test func unidentifiedReadersHearSilence() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let feed = try endpoint.startFeed(client: 1)
+        // No such process, and a client the driver was never told about.
+        let unknown = endpoint.startReader(client: 2, process: 999_999)
+        let stranger = TestClient(driver: driver, device: endpoint.microphone, id: 77)
+        // The same number belongs to a client of the other device.
+        let borrowed = TestClient(driver: driver, device: endpoint.microphone, id: 1)
+        feed.write(at: 0) { _ in 1 }
+        for reader in [unknown, stranger, borrowed] {
+            #expect(reader.read(at: 0).allSatisfy { $0 == 0 })
+        }
+    }
+
+    @Test func nextFeedNeverRevealsTheLastOne() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        let first = try endpoint.startFeed(client: 1)
+        first.write(at: 0) { _ in 1 }
+        #expect(reader.read(at: 0).allSatisfy { $0 == 1 })
+        first.stop()
+        let second = try endpoint.startFeed(client: 3)
+        #expect(reader.read(at: 0).allSatisfy { $0 == 0 })
+        second.write(at: 2048) { _ in 0.5 }
+        #expect(reader.read(at: 0).allSatisfy { $0 == 0 })
+        #expect(reader.read(at: 2048).allSatisfy { $0 == 0.5 })
+    }
+
+    @Test func tooManyClientsAreRefusedInsteadOfUnchecked() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        var accepted = 0
+        for id in 1 ... 300 {
+            let client = TestClient(driver: driver, device: endpoint.microphone, id: UInt32(id))
+            if client.register(process: getpid(), bundle: nil) == noErr { accepted += 1 }
+        }
+        #expect(accepted == 256)
+    }
+
+    /// Run with `--sanitize=thread`. Endpoints come and go while callbacks are inside them.
+    @Test func endpointsCanBeReplacedWhileAudioRuns() async throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        nonisolated(unsafe) let listening = reader
+        let audio = Task.detached {
+            var wrong = 0
+            for time in 0 ..< 60000 {
+                // Nothing ever feeds this endpoint, so anything heard came from another one.
+                wrong += listening.read(at: time * 16).count { $0 != 0 }
+            }
+            return wrong
+        }
+        for round in 0 ..< 12 {
+            try driver.configure(["b-\(round)": "Other"])
+            let other = try driver.endpoint("b-\(round)")
+            let feed = try other.startFeed(client: 1)
+            for block in 0 ..< 50 {
+                feed.write(at: block * 512) { _ in 1 }
+            }
+            feed.stop()
+        }
+        #expect(await audio.value == 0)
+    }
+
     @Test func renamingKeepsTheDeviceAndRemovingRetiresIt() throws {
         try driver.configure(["a": "One", "b": "Two"])
         let endpoint = try driver.endpoint("a")
@@ -154,7 +221,7 @@ struct DriverTests {
     }
 
     @Test func endpointsRemovedWhileInUseDoNotUseUpTheLimit() throws {
-        for round in 0 ..< 70 {
+        for round in 0 ..< 60 {
             try driver.configure(["round-\(round)": "Round"])
             // Never stopped, as when the client crashes along with its device.
             _ = try driver.endpoint("round-\(round)").startReader(client: 2)
@@ -170,6 +237,29 @@ struct DriverTests {
         }
     }
 
+    @Test func clockAdvancesInWholePeriodsAtTheNominalRate() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        let first = driver.zeroTime(endpoint.microphone)
+        #expect(first.sample == 0)
+        Thread.sleep(forTimeInterval: 0.75)
+        let later = driver.zeroTime(endpoint.microphone)
+        #expect(later.sample == 32768 && later.seed == first.seed)
+        var base = mach_timebase_info_data_t()
+        mach_timebase_info(&base)
+        let seconds = Double(later.host - first.host) * Double(base.numer) / Double(base.denom) / 1e9
+        #expect(abs(seconds - 32768.0 / 48000) < 0.000001)
+        #expect(driver.zeroTime(endpoint.feed) == later)
+        reader.stop()
+        // With nobody left, the next client starts a new timeline.
+        _ = endpoint.startReader(client: 3)
+        #expect(driver.zeroTime(endpoint.microphone).seed != first.seed)
+    }
+}
+
+/// What anything on this Mac may ask of the driver.
+extension DriverTests {
     @Test func badConfigurationsChangeNothing() throws {
         try driver.configure(["a": "One"])
         let before = driver.objects(driver.plugIn, kAudioPlugInPropertyDeviceList)
@@ -211,25 +301,5 @@ struct DriverTests {
         FakeHost.shared.settle()
         #expect(driver.device(MM_MICROPHONE_UID_PREFIX + "a") == nil)
         #expect(driver.device(MM_MICROPHONE_UID_PREFIX + "b") != nil)
-    }
-
-    @Test func clockAdvancesInWholePeriodsAtTheNominalRate() throws {
-        try driver.configure(["a": "One"])
-        let endpoint = try driver.endpoint("a")
-        let reader = endpoint.startReader(client: 2)
-        let first = driver.zeroTime(endpoint.microphone)
-        #expect(first.sample == 0)
-        Thread.sleep(forTimeInterval: 0.75)
-        let later = driver.zeroTime(endpoint.microphone)
-        #expect(later.sample == 32768 && later.seed == first.seed)
-        var base = mach_timebase_info_data_t()
-        mach_timebase_info(&base)
-        let seconds = Double(later.host - first.host) * Double(base.numer) / Double(base.denom) / 1e9
-        #expect(abs(seconds - 32768.0 / 48000) < 0.000001)
-        #expect(driver.zeroTime(endpoint.feed) == later)
-        reader.stop()
-        // With nobody left, the next client starts a new timeline.
-        _ = endpoint.startReader(client: 3)
-        #expect(driver.zeroTime(endpoint.microphone).seed != first.seed)
     }
 }

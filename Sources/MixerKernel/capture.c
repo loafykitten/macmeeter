@@ -6,6 +6,7 @@
 #include <string.h>
 
 #define MM_MASK (MM_HISTORY - 1)
+#define MAX_GAP (MM_HISTORY / 8)  // longest gap to fill, in frames
 
 static double ticks_per_second;
 
@@ -49,6 +50,12 @@ void mm_capture_free(mm_capture *capture) {
 }
 
 double mm_capture_sample_rate(const mm_capture *capture) { return capture->rate; }
+
+/// Say which history is about to be replaced, before replacing it.
+static void reserve(mm_capture *capture, uint64_t end) {
+    atomic_store_explicit(&capture->reserved, end, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+}
 
 /// Copy one channel into history, replacing anything that isn't a usable sample. Returns the highest level.
 static float store(float *history, uint64_t position, const float *input, uint32_t stride, uint32_t frames) {
@@ -104,20 +111,27 @@ void mm_capture_process(mm_capture *capture, const AudioBufferList *input, const
         ticks_per_frame *= time->mRateScalar;
     }
 
-    // Fill short gaps with silence, so later audio keeps its place on the clock.
+    double missing = 0;
     if (time->mFlags & kAudioTimeStampSampleTimeValid) {
-        double missing = time->mSampleTime - capture->next_sample_time;
-        if (capture->next_sample_time >= 0 && missing >= 1) {
-            mm_count(&capture->gaps, 1);
-            if (missing <= MM_HISTORY / 8) {
-                store(capture->samples[0], written, NULL, 1, (uint32_t)missing);
-                store(capture->samples[1], written, NULL, 1, (uint32_t)missing);
-                written += (uint32_t)missing;
-            }
-        }
+        if (capture->next_sample_time >= 0) missing = time->mSampleTime - capture->next_sample_time;
         capture->next_sample_time = time->mSampleTime + frames;
     }
+    double idle = capture->last_callback == 0 ? 0 : (double)(int64_t)(now - capture->last_callback) / ticks_per_frame;
+    capture->last_callback = now;
+    if (missing < 0 || missing > MAX_GAP || idle > MAX_GAP + frames) {
+        // The source stopped and came back, or its clock was reset. Keep the two stretches of audio apart.
+        mm_count(&capture->gaps, 1);
+        atomic_store_explicit(&capture->fresh_from, written, memory_order_relaxed);
+    } else if (missing >= 1) {
+        // Fill a short gap with silence, so later audio keeps its place on the clock.
+        mm_count(&capture->gaps, 1);
+        reserve(capture, written + (uint32_t)missing);
+        store(capture->samples[0], written, NULL, 1, (uint32_t)missing);
+        store(capture->samples[1], written, NULL, 1, (uint32_t)missing);
+        written += (uint32_t)missing;
+    }
 
+    reserve(capture, written + frames);
     float peak = store(capture->samples[0], written, left, capture->left.stride, frames);
     float other = store(capture->samples[1], written, right, capture->right.stride, frames);
     if (other > peak) peak = other;
@@ -205,8 +219,5 @@ bool mm_capture_read(const mm_capture *capture, uint64_t from, float *left, floa
         left[i] = capture->samples[0][index];
         right[i] = capture->samples[1][index];
     }
-    atomic_thread_fence(memory_order_acquire);
-    // The writer may have lapped the copy. Allow for the block it could be part way through.
-    written = atomic_load_explicit(&capture->written, memory_order_relaxed);
-    return written - from <= MM_HISTORY - MM_HISTORY / 4;
+    return mm_capture_kept(capture, from);
 }

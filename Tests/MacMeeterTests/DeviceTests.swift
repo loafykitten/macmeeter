@@ -13,7 +13,8 @@ extension Device {
 
 extension Hardware {
     static let fixture = Self(inputs: [.interface, .capture, .line, .instrument],
-                              outputs: [.interface, .speakers, .display])
+                              outputs: [.interface, .speakers, .display],
+                              channelNames: ["usb": [""], "hdmi": ["Left", "Right"], "line": ["", ""], "guitar": [""]])
 }
 
 @Test func physicalDevicesUseTheirActualNamesUntilRenamed() {

@@ -61,7 +61,24 @@ private func sends(_ mix: Mix, _ bus: Bus) -> [String: Float] {
     #expect(usual(["Loopback L", "Loopback R", "Mic"]) == .mono(2))
     #expect(usual([String](repeating: "", count: 18)) == .mono(0))
     #expect(usual([]) == nil)
+    // All of it is the Mac's own sound, so the user has to say.
+    #expect(usual(["Loopback"]) == nil)
+    #expect(usual(["Loopback 1", "Loopback 2"]) == nil)
     #expect(Hardware().usualChannels(of: .line) == nil)
+}
+
+@Test func loopbackOnlyDeviceSendsNothingUntilChosen() {
+    var hardware = Hardware.fixture
+    hardware.channelNames[Device.line.id] = ["Loopback"]
+    var mix = Mix(hardware: hardware)
+    let source = Source.input(.line)
+    mix.addInput(.line)
+    mix.setEnabled(true, source, .virtualMic)
+    #expect(mix.unavailableReason(source) == "Choose a channel")
+    #expect(mix.routePlan.sources.isEmpty && mix.routePlan.problem == nil && !mix.usesMicrophone)
+    mix.setInputChannels(.mono(0), of: source)
+    #expect(mix.unavailableReason(source) == nil && mix.usesMicrophone)
+    #expect(mix.routePlan.outputs.contains { $0.sends.map(\.source) == [source.rawValue] })
 }
 
 @Test func chosenChannelsAreSavedAndUsed() throws {

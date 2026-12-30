@@ -12,6 +12,25 @@ struct LiveMix {
 }
 
 struct SourceState: Equatable {
+    /// Why an app that can be mixed has no level to show.
+    enum Note {
+        case waiting, quiet
+
+        var label: String {
+            switch self {
+            case .waiting: "Waiting for sound"
+            case .quiet: "Quiet"
+            }
+        }
+
+        var help: String {
+            switch self {
+            case .waiting: "It plays as usual until MacMeeter hears it for the first time."
+            case .quiet: "It is open for sound, but silent. If it should be playing, right-click and choose Reconnect."
+            }
+        }
+    }
+
     let source: Source
     let name: String
     let subtitle: String?
@@ -20,8 +39,7 @@ struct SourceState: Equatable {
     let muted: Bool
     let unavailableReason: String?
     let stopped: Bool
-    /// The app is open but hasn't been captured yet.
-    let waiting: Bool
+    let note: Note?
     let replacement: Device?
     let animate: Bool
 
@@ -35,7 +53,7 @@ struct SourceState: Equatable {
         muted = channel?.muted == true
         unavailableReason = mix.unavailableReason(source)
         stopped = mix.session.stopped.contains(source)
-        waiting = mix.session.waiting.contains(source)
+        note = mix.session.waiting.contains(source) ? .waiting : mix.session.quiet.contains(source) ? .quiet : nil
         replacement = mix.possibleReplacement(for: source)
         self.animate = animate
     }

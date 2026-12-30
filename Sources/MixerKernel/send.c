@@ -33,6 +33,7 @@ struct mm_send {
     float fade;
     bool running;
     mm_clock clock;
+    float block[2][MM_MAX_BLOCK];
 
     // Written by the audio thread, read anywhere.
     _Alignas(128) _Atomic float current_gain;
@@ -150,7 +151,9 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
         send->extra;
     double start = clock_now - send->delay;
     double oldest = (double)written - MM_HISTORY + MM_HISTORY / 4 + MM_MAX_TAPS;
-    if (start < send->filter->taps || start < oldest) return false;
+    // Wait until the whole filter window lies in audio from since the source last started.
+    double fresh = (double)atomic_load_explicit(&send->capture->fresh_from, memory_order_relaxed);
+    if (start < fresh + send->filter->taps || start < oldest) return false;
     send->position = (uint64_t)start;
     send->fraction = start - (double)send->position;
     send->correction = 0;
@@ -236,12 +239,22 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
         } else if (fade < 1) {
             fade = fminf(1, fade + 1.0f / FADE_FRAMES);
         }
-        left[i] += l * gain * fade;
-        right[i] += r * gain * fade;
+        send->block[0][i] = l * gain * fade;
+        send->block[1][i] = r * gain * fade;
         fraction += ratio;
         uint64_t whole = (uint64_t)fraction;
         position += whole;
         fraction -= (double)whole;
+    }
+    if (mm_capture_kept(capture, send->position - half)) {
+        for (uint32_t i = 0; i < ready; i++) {
+            left[i] += send->block[0][i];
+            right[i] += send->block[1][i];
+        }
+    } else {
+        // This thread was held up so long that the history changed underneath it. Drop the block and start again.
+        starved = true;
+        fade = 0;
     }
     send->position = position;
     send->fraction = fraction;

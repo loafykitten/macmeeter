@@ -60,7 +60,7 @@ func list() {
 
 func hold(_ one: String, _ two: String) async {
     let engine = LiveEngine(bufferFrames: 256) { print($0.status) }
-    engine.apply(plan(one, two, gains: (0.5, 0.5)), endpoints: [])
+    engine.apply(plan(one, two, gains: (0.5, 0.5)), endpoints: nil)
     while true {
         await pause(60)
     }

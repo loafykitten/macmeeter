@@ -204,6 +204,7 @@ struct SourceView: View, Equatable {
     let liveMix: LiveMix
     let edit: () -> Void
     @Environment(\.meterStore) private var meterStore
+    @Environment(MixerModel.self) private var model: MixerModel?
 
     private var simulated: Bool {
         meterStore == nil
@@ -243,6 +244,9 @@ struct SourceView: View, Equatable {
                     liveMix.update { $0.session.toggleRunning(state.source) }
                 }
             }
+            if !state.source.isInput, !simulated {
+                Button("Reconnect", systemImage: "arrow.clockwise") { model?.retry() }
+            }
             Button("Remove from mixer", systemImage: "minus.circle") {
                 liveMix.update { $0.remove(state.source) }
             }
@@ -268,10 +272,9 @@ struct SourceView: View, Equatable {
                     Text(subtitle).font(.system(size: 11)).foregroundStyle(Palette.subdued)
                         .lineLimit(1).minimumScaleFactor(0.9)
                 }
-                if let status = state
-                    .unavailableReason ?? (state.muted ? "Muted" : state.waiting ? "Waiting for sound" : nil) {
+                if let status = state.unavailableReason ?? (state.muted ? "Muted" : state.note?.label) {
                     Text(status).font(.system(size: 11)).foregroundStyle(Palette.subdued)
-                        .help(state.waiting ? "It plays as usual until MacMeeter hears it for the first time." : "")
+                        .help(state.note?.help ?? "")
                 } else {
                     Meter(key: .source(state.source), color: Palette.subdued, active: true, animate: state.animate) {
                         state.source.simulatedLevel(at: $0)

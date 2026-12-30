@@ -66,12 +66,18 @@ extension MixerModel {
                 ]
             ))
         }
+        if let problem = report?.endpointProblem {
+            let text = "Your virtual microphones couldn’t be updated. \(problem)"
+            result.append(MixerNotice(id: "endpoints", text: text, actions: [
+                .init(title: "Try again") { self.retry() }
+            ]))
+        }
         return result + moved(in: mix) + copies(in: mix) + failures(in: mix)
     }
 
     private func loadNotice(_ notice: ProfileStore.Notice) -> MixerNotice {
         var actions = [MixerNotice.Action(title: "OK") { self.notice = nil }]
-        if case let .damaged(_, key) = notice {
+        if let key = notice.backupKey {
             actions.insert(.init(title: "Save a copy…") { self.exportBackup(key) }, at: 0)
         }
         return MixerNotice(id: "load", text: notice.message, isWarning: notice != .importedPreview, actions: actions)

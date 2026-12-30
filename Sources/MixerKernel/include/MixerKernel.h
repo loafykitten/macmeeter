@@ -122,6 +122,8 @@ typedef struct {
     /// Host ticks spent mixing, in total and in the slowest callback.
     uint64_t busy_ticks;
     uint64_t slowest_ticks;
+    /// Whether the limiter is working now. It should let go soon after an overload ends.
+    bool is_limiting;
 } mm_output_stats;
 
 mm_output_stats mm_output_get_stats(const mm_output *_Nonnull output);

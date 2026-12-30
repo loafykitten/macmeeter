@@ -11,22 +11,26 @@ package final class ProcessDirectory {
     }
 
     private var known: [AudioObjectID: Entry] = [:]
+    private var last: [AudioProcess] = []
 
     package init() {}
 
+    /// If macOS can't answer, assume nothing has changed. Taking a failed read for every app having quit would let
+    /// them all play at full volume.
     package func read() -> [AudioProcess] {
-        let processes = (try? AudioHardwareSystem.shared.processes) ?? []
+        guard let processes = try? AudioHardwareSystem.shared.processes else { return last }
         var seen: [AudioObjectID: Entry] = [:]
-        let result = processes.compactMap { process -> AudioProcess? in
-            guard let pid = try? process.pid, pid > 0, pid != getpid() else { return nil }
-            let entry = known[process.id].flatMap { $0.pid == pid ? $0 : nil }
-                ?? Entry(pid: pid, app: Self.app(for: pid))
-            seen[process.id] = entry
+        last = processes.compactMap { process -> AudioProcess? in
+            let old = known[process.id]
+            guard let pid = (try? process.pid) ?? old?.pid, pid > 0, pid != getpid() else { return nil }
+            let entry = old.flatMap { $0.pid == pid ? $0 : nil } ?? Entry(pid: pid, app: Self.app(for: pid))
+            // Look again next time at one that couldn't be identified. It may have been starting up.
+            if entry.app != nil { seen[process.id] = entry }
             guard let app = entry.app, app.bundleID != Bundle.main.bundleIdentifier else { return nil }
             return AudioProcess(id: process.id, app: app, isPlaying: (try? process.isRunningOutput) ?? false)
         }
         known = seen
-        return result
+        return last
     }
 
     private static func app(for pid: pid_t) -> AppIdentity? {

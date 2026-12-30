@@ -12,10 +12,9 @@ extension Mix {
                         bundleID: bundleID, everyCopy: channels[source]?.everyCopy == true
                     ))
                 }
-                guard let device = channels[source]?.device else { return nil }
-                return RoutePlan.Source(id: source.rawValue, kind: .input(
-                    uid: device.id, channels: channels[source]?.inputChannels ?? .mono(0)
-                ))
+                guard let device = channels[source]?.device,
+                      let selection = channels[source]?.inputChannels else { return nil }
+                return RoutePlan.Source(id: source.rawValue, kind: .input(uid: device.id, channels: selection))
             },
             outputs: buses.compactMap { bus in
                 let output = busMix(bus)
@@ -28,7 +27,7 @@ extension Mix {
                     // Off means no route at all. Muted and 0% keep the route, silent.
                     sends: sources.compactMap { source in
                         let route = send(source, bus)
-                        guard route.enabled, !isProtected(source, bus) else { return nil }
+                        guard route.enabled, !isProtected(source, bus), canRoute(source) else { return nil }
                         let muted = channels[source]?.muted == true
                         return RoutePlan.Send(source: source.rawValue, gain: muted ? 0 : Float(route.level) / 100)
                     }
@@ -42,9 +41,17 @@ extension Mix {
         return outputs[bus]?.device.map { .device(uid: $0.id) }
     }
 
+    /// An input can't be used until it is clear which channels to take. Taking the wrong ones could send out the Mac's
+    /// own sound.
+    func canRoute(_ source: Source) -> Bool {
+        !source.isInput || channels[source]?.inputChannels != nil
+    }
+
     /// Whether any input is being sent somewhere, which needs microphone access.
     var usesMicrophone: Bool {
-        sources.contains { source in source.isInput && buses.contains { send(source, $0).enabled } }
+        sources.contains { source in
+            source.isInput && canRoute(source) && buses.contains { send(source, $0).enabled }
+        }
     }
 }
 

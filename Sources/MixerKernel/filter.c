@@ -8,7 +8,6 @@
 
 #define BASE_TAPS 64u
 #define KAISER_BETA 9.0
-#define MAX_FILTERS 32
 
 static double bessel_i0(double x) {
     double sum = 1, term = 1;
@@ -42,32 +41,35 @@ static float *build(uint32_t taps, double cutoff) {
     return rows;
 }
 
+typedef struct mm_filter_entry {
+    struct mm_filter_entry *next;
+    double scale;
+    mm_filter filter;
+} mm_filter_entry;
+
 const mm_filter *mm_filter_for(double input_rate, double output_rate) {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    static struct {
-        double scale;
-        mm_filter filter;
-    } filters[MAX_FILTERS];
-    static int count;
+    static mm_filter_entry *entries;
 
     // Going down in rate, the filter must also remove what the output can't carry.
     double scale = output_rate < input_rate ? output_rate / input_rate : 1;
     uint32_t taps = (uint32_t)ceil(BASE_TAPS / scale / 8) * 8;
     if (taps > MM_MAX_TAPS) taps = MM_MAX_TAPS;
 
-    const mm_filter *found = NULL;
     pthread_mutex_lock(&lock);
-    for (int i = 0; i < count && !found; i++) {
-        if (filters[i].scale == scale) found = &filters[i].filter;
-    }
-    if (!found && count < MAX_FILTERS) {
-        float *rows = build(taps, 0.5 * 0.92 * scale);
+    mm_filter_entry *entry = entries;
+    while (entry && entry->scale != scale) entry = entry->next;
+    if (!entry) {
+        entry = malloc(sizeof *entry);
+        float *rows = entry ? build(taps, 0.5 * 0.92 * scale) : NULL;
         if (rows) {
-            filters[count].scale = scale;
-            filters[count].filter = (mm_filter){ .taps = taps, .rows = rows };
-            found = &filters[count++].filter;
+            *entry = (mm_filter_entry){ .next = entries, .scale = scale, .filter = { .taps = taps, .rows = rows } };
+            entries = entry;
+        } else {
+            free(entry);
+            entry = NULL;
         }
     }
     pthread_mutex_unlock(&lock);
-    return found;
+    return entry ? &entry->filter : NULL;
 }

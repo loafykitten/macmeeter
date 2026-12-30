@@ -2,23 +2,47 @@ import Foundation
 
 /// Reads and writes saved profiles. Whatever can't be read is set aside before anything replaces it.
 struct ProfileStore {
+    struct Loaded {
+        let profiles: Profiles
+        var notice: Notice?
+        /// False if the profile in use couldn't be found, and another took its place. That one may send a microphone
+        /// somewhere, so nothing should start until the user has looked.
+        var isSafeToStart = true
+    }
+
     /// What the user should know about how their profiles were loaded.
     enum Notice: Equatable {
         /// Some or all saved data couldn't be read. The original is kept under `key`.
         case damaged(lost: Int?, key: String)
+        /// It isn't clear which profile was in use. Some may be missing too.
+        case unselected(lost: Int, key: String)
         case importedPreview
+
+        /// Where the original data is kept, if some couldn't be read.
+        var backupKey: String? {
+            switch self {
+            case let .damaged(_, key), let .unselected(_, key): key
+            case .importedPreview: nil
+            }
+        }
 
         var message: String {
             switch self {
             case let .damaged(lost?, _):
-                let count = lost == 1 ? "1 profile" : "\(lost) profiles"
-                return count + " couldn’t be read. The rest are here, and the original data is kept."
+                "\(Self.count(lost)) couldn’t be read. The rest are here, and the original data is kept."
             case .damaged(nil, _):
-                return "Your saved profiles couldn’t be read. The original data is kept."
+                "Your saved profiles couldn’t be read. The original data is kept."
+            case let .unselected(lost, _):
+                (lost > 0 ? "\(Self.count(lost)) couldn’t be read, including the one in use. " : "")
+                    + "Mixing is stopped until you choose a profile and start it. The original data is kept."
             case .importedPreview:
-                return "Your preview profiles are here, without the demo apps. "
+                "Your preview profiles are here, without the demo apps. "
                     + "Every input starts off until you send it somewhere."
             }
+        }
+
+        private static func count(_ lost: Int) -> String {
+            lost == 1 ? "1 profile" : "\(lost) profiles"
         }
     }
 
@@ -31,20 +55,31 @@ struct ProfileStore {
     /// Where the preview kept its profiles. It was a separate app, so it had its own settings.
     var preview: UserDefaults? = UserDefaults(suiteName: previewDomain)
 
-    func load(hardware: Hardware, now: Date = .now) -> (profiles: Profiles, notice: Notice?) {
-        if let data = defaults.data(forKey: Self.key) {
-            let saved = try? JSONDecoder().decode(Saved.self, from: data)
-            let profiles = saved.flatMap { Profiles(items: $0.items, selected: $0.selected) }
-            let lost = saved?.lost ?? 0
-            let notice = profiles == nil || lost > 0
-                ? Notice.damaged(lost: profiles == nil ? nil : lost, key: setAside(data, now: now)) : nil
-            return (ready(profiles ?? Profiles(hardware: hardware), hardware), notice)
-        }
+    func load(hardware: Hardware, now: Date = .now) -> Loaded {
+        if let data = defaults.data(forKey: Self.key) { return load(data, hardware: hardware, now: now) }
         if let data = preview?.data(forKey: Self.previewKey),
            let old = try? JSONDecoder().decode(PreviewProfiles.self, from: data), let profiles = old.converted {
-            return (ready(profiles, hardware), .importedPreview)
+            return Loaded(profiles: ready(profiles, hardware), notice: .importedPreview)
         }
-        return (Profiles(hardware: hardware), nil)
+        return Loaded(profiles: Profiles(hardware: hardware))
+    }
+
+    private func load(_ data: Data, hardware: Hardware, now: Date) -> Loaded {
+        guard let saved = try? JSONDecoder().decode(Saved.self, from: data),
+              let profiles = Profiles(items: saved.items, selected: saved.selected ?? UUID()) else {
+            return Loaded(
+                profiles: Profiles(hardware: hardware),
+                notice: .damaged(lost: nil, key: setAside(data, now: now))
+            )
+        }
+        var loaded = Loaded(profiles: ready(profiles, hardware))
+        if profiles.selected != saved.selected {
+            loaded.notice = .unselected(lost: saved.lost, key: setAside(data, now: now))
+            loaded.isSafeToStart = false
+        } else if saved.lost > 0 {
+            loaded.notice = .damaged(lost: saved.lost, key: setAside(data, now: now))
+        }
+        return loaded
     }
 
     func save(_ profiles: Profiles) {
@@ -69,7 +104,8 @@ struct ProfileStore {
 private struct Saved: Codable {
     var version = 2
     let items: [Profile]
-    let selected: UUID
+    /// Nil if it couldn't be read.
+    let selected: UUID?
     /// Profiles that were there but couldn't be read.
     private(set) var lost = 0
 
@@ -92,7 +128,7 @@ private struct Saved: Codable {
         let read = try container.decode([Readable<Profile>].self, forKey: .items)
         items = read.compactMap(\.value)
         lost = read.count - items.count
-        selected = (try? container.decode(UUID.self, forKey: .selected)) ?? UUID()
+        selected = try? container.decode(UUID.self, forKey: .selected)
     }
 
     private struct Readable<Value: Decodable>: Decodable {

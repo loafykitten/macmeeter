@@ -14,6 +14,8 @@ package final class CoreAudioBackend: AudioBackend {
     private let queue: DispatchQueue
     private let system = AudioHardwareSystem.shared
     private let directory = ProcessDirectory()
+    private var permission: Bool?
+    private var permissionReadAt = -Double.infinity
 
     package init(queue: DispatchQueue) {
         self.queue = queue
@@ -29,6 +31,15 @@ package final class CoreAudioBackend: AudioBackend {
 
     /// There is no public way to ask. Without this, a denied permission looks the same as a quiet app.
     package var captureAllowed: Bool? {
+        // Asking involves another process, and this is read every second or more often.
+        if now - permissionReadAt > 2 {
+            permission = Self.readCapturePermission()
+            permissionReadAt = now
+        }
+        return permission
+    }
+
+    private static func readCapturePermission() -> Bool? {
         typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int
         guard let library = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_LAZY),
               let symbol = dlsym(library, "TCCAccessPreflight") else { return nil }
@@ -83,12 +94,13 @@ package final class CoreAudioBackend: AudioBackend {
         guard let left = Self.locate(pair[0], in: layout), let right = Self.locate(pair[1], in: layout) else {
             throw AudioFailure("This device’s channel layout is not supported.")
         }
-        useBufferSize(on: device)
+        device.requestBufferFrames(bufferFrames)
         guard let mixer = try mm_output_create(device.nominalSampleRate, left, right, pair[0] == pair[1]) else {
             throw AudioFailure("This device’s sample rate is not supported.")
         }
         let unit = LiveOutput(mixer: mixer)
-        let inputs = ((try? device.inputStreamConfiguration) ?? []).count
+        // If this can't be read, opening could switch on a microphone, so let it fail.
+        let inputs = try device.inputStreamConfiguration.count
         unit.session = try DeviceSession(
             device: device,
             callback: mm_output_ioproc,
@@ -113,7 +125,7 @@ package final class CoreAudioBackend: AudioBackend {
             throw AudioFailure("The chosen channel is not on this device any more.")
         }
         try checkFormats(of: device, .input)
-        useBufferSize(on: device)
+        device.requestBufferFrames(bufferFrames)
         guard let capture = try mm_capture_create(device.nominalSampleRate, left, right) else {
             throw AudioFailure("This device’s sample rate is not supported.")
         }
@@ -159,7 +171,8 @@ package final class CoreAudioBackend: AudioBackend {
     }
 
     private func open(_ description: CATapDescription, clock: AudioHardwareDevice) throws -> CaptureUnit {
-        let clockInputs = ((try? clock.inputStreamConfiguration) ?? []).count
+        // Guessing at this could take a microphone for the app, so let it fail.
+        let clockInputs = try clock.inputStreamConfiguration.count
         description.name = "MacMeeter"
         description.uuid = UUID()
         description.isPrivate = true
@@ -172,18 +185,8 @@ package final class CoreAudioBackend: AudioBackend {
         let aggregate = try aggregate(of: description, clock: clock)
         teardown.add { [system] in try? system.destroyAggregateDevice(aggregate) }
 
-        // The clock's own inputs come first, then the tap. Refuse anything else instead of guessing: playing the
-        // wrong stream could put a microphone into the speakers.
-        var layout: [Int] = []
-        for _ in 0 ..< 100 {
-            layout = ((try? aggregate.inputStreamConfiguration) ?? []).map { Int($0.mNumberChannels) }
-            if layout.count == clockInputs + 1 { break }
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-        guard layout.count == clockInputs + 1, let channels = layout.last, channels > 0 else {
-            throw AudioFailure("macOS offered this app’s audio in an unexpected layout.")
-        }
-        useBufferSize(on: aggregate)
+        let channels = try waitForTap(tap, in: aggregate, after: clockInputs)
+        aggregate.requestBufferFrames(bufferFrames)
         let stride = UInt32(channels)
         let buffer = UInt32(clockInputs)
         guard let capture = try mm_capture_create(
@@ -196,12 +199,27 @@ package final class CoreAudioBackend: AudioBackend {
         let outputs = ((try? aggregate.outputStreamConfiguration) ?? []).count
         unit.session = try DeviceSession(device: aggregate, callback: mm_capture_ioproc,
                                          client: UnsafeMutableRawPointer(capture),
-                                         inputs: layout.indices.map { $0 == clockInputs },
+                                         inputs: (0 ... clockInputs).map { $0 == clockInputs },
                                          outputs: Array(repeating: false, count: outputs), alsoWatching: clock,
                                          queue: queue) { [weak self] in self?.onChange() }
         unit.teardown = teardown
         unit.graveyard = queue
         return unit
+    }
+
+    /// Wait for the new device to list its streams, and return the tap's channel count. The clock's own inputs come
+    /// first, then the tap. Refuse anything else instead of guessing: playing the wrong stream could put a microphone
+    /// into the speakers.
+    private func waitForTap(_ tap: AudioHardwareTap, in aggregate: AudioHardwareAggregateDevice,
+                            after clockInputs: Int) throws -> Int {
+        let expected = try Int(tap.format.mChannelsPerFrame)
+        for _ in 0 ..< 100 {
+            let layout = ((try? aggregate.inputStreamConfiguration) ?? []).map { Int($0.mNumberChannels) }
+            let isActive = (try? aggregate.activeSubtaps.contains { $0.id == tap.id }) == true
+            if isActive, layout.count == clockInputs + 1, layout.last == expected, expected > 0 { return expected }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        throw AudioFailure("macOS offered this app’s audio in an unexpected layout.")
     }
 
     /// A private device made of one tap and the device that times it.
@@ -264,12 +282,6 @@ package final class CoreAudioBackend: AudioBackend {
                 throw AudioFailure("This device is set to a format MacMeeter can’t mix.")
             }
         }
-    }
-
-    /// Best effort. The mixer adapts to whatever size the device ends up using.
-    private func useBufferSize(on device: AudioHardwareDevice) {
-        guard let range = try? device.bufferFrameSizeRange else { return }
-        try? device.setBufferFrameSize(Int(min(max(Double(bufferFrames), range.mMinimum), range.mMaximum)))
     }
 }
 

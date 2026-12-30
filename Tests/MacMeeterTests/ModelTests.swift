@@ -7,7 +7,7 @@ import Testing
 private final class RecordingEngine: EngineControl {
     struct Call {
         let plan: RoutePlan?
-        let endpoints: [Endpoint]
+        let endpoints: [Endpoint]?
     }
 
     let calls = Mutex<[Call]>([])
@@ -20,7 +20,7 @@ private final class RecordingEngine: EngineControl {
         calls.withLock(\.count)
     }
 
-    func apply(_ plan: RoutePlan?, endpoints: [Endpoint]) {
+    func apply(_ plan: RoutePlan?, endpoints: [Endpoint]?) {
         calls.withLock { $0.append(Call(plan: plan, endpoints: endpoints)) }
     }
 
@@ -104,7 +104,7 @@ private struct Rig {
     defer { rig.close() }
     rig.model.setMixing(false)
     #expect(rig.engine.last?.plan == nil)
-    #expect(rig.engine.last?.endpoints.map(\.id) == ["primary"])
+    #expect(rig.engine.last?.endpoints?.map(\.id) == ["primary"])
     let store = try ProfileStore(defaults: #require(UserDefaults(suiteName: rig.suite)), preview: nil)
     let next = MixerModel(store: store, readHardware: { .fixture }, center: NotificationCenter())
     #expect(!next.isMixing)

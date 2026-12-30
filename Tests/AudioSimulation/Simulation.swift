@@ -36,7 +36,8 @@ package final class Simulation {
 package class SimulatedDevice {
     package let nominalRate: Double
     package let actualRate: Double
-    package let block: Int
+    /// Frames per callback. A change takes effect after the callback that is due.
+    package var block: Int
     /// The most a callback may run late, in seconds.
     let jitter: Double
     package private(set) var frame = 0
@@ -44,6 +45,7 @@ package class SimulatedDevice {
     private var random = SplitMix(seed: 7)
     package private(set) var nextCallback = 0.0
     private var due = 0.0
+    private var next = 0
 
     init(rate: Double, drift ppm: Double = 0, block: Int = 512, jitter: Double = 0) {
         nominalRate = rate
@@ -58,13 +60,14 @@ package class SimulatedDevice {
     }
 
     private func schedule() {
-        due = origin + Double(frame + block) / actualRate
+        next = block
+        due = origin + Double(frame + next) / actualRate
         nextCallback = due + jitter * random.next()
     }
 
     func fire() {
-        callback(frame: frame, dueAt: due, now: nextCallback)
-        frame += block
+        callback(frame: frame, count: next, dueAt: due, now: nextCallback)
+        frame += next
         schedule()
     }
 
@@ -74,7 +77,7 @@ package class SimulatedDevice {
         schedule()
     }
 
-    func callback(frame _: Int, dueAt _: Double, now _: Double) {}
+    func callback(frame _: Int, count _: Int, dueAt _: Double, now _: Double) {}
 
     func timestamp(frame: Int, at time: Double) -> AudioTimeStamp {
         var stamp = AudioTimeStamp()
@@ -114,16 +117,16 @@ package final class SimulatedSource: SimulatedDevice {
         super.init(rate: mm_capture_sample_rate(capture), drift: drift, block: block)
     }
 
-    override func callback(frame: Int, dueAt due: Double, now: Double) {
-        var samples = [Float](repeating: 0, count: block * channels)
-        for index in 0 ..< block {
+    override func callback(frame: Int, count: Int, dueAt due: Double, now: Double) {
+        var samples = [Float](repeating: 0, count: count * channels)
+        for index in 0 ..< count {
             let time = Double(frame + index) / nominalRate
             for channel in 0 ..< channels {
                 samples[index * channels + channel] = signal(time, channel)
             }
         }
         // The first frame of the block was captured a block before the callback was due.
-        let stamp = timestamp(frame: frame, at: due - Double(block) / actualRate)
+        let stamp = timestamp(frame: frame, at: due - Double(count) / actualRate)
         withBuffers(&samples, channels: channels) { list in
             withUnsafePointer(to: stamp) { mm_capture_process(capture, list, $0, Simulation.ticks(now)) }
         }
@@ -177,14 +180,14 @@ package final class SimulatedOutput: SimulatedDevice {
         precondition(sends.withUnsafeBufferPointer { mm_output_set_sends(output, $0.baseAddress, UInt32($0.count)) })
     }
 
-    override func callback(frame: Int, dueAt due: Double, now: Double) {
-        var samples = [Float](repeating: .nan, count: block * 2)
+    override func callback(frame: Int, count: Int, dueAt due: Double, now: Double) {
+        var samples = [Float](repeating: .nan, count: count * 2)
         // Played one block after the callback was due.
-        let stamp = timestamp(frame: frame, at: due + Double(block) / actualRate)
+        let stamp = timestamp(frame: frame, at: due + Double(count) / actualRate)
         withBuffers(&samples, channels: 2) { list in
             withUnsafePointer(to: stamp) { mm_output_process(output, list, $0, Simulation.ticks(now)) }
         }
-        for index in 0 ..< block {
+        for index in 0 ..< count {
             left.append(samples[index * 2])
             right.append(samples[index * 2 + 1])
         }

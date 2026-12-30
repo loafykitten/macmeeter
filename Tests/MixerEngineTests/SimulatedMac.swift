@@ -43,13 +43,16 @@ final class SimulatedMac: AudioBackend {
     /// A denied permission delivers silence and no error, and nothing is muted.
     var captureWorks = true
     var captureAllowed: Bool?
-    /// Mimics taps that go silent on their own.
+    /// Mimics the macOS fault that leaves taps silent. New ones work once it clears.
     var tapsAreStuck = false
+    /// Runs while a tap is opening, which can take a while on a real Mac.
+    var whileOpeningTap: () -> Void = {}
     var failing: Set<String> = []
 
     private(set) var players: [RoutePlan.Destination: SimulatedOutput] = [:]
     private(set) var openInputs: Set<String> = []
     private(set) var log: [String] = []
+    private var generation = 0
     private var inputSources: [SimulatedSource] = []
     fileprivate var taps: [ObjectIdentifier: (processes: Set<AudioObjectID>, muting: Bool)] = [:]
 
@@ -122,10 +125,11 @@ final class SimulatedMac: AudioBackend {
     func openTap(on processes: Set<AudioObjectID>, muting: Bool) throws -> CaptureUnit {
         guard !failing.contains("tap") else { throw AudioFailure("The tap would not open.") }
         log.append("tap \(processes.sorted()) muting: \(muting)")
+        whileOpeningTap()
         let capture = Self.capture(rate: 48000, channels: 2, left: 0, right: 1)
-        let stuck = tapsAreStuck
+        let generation = generation
         let source = SimulatedSource(feeding: capture) { [weak self] time, channel in
-            guard let self, captureWorks, !(stuck || tapsAreStuck) else { return 0 }
+            guard let self, captureWorks, !tapsAreStuck, generation == self.generation else { return 0 }
             return processes.reduce(0) { total, process in
                 guard let app = self.apps[process], app.isPlaying else { return total }
                 return total + app.signal(time, channel)
@@ -152,6 +156,11 @@ final class SimulatedMac: AudioBackend {
         }
     }
 
+    /// Silence the taps that are open now, for good. Ones opened later work.
+    func stopHearing() {
+        generation += 1
+    }
+
     /// Stop every input calling back, as a wedged device does.
     func freezeInputs() {
         inputSources.forEach(simulation.remove)
@@ -173,6 +182,10 @@ private final class SimulatedOutputUnit: OutputUnit {
         super.init(mixer: mixer)
     }
 
+    override func setBufferFrames(_ frames: Int) {
+        mac.players[destination]?.block = frames
+    }
+
     override func close() {
         mac.close(destination)
     }
@@ -188,6 +201,10 @@ private final class SimulatedCaptureUnit: CaptureUnit {
         self.source = source
         self.input = input
         super.init(capture: source.capture)
+    }
+
+    override func setBufferFrames(_ frames: Int) {
+        source.block = frames
     }
 
     override func close() {

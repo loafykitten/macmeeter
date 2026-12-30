@@ -32,7 +32,7 @@ final class LiveTest {
 
         let status = status
         let engine = LiveEngine(bufferFrames: 256) { status.set($0.status) }
-        engine.apply(plan(one, two, gains: (0.8, 0.3)), endpoints: [])
+        engine.apply(plan(one, two, gains: (0.8, 0.3)), endpoints: nil)
         await pause(4)
         let states = status.get().sources
         report.check("Both routes start", states.count == 2 && states.values.allSatisfy { $0 == .running }, "\(states)")
@@ -73,13 +73,13 @@ final class LiveTest {
         try listen(mixer: getpid())
         await pause(2)
         checkMix("Both at once, each heard once", (0.8, 0.3))
-        engine.apply(plan(one, two, gains: (0.8, 0)), endpoints: [])
+        engine.apply(plan(one, two, gains: (0.8, 0)), endpoints: nil)
         await pause(1.5)
         checkMix("Second muted", (0.8, 0))
-        engine.apply(plan(one, two, gains: (0, 0.3)), endpoints: [])
+        engine.apply(plan(one, two, gains: (0, 0.3)), endpoints: nil)
         await pause(1.5)
         checkMix("First muted", (0, 0.3))
-        engine.apply(plan(one, two, gains: (0.5, 0.5), outputs: (0.5, 1)), endpoints: [])
+        engine.apply(plan(one, two, gains: (0.5, 0.5), outputs: (0.5, 1)), endpoints: nil)
         await pause(1.5)
         checkMix("Half send at half output is a quarter", (0.25, 0.5))
         first.pause()
@@ -107,21 +107,47 @@ final class LiveTest {
         report.check("Relaunch left the other route alone", restarts == 0, "\(restarts) restarts")
     }
 
+    /// Listen to every sample on both channels of every device for the whole run.
     private func checkLongRun(_ engine: LiveEngine, minutes: Double) async {
         let begin = Date.now
         let cpuBefore = cpuSeconds()
-        var worst = 0.0
-        var checks = 0
+        var watches = [one: RouteWatch(), two: RouteWatch()]
+        var wrong = 0, missed = 0, total = 0
+        var worst = 0.0, loudestResidual = 0.0
+        ears.values.forEach { $0.skipToNow() }
         while Date.now.timeIntervalSince(begin) < minutes * 60 {
-            await pause(5)
-            worst = max(worst, abs(heard(on: one)[0] / level - 0.25), abs(heard(on: two)[1] / level - 0.5))
-            checks += 1
+            await pause(0.5)
+            for uid in [one, two] {
+                watches[uid]?.observe(engine.statistics(output: .device(uid: uid))?.sends)
+            }
+            for (uid, ear) in ears {
+                guard let stretches = ear.unread(tones.map(\.frequency)) else {
+                    missed += 1
+                    ear.skipToNow()
+                    continue
+                }
+                for reading in stretches.flatMap(\.self) {
+                    let error = zip(reading.tones, expected(on: uid, (0.25, 0.5))).map { abs($0 - $1) }.max() ?? 0
+                    worst = max(worst, error / level)
+                    loudestResidual = max(loudestResidual, reading.residual / level)
+                    total += 1
+                    // Half a millisecond of silence in a quarter second leaves a residual of about 3%.
+                    if error > level * 0.03 || reading.residual > level * 0.03 { wrong += 1 }
+                }
+            }
         }
         let elapsed = max(Date.now.timeIntervalSince(begin), 1)
         let cpu = (cpuSeconds() - cpuBefore) / elapsed * 100
-        let detail = String(format: "worst error %.2f%% over %d checks", worst * 100, checks)
-        report.check(String(format: "Levels hold for %.0f minutes", elapsed / 60), checks > 0 && worst < 0.03, detail)
+        let heardAll = Double(total) >= elapsed * 4 * 2 * Double(ears.count) * 0.95 && missed == 0
+        report.check("Every quarter second was measured", heardAll, "\(total) readings, \(missed) missed")
+        report.check(String(format: "Clean and level for %.0f minutes", elapsed / 60), total > 0 && wrong == 0,
+                     String(format: "%d bad, worst level error %.2f%%, worst residual %.2f%%", wrong, worst * 100,
+                            loudestResidual * 100))
         for (label, uid) in [("first", one), ("second", two)] {
+            let watch = watches[uid] ?? RouteWatch()
+            report.check("No interruptions on the \(label) output", watch.interruptions == 0, "\(watch.interruptions)")
+            report.check("Drift on the \(label) output is believable", watch.worstDrift < 500,
+                         String(format: "at most %.1f ppm", watch.worstDrift))
             noteStatistics(engine, label, uid)
         }
         report.note(String(format: "| Info | CPU, including the measurement | %.1f%% of one core |", cpu))
@@ -133,9 +159,7 @@ final class LiveTest {
             return
         }
         let output = statistics.output
-        report.check("No dropouts on the \(label) output", send.dropouts == 0, "\(send.dropouts) dropouts")
-        report.note(String(format: "| Info | Delay and drift, %@ output | %.1f ms in the mixer, %.1f ppm corrected |",
-                           label, send.delay * 1000, send.drift_ppm))
+        report.note(String(format: "| Info | Delay in the mixer, %@ output | %.1f ms |", label, send.delay * 1000))
         let scale = 1e6 / mm_host_ticks_per_second()
         let average = Double(output.busy_ticks) / Double(max(1, output.callbacks)) * scale
         report.note(String(format: "| Info | Mixing time, %@ output | %.1f µs on average, %.1f µs at worst |",
@@ -151,7 +175,7 @@ final class LiveTest {
         await pause(5)
         try listen(mixer: victim.processIdentifier)
         await pause(2)
-        let held = heard(on: one)[0]
+        let held = heard(on: one, wanted: expected(on: one, (0.5, 0.5)))[0]
         report.check("A second mixer process takes over", matches(held, level * 0.5), decibels(held))
         kill(victim.processIdentifier, SIGKILL)
         stopListening()
@@ -174,22 +198,30 @@ final class LiveTest {
         ears = [:]
     }
 
-    /// The level of each tone on one device.
-    private func heard(on uid: String) -> [Double] {
-        ears[uid]?.levels(of: tones.map(\.frequency))?.tones ?? [0, 0, 0]
+    /// The level of each tone on one device, on whichever channel is further from `wanted`.
+    private func heard(on uid: String, wanted: [Double]? = nil) -> [Double] {
+        guard let readings = ears[uid]?.latest(tones.map(\.frequency)) else { return [0, 0, 0] }
+        let wanted = wanted ?? expected(on: uid, nil)
+        func error(_ reading: Reading) -> Double {
+            zip(reading.tones, wanted).map { abs($0 - $1) }.max() ?? 0
+        }
+        return readings.max { error($0) < error($1) }?.tones ?? [0, 0, 0]
     }
 
-    /// The third app plays on the default output throughout. Everything else, everywhere, is the mix.
+    /// The third app plays on the default output throughout. Everything else, everywhere, is the mix. With no mix,
+    /// all three play there.
+    private func expected(on uid: String, _ gains: (Double, Double)?) -> [Double] {
+        let direct = uid == standard ? 1.0 : 0
+        guard let gains else { return [direct, direct, direct].map { $0 * level } }
+        return [uid == one ? gains.0 : 0, uid == two ? gains.1 : 0, direct].map { $0 * level }
+    }
+
     private func checkMix(_ title: String, _ gains: (Double, Double)) {
-        for (label, uid, expected) in [("first", one, [gains.0, 0, 0]), ("second", two, [0, gains.1, 0])] {
-            let wanted = zip(expected, [0, 0, uid == standard ? 1.0 : 0]).map { ($0 + $1) * level }
-            let measured = heard(on: uid)
-            report.check("\(title), \(label) output", zip(measured, wanted).allSatisfy(matches), describe(measured))
+        for uid in Set([one, two, standard]).sorted() {
+            let wanted = expected(on: uid, gains)
+            let measured = heard(on: uid, wanted: wanted)
+            report.check("\(title), on \(name(uid))", zip(measured, wanted).allSatisfy(matches), describe(measured))
         }
-        guard standard != one, standard != two else { return }
-        let measured = heard(on: standard)
-        let passed = zip(measured, [0, 0, level]).allSatisfy(matches)
-        report.check("\(title), nothing extra on the default output", passed, describe(measured))
     }
 
     private func matches(_ measured: Double, _ expected: Double) -> Bool {
