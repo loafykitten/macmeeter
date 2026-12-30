@@ -260,28 +260,27 @@ private extension MixerPanel {
         LiveMix { $0(&mix) }
     }
 
+    @ViewBuilder
     func section(_ title: String, inputs: Bool, sizes: Columns) -> some View {
         let sources = mix.sources.filter { $0.isInput == inputs }
-        return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(title.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(1.1)
-                Text("\(sources.count)")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                Spacer()
-            }
-            .foregroundStyle(Palette.subdued)
-            .padding(.horizontal, 19).frame(height: 31)
-            .background(Palette.section)
-            ForEach(sources) { source in
-                MixerRow(
-                    source: source, mix: mix, sizes: sizes,
-                    animate: animate, showDivider: source != sources.last, liveMix: liveMix,
-                    editSource: { editor = .input(source) },
-                    enableSend: { enable(source, $0) }
-                )
-                .equatable()
-                .id(source)
-            }
+        HStack(spacing: 8) {
+            Text(title.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(1.1)
+            Text("\(sources.count)")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+            Spacer()
+        }
+        .foregroundStyle(Palette.subdued)
+        .padding(.horizontal, 19).frame(height: 31)
+        .background(Palette.section)
+        ForEach(sources) { source in
+            MixerRow(
+                source: source, mix: mix, sizes: sizes,
+                animate: animate, showDivider: source != sources.last, liveMix: liveMix,
+                editSource: { editor = .input(source) },
+                enableSend: { enable(source, $0) }
+            )
+            .equatable()
+            .id(source)
         }
     }
 
