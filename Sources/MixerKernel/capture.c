@@ -1,0 +1,212 @@
+#include "kernel.h"
+#include <mach/mach_time.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MM_MASK (MM_HISTORY - 1)
+
+static double ticks_per_second;
+
+static void read_timebase(void) {
+    mach_timebase_info_data_t base;
+    mach_timebase_info(&base);
+    ticks_per_second = 1e9 * base.denom / base.numer;
+}
+
+double mm_host_ticks_per_second(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, read_timebase);
+    return ticks_per_second;
+}
+
+mm_capture *mm_capture_create(double sample_rate, mm_channel left, mm_channel right) {
+    if (!(sample_rate >= 1000 && sample_rate <= 1000000) || left.stride == 0 || right.stride == 0) return NULL;
+    mm_capture *capture = NULL;
+    if (posix_memalign((void **)&capture, 128, sizeof *capture) != 0) return NULL;
+    memset(capture, 0, sizeof *capture);
+    capture->rate = sample_rate;
+    capture->left = left;
+    capture->right = right;
+    capture->next_sample_time = -1;
+    atomic_store(&capture->clock_ticks_per_frame, mm_host_ticks_per_second() / sample_rate);
+    for (int channel = 0; channel < 2; channel++) {
+        capture->samples[channel] = calloc(MM_HISTORY + MM_MAX_TAPS, sizeof(float));
+        if (!capture->samples[channel]) {
+            mm_capture_free(capture);
+            return NULL;
+        }
+    }
+    return capture;
+}
+
+void mm_capture_free(mm_capture *capture) {
+    if (!capture) return;
+    free(capture->samples[0]);
+    free(capture->samples[1]);
+    free(capture);
+}
+
+double mm_capture_sample_rate(const mm_capture *capture) { return capture->rate; }
+
+/// Copy one channel into history, replacing anything that isn't a usable sample. Returns the highest level.
+static float store(float *history, uint64_t position, const float *input, uint32_t stride, uint32_t frames) {
+    float peak = 0;
+    uint32_t done = 0;
+    while (done < frames) {
+        uint32_t start = (uint32_t)(position + done) & MM_MASK;
+        uint32_t run = frames - done;
+        if (run > MM_HISTORY - start) run = MM_HISTORY - start;
+        float *out = history + start;
+        const float *in = input ? input + (size_t)done * stride : NULL;
+        if (!in) {
+            memset(out, 0, run * sizeof(float));
+        } else {
+            for (uint32_t i = 0; i < run; i++) {
+                float sample = in[(size_t)i * stride];
+                float level = fabsf(sample);
+                // False for NaN and infinity too.
+                bool usable = level <= 64.0f;
+                out[i] = usable ? sample : 0;
+                level = usable ? level : 0;
+                peak = level > peak ? level : peak;
+            }
+        }
+        if (start < MM_MAX_TAPS) {
+            uint32_t mirrored = run < MM_MAX_TAPS - start ? run : MM_MAX_TAPS - start;
+            memcpy(history + MM_HISTORY + start, out, mirrored * sizeof(float));
+        }
+        done += run;
+    }
+    return peak;
+}
+
+static const float *locate(const AudioBufferList *list, mm_channel channel, uint32_t *frames) {
+    if (channel.buffer >= list->mNumberBuffers) return NULL;
+    const AudioBuffer *buffer = &list->mBuffers[channel.buffer];
+    if (!buffer->mData || channel.offset >= channel.stride) return NULL;
+    uint32_t available = buffer->mDataByteSize / (uint32_t)sizeof(float) / channel.stride;
+    if (available < *frames) *frames = available;
+    return (const float *)buffer->mData + channel.offset;
+}
+
+void mm_capture_process(mm_capture *capture, const AudioBufferList *input, const AudioTimeStamp *time, uint64_t now) {
+    mm_count(&capture->callbacks, 1);
+    uint32_t frames = MM_HISTORY / 4;
+    const float *left = locate(input, capture->left, &frames);
+    const float *right = locate(input, capture->right, &frames);
+    if (!left || !right || frames == 0) return;
+
+    uint64_t written = atomic_load_explicit(&capture->written, memory_order_relaxed);
+    double ticks_per_frame = mm_host_ticks_per_second() / capture->rate;
+    if ((time->mFlags & kAudioTimeStampRateScalarValid) && time->mRateScalar > 0.9 && time->mRateScalar < 1.1) {
+        ticks_per_frame *= time->mRateScalar;
+    }
+
+    // Fill short gaps with silence, so later audio keeps its place on the clock.
+    if (time->mFlags & kAudioTimeStampSampleTimeValid) {
+        double missing = time->mSampleTime - capture->next_sample_time;
+        if (capture->next_sample_time >= 0 && missing >= 1) {
+            mm_count(&capture->gaps, 1);
+            if (missing <= MM_HISTORY / 8) {
+                store(capture->samples[0], written, NULL, 1, (uint32_t)missing);
+                store(capture->samples[1], written, NULL, 1, (uint32_t)missing);
+                written += (uint32_t)missing;
+            }
+        }
+        capture->next_sample_time = time->mSampleTime + frames;
+    }
+
+    float peak = store(capture->samples[0], written, left, capture->left.stride, frames);
+    float other = store(capture->samples[1], written, right, capture->right.stride, frames);
+    if (other > peak) peak = other;
+    mm_raise_peak(&capture->peak, peak);
+    if (peak > 0) {
+        mm_count(&capture->signal_callbacks, 1);
+        atomic_store_explicit(&capture->last_signal_time, now, memory_order_relaxed);
+    }
+
+    uint64_t host_time = (time->mFlags & kAudioTimeStampHostTimeValid)
+        ? time->mHostTime
+        : now - (uint64_t)(frames * ticks_per_frame);
+    double lateness = ((double)(int64_t)(now - host_time)) / ticks_per_frame - frames;
+    // Forget an unusually late callback over a few seconds.
+    double remembered = capture->lateness * 0.999;
+    capture->lateness = lateness > remembered ? lateness : remembered;
+
+    uint32_t sequence = atomic_load_explicit(&capture->sequence, memory_order_relaxed);
+    atomic_store_explicit(&capture->sequence, sequence + 1, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&capture->clock_position, written, memory_order_relaxed);
+    atomic_store_explicit(&capture->clock_host_time, host_time, memory_order_relaxed);
+    atomic_store_explicit(&capture->clock_ticks_per_frame, ticks_per_frame, memory_order_relaxed);
+    atomic_store_explicit(&capture->clock_block, frames, memory_order_relaxed);
+    atomic_store_explicit(&capture->clock_lateness, capture->lateness, memory_order_relaxed);
+    atomic_store_explicit(&capture->sequence, sequence + 2, memory_order_release);
+    atomic_store_explicit(&capture->written, written + frames, memory_order_release);
+}
+
+bool mm_capture_clock(const mm_capture *capture, mm_clock *clock) {
+    for (int attempt = 0; attempt < 4; attempt++) {
+        uint32_t before = atomic_load_explicit(&capture->sequence, memory_order_acquire);
+        if (before == 0) return false;
+        if (before & 1) continue;
+        mm_clock copy = {
+            .position = atomic_load_explicit(&capture->clock_position, memory_order_relaxed),
+            .host_time = atomic_load_explicit(&capture->clock_host_time, memory_order_relaxed),
+            .ticks_per_frame = atomic_load_explicit(&capture->clock_ticks_per_frame, memory_order_relaxed),
+            .block = atomic_load_explicit(&capture->clock_block, memory_order_relaxed),
+            .lateness = atomic_load_explicit(&capture->clock_lateness, memory_order_relaxed),
+        };
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load_explicit(&capture->sequence, memory_order_relaxed) == before) {
+            *clock = copy;
+            return true;
+        }
+    }
+    return false;
+}
+
+OSStatus mm_capture_ioproc(AudioObjectID device, const AudioTimeStamp *now, const AudioBufferList *input,
+                           const AudioTimeStamp *input_time, AudioBufferList *output,
+                           const AudioTimeStamp *output_time, void *client) {
+    (void)device, (void)output_time;
+    // This device may only be here to provide a clock, so never leave anything in its output.
+    for (uint32_t i = 0; output && i < output->mNumberBuffers; i++) {
+        if (output->mBuffers[i].mData) memset(output->mBuffers[i].mData, 0, output->mBuffers[i].mDataByteSize);
+    }
+    if (client && input) {
+        uint64_t time = (now->mFlags & kAudioTimeStampHostTimeValid) ? now->mHostTime : mach_absolute_time();
+        mm_capture_process(client, input, input_time, time);
+    }
+    return noErr;
+}
+
+mm_capture_stats mm_capture_get_stats(const mm_capture *capture) {
+    return (mm_capture_stats){
+        .callbacks = atomic_load_explicit(&capture->callbacks, memory_order_relaxed),
+        .frames = atomic_load_explicit(&capture->written, memory_order_relaxed),
+        .signal_callbacks = atomic_load_explicit(&capture->signal_callbacks, memory_order_relaxed),
+        .last_signal_time = atomic_load_explicit(&capture->last_signal_time, memory_order_relaxed),
+        .gaps = atomic_load_explicit(&capture->gaps, memory_order_relaxed),
+    };
+}
+
+float mm_capture_take_peak(mm_capture *capture) {
+    return atomic_exchange_explicit(&capture->peak, 0, memory_order_relaxed);
+}
+
+bool mm_capture_read(const mm_capture *capture, uint64_t from, float *left, float *right, uint32_t frames) {
+    uint64_t written = atomic_load_explicit(&capture->written, memory_order_acquire);
+    if (from + frames > written || written - from > MM_HISTORY) return false;
+    for (uint32_t i = 0; i < frames; i++) {
+        uint32_t index = (uint32_t)(from + i) & MM_MASK;
+        left[i] = capture->samples[0][index];
+        right[i] = capture->samples[1][index];
+    }
+    atomic_thread_fence(memory_order_acquire);
+    // The writer may have lapped the copy. Allow for the block it could be part way through.
+    written = atomic_load_explicit(&capture->written, memory_order_relaxed);
+    return written - from <= MM_HISTORY - MM_HISTORY / 4;
+}
