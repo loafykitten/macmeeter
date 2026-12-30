@@ -70,6 +70,7 @@ struct mm_output {
     // Audio thread only.
     _Alignas(128) float gain;
     float mix[2][MM_MAX_BLOCK];
+    mm_scratch scratch;
     mm_limiter limiter;
 
     /// Odd while a callback is using the table.
@@ -166,7 +167,7 @@ void mm_output_process(mm_output *output, AudioBufferList *data, const AudioTime
         memset(right, 0, block * sizeof(float));
         uint64_t block_time = host_time + (uint64_t)(done * ticks_per_frame);
         for (uint32_t i = 0; table && i < table->count; i++) {
-            mm_send_mix(table->sends[i], left, right, block, block_time, now, ahead);
+            mm_send_mix(table->sends[i], left, right, block, block_time, now, ahead, &output->scratch);
         }
 
         float gain = output->gain;

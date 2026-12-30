@@ -3,7 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MM_MASK (MM_HISTORY - 1)
 #define FADE_FRAMES 128u          // fade in after a start, and out before a dropout
 #define RAMP_SECONDS 0.010        // time for a gain change from 0 to 1
 #define MAX_CORRECTION 0.005      // most the resampler may bend the rate to follow a clock
@@ -29,11 +28,11 @@ struct mm_send {
     double extra;       // safety added after dropouts, in capture frames
     uint64_t starved_at;
     uint64_t starved_after;  // frames the capture had written when this send ran out
+    uint64_t played;         // everything before this has been played or passed over, and must not come back
     float gain;
     float fade;
     bool running;
     mm_clock clock;
-    float block[2][MM_MAX_BLOCK];
 
     // Written by the audio thread, read anywhere.
     _Alignas(128) _Atomic float current_gain;
@@ -121,11 +120,15 @@ static inline float approach(float value, float target, float step) {
     return value < target ? target : value;
 }
 
-static void stop_running(mm_send *send, uint64_t now, uint64_t written) {
+/// `written` is how much had been captured. When a send runs dry it passes over the little it couldn't use yet, or
+/// that would turn up as a blip once the source returns.
+static void stop_running(mm_send *send, uint64_t now, uint64_t written, bool ran_dry) {
     if (send->running) {
         send->starved_at = now;
         send->starved_after = written;
     }
+    uint64_t passed = ran_dry ? written : send->position;
+    if (passed > send->played) send->played = passed;
     send->running = false;
     send->fade = 0;
     atomic_store_explicit(&send->reported_running, false, memory_order_relaxed);
@@ -153,7 +156,7 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
     double oldest = (double)written - MM_HISTORY + MM_HISTORY / 4 + MM_MAX_TAPS;
     // Wait until the whole filter window lies in audio from since the source last started.
     double fresh = (double)atomic_load_explicit(&send->capture->fresh_from, memory_order_relaxed);
-    if (start < fresh + send->filter->taps || start < oldest) return false;
+    if (start < fresh + send->filter->taps || start < oldest || start < (double)send->played) return false;
     send->position = (uint64_t)start;
     send->fraction = start - (double)send->position;
     send->correction = 0;
@@ -166,10 +169,11 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
 }
 
 void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint64_t time, uint64_t now,
-                 double ahead) {
+                 double ahead, mm_scratch *scratch) {
     float target = atomic_load_explicit(&send->target, memory_order_relaxed);
     if (target == 0 && send->gain == 0) {
         // Nothing to hear. Start from the clock again when there is.
+        if (send->position > send->played) send->played = send->position;
         send->running = false;
         send->starved_at = 0;
         atomic_store_explicit(&send->reported_running, false, memory_order_relaxed);
@@ -195,7 +199,7 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     if (send->running) {
         double error = clock_now - ((double)send->position + send->fraction) - send->delay;
         if (fabs(error) > RESYNC_SECONDS * rate) {
-            stop_running(send, now, written);
+            stop_running(send, now, written, false);
         } else {
             double seconds = frames / send->output_rate;
             double limit = MAX_CORRECTION * rate;
@@ -227,29 +231,42 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     double fraction = send->fraction;
     float gain = send->gain;
     float fade = send->fade;
-    const float *samples_left = capture->samples[0];
-    const float *samples_right = capture->samples[1];
-    for (uint32_t i = 0; i < ready; i++) {
-        uint32_t first = (uint32_t)(position - half + 1) & MM_MASK;
-        float l, r;
-        interpolate(filter, samples_left + first, samples_right + first, fraction, &l, &r);
-        gain = approach(gain, target, step);
-        if (starved && i >= fade_from) {
-            fade = fmaxf(0, fade - 1.0f / (float)(ready - fade_from));
-        } else if (fade < 1) {
-            fade = fminf(1, fade + 1.0f / FADE_FRAMES);
+    bool kept = true;
+    // Resample from a private copy, a window at a time. The history can change at any moment.
+    for (uint32_t done = 0; done < ready;) {
+        uint32_t count = (uint32_t)((MM_WINDOW - filter->taps - 1) / ratio);
+        if (count > ready - done) count = ready - done;
+        if (count == 0) count = 1;
+        uint32_t span = (uint32_t)(fraction + (count - 1) * ratio) + filter->taps;
+        uint64_t base = position;
+        if (span > MM_WINDOW ||
+            !mm_capture_copy(capture, base - half + 1, scratch->window[0], scratch->window[1], span)) {
+            kept = false;
+            break;
         }
-        send->block[0][i] = l * gain * fade;
-        send->block[1][i] = r * gain * fade;
-        fraction += ratio;
-        uint64_t whole = (uint64_t)fraction;
-        position += whole;
-        fraction -= (double)whole;
+        for (uint32_t i = done; i < done + count; i++) {
+            size_t offset = (size_t)(position - base);
+            float l, r;
+            interpolate(filter, scratch->window[0] + offset, scratch->window[1] + offset, fraction, &l, &r);
+            gain = approach(gain, target, step);
+            if (starved && i >= fade_from) {
+                fade = fmaxf(0, fade - 1.0f / (float)(ready - fade_from));
+            } else if (fade < 1) {
+                fade = fminf(1, fade + 1.0f / FADE_FRAMES);
+            }
+            scratch->block[0][i] = l * gain * fade;
+            scratch->block[1][i] = r * gain * fade;
+            fraction += ratio;
+            uint64_t whole = (uint64_t)fraction;
+            position += whole;
+            fraction -= (double)whole;
+        }
+        done += count;
     }
-    if (mm_capture_kept(capture, send->position - half)) {
+    if (kept) {
         for (uint32_t i = 0; i < ready; i++) {
-            left[i] += send->block[0][i];
-            right[i] += send->block[1][i];
+            left[i] += scratch->block[0][i];
+            right[i] += scratch->block[1][i];
         }
     } else {
         // This thread was held up so long that the history changed underneath it. Drop the block and start again.
@@ -260,6 +277,6 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     send->fraction = fraction;
     send->gain = gain;
     send->fade = fade;
-    if (starved) stop_running(send, now, written);
+    if (starved) stop_running(send, now, written, kept);
     atomic_store_explicit(&send->current_gain, gain, memory_order_relaxed);
 }

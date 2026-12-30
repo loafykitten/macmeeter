@@ -77,6 +77,11 @@ package class SimulatedDevice {
         schedule()
     }
 
+    /// Count from zero again, as a device that restarted does. Call while it isn't running.
+    package func resetClock() {
+        frame = 0
+    }
+
     func callback(frame _: Int, count _: Int, dueAt _: Double, now _: Double) {}
 
     func timestamp(frame: Int, at time: Double) -> AudioTimeStamp {

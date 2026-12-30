@@ -8,6 +8,7 @@
 #define MM_MAX_TAPS 256u     // longest resampling filter
 #define MM_PHASES 256u       // filter positions between two samples
 #define MM_MAX_BLOCK 1024u   // frames mixed at once; longer callbacks loop
+#define MM_WINDOW 4096u      // history copied at once to resample from
 
 // MARK: Clock
 
@@ -24,8 +25,9 @@ typedef struct {
 struct mm_capture {
     double rate;
     mm_channel left, right;
-    // Each channel holds MM_HISTORY frames, then repeats the first MM_MAX_TAPS, so any filter window is contiguous.
-    float *samples[2];
+    /// MM_HISTORY frames, both channels of each packed together. Atomic, because a reader that is held up can still
+    /// be copying a frame when the writer comes round to replace it. It then finds out from `reserved` and drops it.
+    _Atomic uint64_t *frames;
 
     /// Frames ready to read, and frames written once the callback in progress ends. History older than
     /// `reserved - MM_HISTORY` may already be changing, so readers check it again after they copy.
@@ -55,11 +57,8 @@ struct mm_capture {
 
 bool mm_capture_clock(const mm_capture *capture, mm_clock *clock);
 
-/// Whether frames from `first` on were still intact after a reader finished with them.
-static inline bool mm_capture_kept(const mm_capture *capture, uint64_t first) {
-    atomic_thread_fence(memory_order_acquire);
-    return atomic_load_explicit(&capture->reserved, memory_order_relaxed) - first <= MM_HISTORY;
-}
+/// Copy `count` frames of history from `first`. False if any had been replaced by the time the copy was done.
+bool mm_capture_copy(const mm_capture *capture, uint64_t first, float *left, float *right, uint32_t count);
 
 // MARK: Filter
 
@@ -74,10 +73,16 @@ const mm_filter *mm_filter_for(double input_rate, double output_rate);
 
 // MARK: Send
 
+/// Working space for one output's sends, which take turns with it.
+typedef struct {
+    float window[2][MM_WINDOW];
+    float block[2][MM_MAX_BLOCK];
+} mm_scratch;
+
 /// Add this send's next frames to the mix. `time` is when the first frame plays, and `ahead` is how many
 /// seconds after `now` the whole callback ends.
 void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint64_t time, uint64_t now,
-                 double ahead);
+                 double ahead, mm_scratch *scratch);
 
 // MARK: Limiter
 

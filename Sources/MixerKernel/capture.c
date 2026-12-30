@@ -32,20 +32,17 @@ mm_capture *mm_capture_create(double sample_rate, mm_channel left, mm_channel ri
     capture->right = right;
     capture->next_sample_time = -1;
     atomic_store(&capture->clock_ticks_per_frame, mm_host_ticks_per_second() / sample_rate);
-    for (int channel = 0; channel < 2; channel++) {
-        capture->samples[channel] = calloc(MM_HISTORY + MM_MAX_TAPS, sizeof(float));
-        if (!capture->samples[channel]) {
-            mm_capture_free(capture);
-            return NULL;
-        }
+    capture->frames = calloc(MM_HISTORY, sizeof *capture->frames);
+    if (!capture->frames) {
+        mm_capture_free(capture);
+        return NULL;
     }
     return capture;
 }
 
 void mm_capture_free(mm_capture *capture) {
     if (!capture) return;
-    free(capture->samples[0]);
-    free(capture->samples[1]);
+    free(capture->frames);
     free(capture);
 }
 
@@ -57,36 +54,41 @@ static void reserve(mm_capture *capture, uint64_t end) {
     atomic_thread_fence(memory_order_release);
 }
 
-/// Copy one channel into history, replacing anything that isn't a usable sample. Returns the highest level.
-static float store(float *history, uint64_t position, const float *input, uint32_t stride, uint32_t frames) {
+static inline uint64_t pack(float left, float right) {
+    float pair[2] = { left, right };
+    uint64_t frame;
+    memcpy(&frame, pair, sizeof frame);
+    return frame;
+}
+
+static inline float usable(float sample) {
+    // False for NaN and infinity too.
+    return fabsf(sample) <= 64.0f ? sample : 0;
+}
+
+/// Add frames to history, replacing anything that isn't a usable sample. With no input, add silence.
+/// Returns the highest level.
+static float store(mm_capture *capture, uint64_t position, const float *left, const float *right, uint32_t frames) {
     float peak = 0;
-    uint32_t done = 0;
-    while (done < frames) {
-        uint32_t start = (uint32_t)(position + done) & MM_MASK;
-        uint32_t run = frames - done;
-        if (run > MM_HISTORY - start) run = MM_HISTORY - start;
-        float *out = history + start;
-        const float *in = input ? input + (size_t)done * stride : NULL;
-        if (!in) {
-            memset(out, 0, run * sizeof(float));
-        } else {
-            for (uint32_t i = 0; i < run; i++) {
-                float sample = in[(size_t)i * stride];
-                float level = fabsf(sample);
-                // False for NaN and infinity too.
-                bool usable = level <= 64.0f;
-                out[i] = usable ? sample : 0;
-                level = usable ? level : 0;
-                peak = level > peak ? level : peak;
-            }
-        }
-        if (start < MM_MAX_TAPS) {
-            uint32_t mirrored = run < MM_MAX_TAPS - start ? run : MM_MAX_TAPS - start;
-            memcpy(history + MM_HISTORY + start, out, mirrored * sizeof(float));
-        }
-        done += run;
+    for (uint32_t i = 0; i < frames; i++) {
+        float l = left ? usable(left[(size_t)i * capture->left.stride]) : 0;
+        float r = right ? usable(right[(size_t)i * capture->right.stride]) : 0;
+        peak = fmaxf(peak, fmaxf(fabsf(l), fabsf(r)));
+        atomic_store_explicit(&capture->frames[(position + i) & MM_MASK], pack(l, r), memory_order_relaxed);
     }
     return peak;
+}
+
+bool mm_capture_copy(const mm_capture *capture, uint64_t first, float *left, float *right, uint32_t count) {
+    for (uint32_t i = 0; i < count; i++) {
+        uint64_t frame = atomic_load_explicit(&capture->frames[(first + i) & MM_MASK], memory_order_relaxed);
+        float pair[2];
+        memcpy(pair, &frame, sizeof pair);
+        left[i] = pair[0];
+        right[i] = pair[1];
+    }
+    atomic_thread_fence(memory_order_acquire);
+    return atomic_load_explicit(&capture->reserved, memory_order_relaxed) - first <= MM_HISTORY;
 }
 
 static const float *locate(const AudioBufferList *list, mm_channel channel, uint32_t *frames) {
@@ -126,15 +128,12 @@ void mm_capture_process(mm_capture *capture, const AudioBufferList *input, const
         // Fill a short gap with silence, so later audio keeps its place on the clock.
         mm_count(&capture->gaps, 1);
         reserve(capture, written + (uint32_t)missing);
-        store(capture->samples[0], written, NULL, 1, (uint32_t)missing);
-        store(capture->samples[1], written, NULL, 1, (uint32_t)missing);
+        store(capture, written, NULL, NULL, (uint32_t)missing);
         written += (uint32_t)missing;
     }
 
     reserve(capture, written + frames);
-    float peak = store(capture->samples[0], written, left, capture->left.stride, frames);
-    float other = store(capture->samples[1], written, right, capture->right.stride, frames);
-    if (other > peak) peak = other;
+    float peak = store(capture, written, left, right, frames);
     mm_raise_peak(&capture->peak, peak);
     if (peak > 0) {
         mm_count(&capture->signal_callbacks, 1);
@@ -214,10 +213,5 @@ float mm_capture_take_peak(mm_capture *capture) {
 bool mm_capture_read(const mm_capture *capture, uint64_t from, float *left, float *right, uint32_t frames) {
     uint64_t written = atomic_load_explicit(&capture->written, memory_order_acquire);
     if (from + frames > written || written - from > MM_HISTORY) return false;
-    for (uint32_t i = 0; i < frames; i++) {
-        uint32_t index = (uint32_t)(from + i) & MM_MASK;
-        left[i] = capture->samples[0][index];
-        right[i] = capture->samples[1][index];
-    }
-    return mm_capture_kept(capture, from);
+    return mm_capture_copy(capture, from, left, right, frames);
 }

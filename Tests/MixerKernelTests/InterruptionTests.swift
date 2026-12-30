@@ -59,28 +59,78 @@ import Testing
     #expect(mm_send_get_stats(kept).starts == 1)
 }
 
-@Test func resumedSourceNeverReplaysWhatCameBefore() {
-    // Every block size and pause shifts where reading would start.
-    for (block, pause) in [(128, 0.2), (512, 0.3), (512, 1), (2048, 0.5)] {
+/// Some sources stop their own clock while they pause, some keep counting, and some start over.
+@Test(arguments: ["stopped", "kept counting", "started over"], [0.005, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 1])
+func resumedSourceNeverReplaysWhatCameBefore(clock: String, pause: Double) {
+    for block in [128, 512, 2048] {
         let simulation = Simulation()
+        // Positive before the pause and negative after, so there is no mistaking one for the other.
         let source = SimulatedSource(rate: 48000, block: block, signal: { _, _ in 0.5 })
         let output = SimulatedOutput(rate: 48000, block: block)
         output.connect(source)
         simulation.add(source)
         simulation.add(output)
         simulation.run(1)
-        #expect(abs((output.left.last ?? 0) - 0.5) < 0.001)
+        let heard = output.left.count
         simulation.remove(source)
         simulation.run(pause)
-        output.forget()
         source.signal = { _, _ in -0.5 }
-        // Back on the device's clock, as after a pause, and with that clock reset, as after a restart.
-        source.skip(Int(pause * 48000))
+        if clock == "kept counting" { source.skip(Int(pause * 48000)) }
+        if clock == "started over" { source.resetClock() }
         simulation.add(source)
         simulation.run(1)
-        #expect(output.left.allSatisfy { $0 <= 0.001 })
         #expect(abs((output.left.last ?? 0) + 0.5) < 0.001)
+        // The end of the old sound may still play out. Once it has stopped, it must not come back. The step from
+        // silence
+        // to the new sound rings a little, up to a tenth of its size.
+        let after = output.left[heard...]
+        guard let quiet = after.firstIndex(where: { abs($0) < 0.0001 }) else { continue }
+        #expect(after[quiet...].allSatisfy { $0 < 0.06 }, "\(clock), \(pause) s, \(block) frames")
     }
+}
+
+/// Run with `--sanitize=thread`. Frames say where they belong, so a read that mixes old and new gives itself away.
+@Test func readersNeverSeeHistoryChange() async throws {
+    let capture = try #require(mm_capture_create(48000, mm_channel(buffer: 0, offset: 0, stride: 2),
+                                                 mm_channel(buffer: 0, offset: 1, stride: 2)))
+    nonisolated(unsafe) let shared = capture
+    let blocks = 6000
+    let writer = Task.detached {
+        var samples = [Float](repeating: 0, count: 1024)
+        for block in 0 ..< blocks {
+            for index in 0 ..< 512 {
+                let position = block * 512 + index
+                samples[index * 2] = Float(position % 4096) / 4096
+                samples[index * 2 + 1] = Float(position / 4096) / 4096
+            }
+            var time = AudioTimeStamp()
+            time.mSampleTime = Double(block * 512)
+            time.mHostTime = Simulation.ticks(Double(block) * 512 / 48000)
+            time.mFlags = [.sampleTimeValid, .hostTimeValid]
+            withBuffers(&samples, channels: 2) { mm_capture_process(shared, $0, &time, time.mHostTime) }
+        }
+    }
+    var left = [Float](repeating: 0, count: 4096), right = left
+    var whole = 0, dropped = 0, wrong = 0
+    while mm_capture_get_stats(capture).frames < UInt64(blocks * 512) {
+        let written = mm_capture_get_stats(capture).frames
+        // Right at the edge of what is kept, where the writer is about to be.
+        guard written > 65536 else { continue }
+        let from = written - 65536 + 256
+        guard mm_capture_read(capture, from, &left, &right, 4096) else {
+            dropped += 1
+            continue
+        }
+        whole += 1
+        for index in 0 ..< 4096 {
+            let position = Int(from) + index
+            if left[index] != Float(position % 4096) / 4096 || right[index] != Float(position / 4096) /
+                4096 { wrong += 1 }
+        }
+    }
+    await writer.value
+    #expect(wrong == 0 && dropped > 0, "whole \(whole), dropped \(dropped)")
+    mm_capture_free(capture)
 }
 
 @Test func readerHeldUpForTooLongDropsToSilence() {
