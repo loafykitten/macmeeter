@@ -257,14 +257,7 @@ private extension MixerPanel {
     }
 
     var liveMix: LiveMix {
-        LiveMix(
-            get: { model.liveProfiles.mix },
-            update: { change in
-                var copy = model.liveProfiles
-                change(&copy.mix)
-                model.profiles = copy
-            }
-        )
+        LiveMix { $0(&mix) }
     }
 
     func section(_ title: String, inputs: Bool, sizes: Columns) -> some View {

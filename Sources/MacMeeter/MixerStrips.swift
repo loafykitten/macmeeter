@@ -11,13 +11,6 @@ struct OutputView: View, Equatable {
         lhs.state == rhs.state
     }
 
-    var levelBinding: Binding<Int> {
-        Binding(
-            get: { liveMix.get().busMix(bus).level },
-            set: { value in liveMix.update { $0.setOutputLevel(value, bus) } }
-        )
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: state.compact ? 7 : 11) {
@@ -85,8 +78,7 @@ struct OutputView: View, Equatable {
     private var levels: some View {
         HStack(spacing: 8) {
             MuteButton(name: output.name, muted: output.muted) { liveMix.update { $0.toggleMute(bus) } }
-            LevelControl(level: levelBinding, color: bus.color, name: output.name + " output", isOutput: true,
-                         key: .output(bus))
+            LevelControl(key: .output(bus), color: bus.color, name: output.name + " output")
                 .opacity(output.muted ? 0.45 : 1)
         }
         let sends = state.meterSends
@@ -298,13 +290,6 @@ struct SendView: View, Equatable {
         lhs.state == rhs.state
     }
 
-    var levelBinding: Binding<Int> {
-        Binding(
-            get: { liveMix.get().send(state.source, state.bus).level },
-            set: { value in liveMix.update { $0.setLevel(value, state.source, state.bus) } }
-        )
-    }
-
     var body: some View {
         let name = state.sourceName + " to " + state.busName
         Group {
@@ -320,8 +305,7 @@ struct SendView: View, Equatable {
                     StopSendButton(name: name, color: state.bus.color) {
                         liveMix.update { $0.setEnabled(false, state.source, state.bus) }
                     }
-                    LevelControl(level: levelBinding, color: state.bus.color, name: name,
-                                 key: .send(state.source, state.bus))
+                    LevelControl(key: .send(state.source, state.bus), color: state.bus.color, name: name)
                 }
             } else {
                 StartSendButton(name: name, level: state.route.level, color: state.bus.color, action: enable)
