@@ -39,24 +39,25 @@ package final class ProcessDirectory {
         return last
     }
 
-    private static func app(for pid: pid_t) -> AppIdentity? {
+    /// The app itself, then the app whose bundle it runs from, and only then whoever macOS holds responsible. An app
+    /// started from a terminal is its own app, though macOS holds the terminal responsible for it.
+    static func app(for pid: pid_t) -> AppIdentity? {
         let responsible = responsiblePID(for: pid)
-        for candidate in [responsible, pid].compactMap(\.self) {
-            if let app = NSRunningApplication(processIdentifier: candidate), app.activationPolicy == .regular,
-               let bundleID = app.bundleIdentifier {
-                return AppIdentity(bundleID: bundleID, name: app.localizedName ?? bundleID,
-                                   url: app.bundleURL.map(resolved))
-            }
-        }
-        // Menu bar apps and background helpers have no regular app, so go by the bundle they run from.
-        for candidate in [pid, responsible].compactMap(\.self) {
-            guard let url = bundleURL(of: candidate), let bundle = Bundle(url: url),
-                  let bundleID = bundle.bundleIdentifier,
-                  !url.path.hasPrefix("/System/Library/") else { continue }
-            let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
-            return AppIdentity(bundleID: bundleID, name: name, url: resolved(url))
-        }
-        return nil
+        return regularApp(pid) ?? bundledApp(pid) ?? responsible.flatMap { regularApp($0) ?? bundledApp($0) }
+    }
+
+    private static func regularApp(_ pid: pid_t) -> AppIdentity? {
+        guard let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
+              let bundleID = app.bundleIdentifier else { return nil }
+        return AppIdentity(bundleID: bundleID, name: app.localizedName ?? bundleID, url: app.bundleURL.map(resolved))
+    }
+
+    /// Helpers and menu bar apps have no regular app of their own, so go by the bundle they run from.
+    private static func bundledApp(_ pid: pid_t) -> AppIdentity? {
+        guard let url = bundleURL(of: pid), !url.path.hasPrefix("/System/Library/"), let bundle = Bundle(url: url),
+              let bundleID = bundle.bundleIdentifier else { return nil }
+        let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        return AppIdentity(bundleID: bundleID, name: name, url: resolved(url))
     }
 
     /// One spelling for each bundle, so one app never looks like two copies.

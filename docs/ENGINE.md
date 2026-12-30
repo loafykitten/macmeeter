@@ -47,7 +47,9 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 | Behaviour | Response |
 | --- | --- |
 | A tap can't change which processes it covers. | Helpers found together share a tap. Ones that start later get another. Each tap is judged by its own sound. |
-| Tapping by bundle ID misses Safari's audio process. | Processes are found live and credited to the app responsible for them. |
+| Tapping by bundle ID misses Safari's audio process. | Processes are found live and credited to the app they run from, or failing that, the app responsible for them. |
+| Opening the first tap waits until someone answers the permission prompt. Measured on macOS 27.3. | Devices open on the engine's own queue, so the window stays usable. Changes to the mix wait with it. |
+| Buffer sizes are private to each process. Measured on macOS 27.3. | Latency settings don't affect other apps using the same device. |
 | A tap may never run without an output device beside it. | Each tap is clocked by the built-in speakers, which can't be unplugged. Macs without them use the default output, then any other. |
 | macOS 26 taps can go silent after some minutes. | An app that was heard, still says it is playing, and is silent for 8 seconds gets a new tap. After three tries it is shown as quiet, because a pause looks the same. **Reconnect** in its menu tries again. |
 | Open devices keep a Mac awake. | MacMeeter opts out, and opens an output only when something can use it. |
@@ -92,6 +94,6 @@ Everything here runs in `swift test` without opening an audio device.
 Run `scripts/live-test.sh`, then work through the [hardware checklist](HARDWARE_CHECKLIST.md). Until then, treat these as open:
 
 - Whether taps, muting and handover behave as described on real apps.
-- Real latency. By design the mixer adds roughly three and a half buffers, or about 19 ms at the Balanced setting, on top of the devices' own delay.
-- Drift and dropouts over an hour.
+- Latency from end to end. The mixer's own share is in the measurements above. The devices add theirs.
+- An hour of captured apps. Real devices have been measured on their own, below.
 - Whether the installed driver works in the audio server's sandbox. In particular, if the sandbox hides who owns a process, every reader hears silence, and the driver logs why.

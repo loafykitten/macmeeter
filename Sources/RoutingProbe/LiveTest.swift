@@ -152,11 +152,13 @@ final class LiveTest {
             report.check(String(format: "\(name(uid)) is clean and level for %.0f minutes", elapsed / 60),
                          bad[uid] == nil && coverage.seconds > 0, "\(bad[uid] ?? 0) bad stretches")
         }
-        report.note(String(
-            format: "| Info | Worst of the run | level off by %.2f%%, residual %.3f%% |",
-            worstLevel * 100,
-            worstResidual * 100
-        ))
+        report.note(String(format: "| Info | Worst of the run | level off by %.2f%%, residual %.3f%% |",
+                           worstLevel * 100, worstResidual * 100))
+        checkRoutes(engine, watches)
+        report.note(String(format: "| Info | CPU, including the measurement | %.1f%% of one core |", cpu))
+    }
+
+    private func checkRoutes(_ engine: LiveEngine, _ watches: [String: RouteWatch]) {
         for (label, uid) in [("first", one), ("second", two)] {
             let watch = watches[uid] ?? RouteWatch()
             report.check("No interruptions on the \(label) output", watch.interruptions == 0, "\(watch.interruptions)")
@@ -164,7 +166,6 @@ final class LiveTest {
                          String(format: "at most %.1f ppm", watch.worstDrift))
             noteStatistics(engine, label, uid)
         }
-        report.note(String(format: "| Info | CPU, including the measurement | %.1f%% of one core |", cpu))
     }
 
     private func noteStatistics(_ engine: LiveEngine, _ label: String, _ uid: String) {

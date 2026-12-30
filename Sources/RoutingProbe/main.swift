@@ -7,9 +7,12 @@ import MixerKernel
 //
 //   list                                     show devices and audio apps, without opening anything
 //   run --minutes N --first UID --second UID --report FILE
+//   devices --input UID --outputs UID[;UID…] --minutes N --report FILE
+//                                            real devices only; captures no apps
 //   hold --first UID --second UID            mix until killed, for the force-quit check
 
 let arguments = CommandLine.arguments
+setvbuf(stdout, nil, _IOLBF, 0)
 func option(_ name: String) -> String? {
     guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
     return arguments[index + 1]
@@ -47,12 +50,19 @@ func plan(_ one: String, _ two: String, gains: (Float, Float), outputs: (Float, 
 }
 
 func list() {
+    print("Inputs")
+    for device in (try? AudioHardwareSystem.shared.devices) ?? [] {
+        let channels = ((try? device.inputStreamConfiguration) ?? []).reduce(0) { $0 + $1.mNumberChannels }
+        guard channels > 0, let uid = try? device.uid, let name = try? device.name else { continue }
+        print("\(uid)\t\(name)\t\(channels) channels")
+    }
+    print("\nOutputs")
     for device in (try? AudioHardwareSystem.shared.devices) ?? [] {
         let outputs = ((try? device.outputStreamConfiguration) ?? []).map(\.mNumberChannels)
         guard !outputs.isEmpty, let uid = try? device.uid, let name = try? device.name else { continue }
         print("\(uid)\t\(name)\t\((try? device.nominalSampleRate) ?? 0) Hz")
     }
-    print()
+    print("\nApps")
     for process in ProcessDirectory().read().sorted(by: { $0.app.name < $1.app.name }) {
         print("\(process.app.bundleID)\t\(process.app.name)\(process.isPlaying ? "\tplaying" : "")")
     }
@@ -87,6 +97,20 @@ case "run":
         print("Stopped: \(error.localizedDescription)")
         exit(2)
     }
+case "devices":
+    guard let input = option("--input"), let list = option("--outputs"), let file = option("--report") else {
+        print("devices needs --input, --outputs and --report")
+        exit(64)
+    }
+    do {
+        let test = DeviceTest(input: input, outputs: list.split(separator: ";").map(String.init))
+        let minutes = Double(option("--minutes") ?? "1") ?? 1
+        let failures = try await test.run(minutes: minutes, to: URL(filePath: file))
+        exit(failures == 0 ? 0 : 1)
+    } catch {
+        print("Stopped: \(error.localizedDescription)")
+        exit(2)
+    }
 default:
-    print("Use list, run or hold. scripts/live-test.sh explains.")
+    print("Use list, run, devices or hold. scripts/live-test.sh explains.")
 }

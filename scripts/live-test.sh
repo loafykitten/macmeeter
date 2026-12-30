@@ -3,9 +3,11 @@
 #
 #   scripts/live-test.sh list
 #   scripts/live-test.sh run --first UID --second UID [--minutes 60]
+#   scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' [--minutes 60]
 #
 # This uses your real outputs. The tones are 60 dB down, too quiet to notice, and only the test's own sound is
-# captured. macOS asks for permission to capture audio the first time. The report goes to docs/measurements/.
+# captured. macOS asks for permission the first time, and `run` waits until someone answers. Reports go to
+# docs/measurements/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

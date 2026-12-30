@@ -23,6 +23,25 @@ import Testing
     #expect(ProcessDirectory.bundleURL(inPath: "/usr/sbin/coreaudiod") == nil)
 }
 
+/// Launched from a terminal, an app is still itself, though macOS holds the terminal responsible for it.
+@Test func bundledProcessIsCreditedToItsOwnApp() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "MacMeeterTests." + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let contents = folder.appending(path: "Sleeper.app/Contents")
+    try FileManager.default.createDirectory(at: contents.appending(path: "MacOS"), withIntermediateDirectories: true)
+    let plist = ["CFBundleIdentifier": "test.sleeper", "CFBundleExecutable": "Sleeper", "CFBundlePackageType": "APPL"]
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        .write(to: contents.appending(path: "Info.plist"))
+    let executable = contents.appending(path: "MacOS/Sleeper")
+    try FileManager.default.copyItem(at: URL(filePath: "/bin/sleep"), to: executable)
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = ["30"]
+    try process.run()
+    defer { process.terminate() }
+    #expect(ProcessDirectory.app(for: process.processIdentifier)?.bundleID == "test.sleeper")
+}
+
 @Test func processesAreCreditedToAppsAndNeverToThisOne() {
     let directory = ProcessDirectory()
     let processes = directory.read()

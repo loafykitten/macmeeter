@@ -179,7 +179,7 @@ final class ToneApp {
         self.level = level
     }
 
-    /// Start through Launch Services. macOS never checks permission for a process this one starts itself.
+    /// Start through Launch Services, as a person would.
     func launch() async throws {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false

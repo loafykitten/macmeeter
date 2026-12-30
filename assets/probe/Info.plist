@@ -12,5 +12,7 @@
     <key>LSUIElement</key><true/>
     <key>NSAudioCaptureUsageDescription</key>
     <string>The MacMeeter test captures its own test tones to check that they reach the right outputs.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>The MacMeeter test sends the input you name to the outputs you name, very quietly, to check that they keep time.</string>
 </dict>
 </plist>
