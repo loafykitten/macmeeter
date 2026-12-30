@@ -83,6 +83,11 @@ package final class LiveEngine: @unchecked Sendable {
         queue.async { [self] in perform(checkingDriver: true) { $0.retry() } }
     }
 
+    /// Start over with one app, which plays as usual until it is heard.
+    package func reconnect(_ source: String) {
+        queue.async { [self] in perform { $0.reconnect(source) } }
+    }
+
     package func setBufferFrames(_ frames: Int) {
         queue.async { [self] in
             guard frames != backend.bufferFrames else { return }

@@ -12,12 +12,14 @@ final class LiveTest {
     private let backend = CoreAudioBackend(queue: .main)
     private let system = AudioHardwareSystem.shared
     private let status = LockedStatus()
+    private let labels: DeviceLabels
     private var ears: [String: Listener] = [:]
 
     init(first: String, second: String) throws {
         one = first
         two = second
         standard = try AudioHardwareSystem.shared.defaultOutputDevice?.uid ?? ""
+        labels = DeviceLabels([first, second, standard])
     }
 
     /// Returns how many checks failed.
@@ -64,8 +66,7 @@ final class LiveTest {
     private func checkDirectPlayback(_ title: String) async throws {
         try listen(mixer: nil)
         await pause(2)
-        let measured = heard(on: standard)
-        report.check(title, measured.allSatisfy { matches($0, level) }, describe(measured))
+        check(title, on: standard, expected(on: standard, nil))
         stopListening()
     }
 
@@ -91,20 +92,18 @@ final class LiveTest {
     }
 
     private func checkRelaunch(_ engine: LiveEngine) async throws {
-        func starts() -> Int {
-            Int(engine.statistics(output: .device(uid: two))?.routes.first?.send.starts ?? 0)
-        }
-        let before = starts()
+        var watch = RouteWatch()
+        watch.observe(engine.statistics(output: .device(uid: two)))
         first.quit()
         await pause(2)
         try await first.launch()
         await pause(3)
+        watch.observe(engine.statistics(output: .device(uid: two)))
         stopListening()
         try listen(mixer: getpid())
         await pause(2)
         checkMix("First relaunched", (0.25, 0.5))
-        let restarts = starts() - before
-        report.check("Relaunch left the other route alone", restarts == 0, "\(restarts) restarts")
+        report.check("Relaunch left the other route alone", watch.interruptions == 0, "\(watch.interruptions)")
     }
 
     /// Listen to every sample on both channels of every device for the whole run.
@@ -118,7 +117,7 @@ final class LiveTest {
         while ContinuousClock.now - begin < .seconds(minutes * 60) {
             await pause(0.08)
             for uid in [one, two] {
-                watches[uid]?.observe(engine.statistics(output: .device(uid: uid))?.routes)
+                watches[uid]?.observe(engine.statistics(output: .device(uid: uid)))
             }
             for (uid, ear) in ears {
                 guard let stretches = ear.unread() else {
@@ -162,7 +161,7 @@ final class LiveTest {
         for (label, uid) in [("first", one), ("second", two)] {
             let watch = watches[uid] ?? RouteWatch()
             report.check("No interruptions on the \(label) output", watch.interruptions == 0, "\(watch.interruptions)")
-            report.check("Drift on the \(label) output is believable", watch.worstDrift < 500,
+            report.check("Drift on the \(label) output is believable", watch.worstDrift < RouteWatch.driftLimit,
                          String(format: "at most %.1f ppm", watch.worstDrift))
             noteStatistics(engine, label, uid)
         }
@@ -199,8 +198,7 @@ final class LiveTest {
         await pause(5)
         try listen(mixer: victim.processIdentifier)
         await pause(2)
-        let held = heard(on: one, wanted: expected(on: one, (0.5, 0.5)))[0]
-        report.check("A second mixer process takes over", matches(held, level * 0.5), decibels(held))
+        check("A second mixer process takes over", on: one, expected(on: one, (0.5, 0.5)))
         kill(victim.processIdentifier, SIGKILL)
         stopListening()
         await pause(1)
@@ -227,14 +225,18 @@ final class LiveTest {
         ears = [:]
     }
 
-    /// The level of each tone on one device, on whichever channel is further from `wanted`.
-    private func heard(on uid: String, wanted: [Double]? = nil) -> [Double] {
-        guard let readings = ears[uid]?.latest() else { return [0, 0, 0] }
-        let wanted = wanted ?? expected(on: uid, nil)
+    /// Check what is playing on one device against what should be. With nothing to go on, that is a failure.
+    private func check(_ title: String, on uid: String, _ wanted: [Double]) {
+        guard let readings = ears[uid]?.latest(), !readings.isEmpty else {
+            report.check(title, false, "nothing was measured")
+            return
+        }
+        /// Show the channel that is further off.
         func error(_ reading: Reading) -> Double {
             zip(reading.tones, wanted).map { abs($0 - $1) }.max() ?? 0
         }
-        return readings.max { error($0) < error($1) }?.tones ?? [0, 0, 0]
+        let worse = readings.max { error($0) < error($1) } ?? readings[0]
+        report.check(title, readings.allSatisfy { $0.matches(wanted) }, describe(worse.tones))
     }
 
     /// The third app plays on the default output throughout. Everything else, everywhere, is the mix. With no mix,
@@ -247,14 +249,8 @@ final class LiveTest {
 
     private func checkMix(_ title: String, _ gains: (Double, Double)) {
         for uid in Set([one, two, standard]).sorted() {
-            let wanted = expected(on: uid, gains)
-            let measured = heard(on: uid, wanted: wanted)
-            report.check("\(title), on \(name(uid))", zip(measured, wanted).allSatisfy(matches), describe(measured))
+            check("\(title), on \(name(uid))", on: uid, expected(on: uid, gains))
         }
-    }
-
-    private func matches(_ measured: Double, _ expected: Double) -> Bool {
-        abs(measured - expected) < level * 0.03
     }
 
     private func describe(_ levels: [Double]) -> String {
@@ -262,7 +258,7 @@ final class LiveTest {
     }
 
     private func name(_ uid: String) -> String {
-        (try? system.device(forUID: uid)?.name) ?? uid
+        labels[uid]
     }
 }
 

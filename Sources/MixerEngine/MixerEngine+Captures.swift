@@ -37,10 +37,7 @@ extension MixerEngine {
         let copies = Set(processes.compactMap(\.app.url)).count
         guard copies < 2 || everyCopy else {
             // Which copy the user meant is a guess, so leave them all alone until the user says.
-            let captures = Set(runtime.captures.map { ObjectIdentifier($0) })
-            if !captures.isEmpty { remove(captures: captures, outputs: []) }
-            runtime.captures.forEach { $0.unit.close() }
-            runtime.captures = []
+            close(runtime.captures, of: runtime)
             runtime.state = .severalCopies(copies)
             return
         }
@@ -151,5 +148,24 @@ extension MixerEngine {
             }
         }
         runtime.state = runtime.retry.message.map { .failed($0) } ?? .running
+    }
+
+    /// Permission was taken away, so taps bring only silence. Close the ones that mute at once. Waiting for listening
+    /// ones to replace them could leave apps silent if those won't open.
+    func releaseApps() {
+        proven = []
+        for runtime in sources.values where runtime.isApp {
+            runtime.retry.reset()
+            close(runtime.captures.filter(\.isLive), of: runtime)
+        }
+    }
+
+    /// Fade out and close some of a source's captures now, with nothing to take their place.
+    func close(_ captures: [Capture], of runtime: SourceRuntime) {
+        guard !captures.isEmpty else { return }
+        let ids = Set(captures.map { ObjectIdentifier($0) })
+        remove(captures: ids, outputs: [])
+        captures.forEach { $0.unit.close() }
+        runtime.captures.removeAll { ids.contains(ObjectIdentifier($0)) }
     }
 }

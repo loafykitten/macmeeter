@@ -98,6 +98,7 @@ private extension Duration {
 private final class SilentEngine: EngineControl {
     func apply(_: RoutePlan?, endpoints _: [Endpoint]?) {}
     func retry() {}
+    func reconnect(_: String) {}
     func setBufferFrames(_: Int) {}
     func shutDown(timeout _: Double) {}
 }

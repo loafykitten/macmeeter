@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 protocol EngineControl: AnyObject, Sendable {
     func apply(_ plan: RoutePlan?, endpoints: [Endpoint]?)
     func retry()
+    func reconnect(_ source: String)
     func setBufferFrames(_ frames: Int)
     func shutDown(timeout: Double)
 }
@@ -166,6 +167,11 @@ final class MixerModel {
         refreshDevices()
         requestMicrophoneIfNeeded()
         engine?.retry()
+    }
+
+    /// Start over with one app that seems silent when it shouldn't be.
+    func reconnect(_ source: Source) {
+        engine?.reconnect(source.rawValue)
     }
 
     func refreshDevices() {

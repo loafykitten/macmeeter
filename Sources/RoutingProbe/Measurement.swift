@@ -145,25 +145,6 @@ struct ToneFit {
     }
 }
 
-/// Follows one output's route for the whole run.
-struct RouteWatch {
-    private(set) var interruptions = 0
-    private(set) var worstDrift = 0.0
-    private var last: OutputStatistics.Route?
-
-    mutating func observe(_ routes: [OutputStatistics.Route]?) {
-        guard let route = routes?.first, routes?.count == 1, route.send.running else {
-            interruptions += 1
-            return
-        }
-        // A route that is replaced counts from nothing again, so its counts alone would hide that.
-        if let last, route.id != last.id || route.send.starts != last.send.starts
-            || route.send.dropouts != last.send.dropouts { interruptions += 1 }
-        last = route
-        worstDrift = max(worstDrift, abs(route.send.drift_ppm))
-    }
-}
-
 /// One of the stand-in apps.
 final class ToneApp {
     let bundleID: String

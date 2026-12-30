@@ -79,6 +79,20 @@ extension DriverTests {
         #expect(reader.read(at: 1536).allSatisfy { $0 == 0.25 })
     }
 
+    @Test func repeatedWritesNeverChangeWhatWasPublished() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        let feed = try endpoint.startFeed(client: 1)
+        feed.write(at: 0) { _ in 0.5 }
+        // The same time again, and then one that overlaps the end.
+        feed.write(at: 0) { _ in 1 }
+        #expect(reader.read(at: 0).allSatisfy { $0 == 0.5 })
+        feed.write(at: 256) { _ in 0.25 }
+        let mixed = reader.read(at: 256)
+        #expect(mixed[..<256].allSatisfy { $0 == 0.5 } && mixed[256...].allSatisfy { $0 == 0.25 })
+    }
+
     @Test func eachUserHasTheirOwnEndpoints() throws {
         // launchd belongs to root, which stands in for a second person.
         let other: pid_t = 1
@@ -88,6 +102,15 @@ extension DriverTests {
         let theirs = try #require(driver.device(MM_MICROPHONE_UID_PREFIX + "0.a"))
         #expect(theirs != mine.microphone)
         #expect(driver.string(theirs, kAudioObjectPropertyName) == "Theirs")
+        // Every app sees everyone's devices, so names they share say whose they are.
+        try driver.configure(["a": "Virtual Mic"])
+        try driver.configure(["a": "Virtual Mic", "b": "Theirs too"], as: other)
+        #expect(driver.string(theirs, kAudioObjectPropertyName) == "Virtual Mic (root)")
+        #expect(driver.string(mine.microphone, kAudioObjectPropertyName) == "Virtual Mic (\(NSUserName()))")
+        #expect(FakeHost.shared.changes.contains { $0 == (mine.microphone, kAudioObjectPropertyName) })
+        #expect(driver.published() == ["a": "Virtual Mic"])
+        try driver.configure(["a": "Theirs", "b": "Theirs too"], as: other)
+        #expect(driver.string(mine.microphone, kAudioObjectPropertyName) == "Virtual Mic")
         // Changing one list leaves the other alone.
         try driver.configure(["c": "Mine"])
         #expect(driver.device(MM_MICROPHONE_UID_PREFIX + "0.a") == theirs)

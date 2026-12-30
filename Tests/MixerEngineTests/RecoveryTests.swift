@@ -174,16 +174,63 @@ import Testing
     #expect(rig.mac.playsDirectly(10) && rig.mac.playsDirectly(20))
 }
 
-@Test func tryingAgainReleasesAnAppThatStaysQuiet() {
+/// Two apps that have been heard and have since gone quiet.
+private func quietRig() -> Rig {
     let rig = Rig()
-    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])]))
     rig.run(3)
-    // Permission is gone, and macOS won't say so. It looks just like a pause.
     rig.mac.captureWorks = false
     rig.run(60)
-    #expect(rig.engine.status.sources["music"] == .quiet && !rig.mac.playsDirectly(10))
+    #expect(rig.engine.status.sources == ["music": .quiet, "chat": .quiet])
+    #expect(!rig.mac.playsDirectly(10) && !rig.mac.playsDirectly(20))
+    return rig
+}
+
+@Test func reconnectingOneAppLeavesOthersMuted() {
+    let rig = quietRig()
+    rig.engine.reconnect("music")
+    #expect(rig.mac.playsDirectly(10) && rig.engine.status.sources["music"] == .waiting)
+    #expect(!rig.mac.playsDirectly(20))
+    rig.mac.captureWorks = true
+    rig.run(3)
+    #expect(!rig.mac.playsDirectly(10) && rig.hears(desk, 1000, at: 0.5))
+}
+
+/// Waking the Mac, answering a prompt and pressing Try again all come through here.
+@Test func tryingEverythingAgainReleasesNobody() {
+    let rig = quietRig()
+    rig.mac.forget()
     rig.engine.retry()
+    for _ in 0 ..< 100 {
+        rig.run(0.1)
+        #expect(!rig.mac.playsDirectly(10) && !rig.mac.playsDirectly(20))
+    }
+    // They did get new taps.
+    #expect(rig.mac.log.contains("tap [10] muting: true") && rig.mac.log.contains("tap [20] muting: true"))
+}
+
+@Test func failedReconnectStillLetsTheAppPlay() {
+    let rig = quietRig()
+    rig.mac.failing = ["tap"]
+    rig.engine.reconnect("music")
     #expect(rig.mac.playsDirectly(10))
+    // Nothing is proven for this app any more, but the other is still muted when permission turns out to be gone.
+    rig.mac.captureAllowed = false
+    rig.run(2)
+    #expect(rig.mac.playsDirectly(10) && rig.mac.playsDirectly(20))
+}
+
+@Test func reconnectReplacesATapThatNeverWorked() {
+    let rig = Rig()
+    rig.mac.captureAllowed = true
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    // This tap is broken for good. A new one would work.
+    rig.mac.stopHearing()
+    rig.run(30)
+    #expect(rig.engine.status.sources["music"] == .waiting && rig.mac.playsDirectly(10))
+    rig.engine.reconnect("music")
+    rig.run(3)
+    #expect(rig.engine.status.sources["music"] == .running && rig.hears(desk, 1000, at: 0.5))
 }
 
 @Test func losingPermissionLetsEveryAppPlay() {
@@ -333,4 +380,18 @@ import Testing
     #expect(rig.engine.status.sources["music"] == .notRunning)
     rig.run(2)
     #expect(rig.hears(desk, 3000, at: 0) || rig.mac.players[desk] == nil)
+}
+
+/// Two processes shared a tap. One number now belongs to a different app.
+@Test func tapIsClosedWhenOneOfItsProcessesBecomesAnotherApp() {
+    let rig = Rig()
+    rig.mac.apps[11] = SimulatedMac.App("music", signal: tone(2000, 0.5))
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 0.5])]))
+    rig.run(3)
+    #expect(!rig.mac.playsDirectly(10) && !rig.mac.playsDirectly(11))
+    rig.mac.apps[11] = SimulatedMac.App("stranger", signal: tone(3000, 0.5))
+    rig.engine.refresh()
+    #expect(!rig.mac.playsDirectly(10) && rig.mac.playsDirectly(11))
+    rig.run(2)
+    #expect(rig.hears(desk, 1000, at: 0.25) && rig.hears(desk, 3000, at: 0))
 }

@@ -12,7 +12,7 @@ A mixer for the apps and microphones on your Mac. Give each one its own volume i
 Only apps you add are affected. Everything else plays as usual, and your default devices never change. Nothing is recorded or leaves your Mac.
 
 > [!IMPORTANT]
-> The mixer is complete and tested on simulated devices. It has not been measured on real hardware yet, and there is no notarized release. See [what is left](docs/MACMEETER_PLAN.md).
+> The mixer is complete. Its engine has run on [real inputs and outputs](docs/ENGINE.md#measured-on-real-devices), but capturing apps and the virtual microphone driver have only been tested in simulation. There is no notarized release yet. See [what is left](docs/MACMEETER_PLAN.md).
 
 ## Build it
 

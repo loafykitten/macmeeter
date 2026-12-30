@@ -4,6 +4,7 @@
 #include <mach/mach_time.h>
 #include <math.h>
 #include <os/log.h>
+#include <pwd.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -53,6 +54,8 @@ typedef struct {
     _Atomic uint32_t writers;
     CFStringRef identifier;
     CFStringRef name;
+    /// What other apps see. Everyone sees every device, so a name two users share gets the owner's name added.
+    CFStringRef shown_name;
     Client clients[CLIENT_LIMIT];
 
     /// Clients running on each device. Guarded by `lock`.
@@ -244,6 +247,7 @@ static void add_endpoint(uint32_t owner, CFStringRef identifier, CFStringRef nam
     endpoint->owner = owner;
     endpoint->identifier = CFRetain(identifier);
     endpoint->name = CFRetain(name);
+    endpoint->shown_name = CFRetain(name);
     endpoint->microphone_running = endpoint->feed_running = 0;
     atomic_store(&endpoint->feeding, false);
     atomic_store(&endpoint->feed_client, 0);
@@ -256,8 +260,7 @@ static void add_endpoint(uint32_t owner, CFStringRef identifier, CFStringRef nam
 }
 
 /// Match one user's published endpoints to `entries`. Call with `lock` held.
-/// Adds the first object ID of each endpoint that was only renamed to `renamed`.
-static void publish(uint32_t owner, CFArrayRef entries, AudioObjectID renamed[SLOT_COUNT], uint32_t *renamed_count) {
+static void publish(uint32_t owner, CFArrayRef entries) {
     for (uint32_t i = 0; i < SLOT_COUNT; i++) {
         Endpoint *endpoint = &endpoints[i];
         AudioObjectID base = atomic_load(&endpoint->base);
@@ -267,7 +270,8 @@ static void publish(uint32_t owner, CFArrayRef entries, AudioObjectID renamed[SL
             atomic_store_explicit(&endpoint->base, 0, memory_order_seq_cst);
             CFRelease(endpoint->identifier);
             CFRelease(endpoint->name);
-            endpoint->identifier = endpoint->name = NULL;
+            CFRelease(endpoint->shown_name);
+            endpoint->identifier = endpoint->name = endpoint->shown_name = NULL;
             list_revision++;
             continue;
         }
@@ -275,7 +279,6 @@ static void publish(uint32_t owner, CFArrayRef entries, AudioObjectID renamed[SL
         if (!CFEqual(name, endpoint->name)) {
             CFRelease(endpoint->name);
             endpoint->name = CFRetain(name);
-            renamed[(*renamed_count)++] = base;
         }
     }
     for (CFIndex i = 0; i < CFArrayGetCount(entries); i++) {
@@ -286,6 +289,40 @@ static void publish(uint32_t owner, CFArrayRef entries, AudioObjectID renamed[SL
     }
 }
 
+static CFStringRef copy_owner_name(uint32_t owner) {
+    struct passwd entry, *found = NULL;
+    char buffer[1024];
+    CFStringRef name = NULL;
+    if (getpwuid_r(owner, &entry, buffer, sizeof buffer, &found) == 0 && found) {
+        name = CFStringCreateWithCString(NULL, found->pw_name, kCFStringEncodingUTF8);
+    }
+    return name ? name : copy_user_key(owner);
+}
+
+/// Work out what other apps should see, and list the first object ID of each endpoint for which it changed.
+static void show_names(AudioObjectID renamed[SLOT_COUNT], uint32_t *renamed_count) {
+    for (uint32_t i = 0; i < SLOT_COUNT; i++) {
+        Endpoint *endpoint = &endpoints[i];
+        AudioObjectID base = atomic_load(&endpoint->base);
+        if (base == 0) continue;
+        bool is_shared = false;
+        for (uint32_t k = 0; k < SLOT_COUNT; k++) {
+            is_shared |= atomic_load(&endpoints[k].base) != 0 && endpoints[k].owner != endpoint->owner &&
+                CFEqual(endpoints[k].name, endpoint->name);
+        }
+        CFStringRef shown = CFRetain(endpoint->name);
+        if (is_shared) {
+            CFStringRef owner = copy_owner_name(endpoint->owner);
+            CFRelease(shown);
+            shown = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@ (%@)"), endpoint->name, owner);
+            CFRelease(owner);
+        }
+        if (!CFEqual(shown, endpoint->shown_name)) renamed[(*renamed_count)++] = base;
+        CFRelease(endpoint->shown_name);
+        endpoint->shown_name = shown;
+    }
+}
+
 /// Publish whatever every user has asked for. Call with `lock` held.
 static void publish_all(AudioObjectID renamed[SLOT_COUNT], uint32_t *renamed_count) {
     const void *keys[USER_LIMIT], *values[USER_LIMIT];
@@ -293,8 +330,9 @@ static void publish_all(AudioObjectID renamed[SLOT_COUNT], uint32_t *renamed_cou
     CFDictionaryGetKeysAndValues(configuration, keys, values);
     *renamed_count = 0;
     for (CFIndex i = 0; i < count; i++) {
-        publish((uint32_t)CFStringGetIntValue(keys[i]), values[i], renamed, renamed_count);
+        publish((uint32_t)CFStringGetIntValue(keys[i]), values[i]);
     }
+    show_names(renamed, renamed_count);
 }
 
 /// The endpoints one user really has, which may be fewer than asked for. Call with `lock` held.
@@ -453,7 +491,7 @@ static OSStatus device_property(const Endpoint *endpoint, bool microphone, const
     case kAudioObjectPropertyBaseClass: RETURN_VALUE(AudioClassID, kAudioObjectClassID);
     case kAudioObjectPropertyClass: RETURN_VALUE(AudioClassID, kAudioDeviceClassID);
     case kAudioObjectPropertyOwner: RETURN_VALUE(AudioObjectID, kAudioObjectPlugInObject);
-    case kAudioObjectPropertyName: RETURN_VALUE(CFStringRef, CFRetain(endpoint->name));
+    case kAudioObjectPropertyName: RETURN_VALUE(CFStringRef, CFRetain(endpoint->shown_name));
     case kAudioObjectPropertyManufacturer: RETURN_VALUE(CFStringRef, CFRetain(CFSTR("MacMeeter")));
     case kAudioObjectPropertyOwnedObjects:
     case kAudioDevicePropertyStreams: RETURN_LIST(&stream, has_stream ? 1 : 0);
@@ -587,9 +625,7 @@ static void forget_idle_user(void) {
         if (in_use) continue;
         // Keep the entry until the endpoints are taken down with it.
         CFArrayRef none = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
-        AudioObjectID renamed[SLOT_COUNT];
-        uint32_t renamed_count = 0;
-        publish(user, none, renamed, &renamed_count);
+        publish(user, none);
         CFRelease(none);
         CFDictionaryRemoveValue(configuration, keys[i]);
         return;
@@ -811,9 +847,19 @@ static void clear_ring(_Atomic uint64_t *ring, int64_t start, uint32_t frames) {
 static void write_feed(Endpoint *endpoint, int64_t start, const float *buffer, uint32_t frames) {
     int64_t end = atomic_load_explicit(&endpoint->end, memory_order_relaxed);
     if (start < 0 || frames > RING_FRAMES / 4) return;
-    int64_t new_end = start + frames > end ? start + frames : end;
-    // Say what is about to be replaced before replacing it.
-    atomic_store_explicit(&endpoint->reserved, new_end, memory_order_relaxed);
+    if (start < end) {
+        // Readers may already have these frames, so what was published first stands.
+        int64_t repeated = end - start;
+        if (repeated >= frames) return;
+        start += repeated;
+        buffer += repeated * 2;
+        frames -= (uint32_t)repeated;
+    }
+    int64_t new_end = start + frames;
+    // Say what is about to be replaced before replacing it. A feed that stopped early may have reached further.
+    if (new_end > atomic_load_explicit(&endpoint->reserved, memory_order_relaxed)) {
+        atomic_store_explicit(&endpoint->reserved, new_end, memory_order_relaxed);
+    }
     atomic_thread_fence(memory_order_release);
     if (start > end) {
         // Clear what was skipped, or readers would hear whatever the ring held a lap ago.
@@ -926,8 +972,7 @@ static OSStatus initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
         CFStringRef key = copy_user_key(endpoints[i].owner);
         if (atomic_load(&endpoints[i].base) != 0 && !CFDictionaryContainsKey(configuration, key)) {
             CFArrayRef none = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
-            renamed_count = 0;
-            publish(endpoints[i].owner, none, renamed, &renamed_count);
+            publish(endpoints[i].owner, none);
             CFRelease(none);
         }
         CFRelease(key);

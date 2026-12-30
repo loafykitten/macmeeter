@@ -91,6 +91,8 @@ final class Route {
 
 final class OutputRuntime {
     var unit: OutputUnit?
+    /// Which opening this is, counted across all outputs.
+    var opened = 0
     var routes: [Route] = []
     var retry = Retry()
     /// Set when some route couldn't be made, so its source would be missing here.

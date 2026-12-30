@@ -12,10 +12,12 @@ final class DeviceTest {
     private let report = Report()
     private let status = LockedStatus()
     private let system = AudioHardwareSystem.shared
+    private let labels: DeviceLabels
 
     init(input: String, outputs: [String]) {
         self.input = input
         self.outputs = outputs
+        labels = DeviceLabels([input] + outputs)
     }
 
     /// Returns how many checks failed.
@@ -31,8 +33,9 @@ final class DeviceTest {
         engine.apply(plan(outputs), endpoints: nil)
         await pause(4)
         let state = status.get()
-        report.check("The input and every output open", state.sources.values.allSatisfy { $0 == .running } &&
-            state.outputs.values.allSatisfy { $0 == .running }, "\(state.sources) \(state.outputs)")
+        let running = state.outputs.values.count { $0 == .running }
+        report.check("The input and every output open", state.sources["input"] == .running && running == outputs.count,
+                     "\(running) of \(outputs.count) outputs")
         await checkLatency(engine)
         await checkIndependence(engine)
         await checkLongRun(engine, minutes: minutes)
@@ -86,55 +89,62 @@ final class DeviceTest {
     private func checkIndependence(_ engine: LiveEngine) async {
         for removed in outputs where outputs.count > 1 {
             let others = outputs.filter { $0 != removed }
-            func marks() -> [String] {
-                others.map { uid in
-                    let route = route(engine, uid)
-                    return "\(route?.id ?? -1) \(route?.send.starts ?? 0) \(route?.send.dropouts ?? 0)"
+            var watches = others.map { _ in RouteWatch() }
+            func look() {
+                for (index, uid) in others.enumerated() {
+                    watches[index].observe(engine.statistics(output: .device(uid: uid)))
                 }
             }
-            let before = marks()
+            look()
             engine.apply(plan(others), endpoints: nil)
             await pause(2)
             let isClosed = engine.statistics(output: .device(uid: removed)) == nil
             engine.apply(plan(outputs), endpoints: nil)
             await pause(2)
             let isBack = route(engine, removed)?.send.running == true
-            report.check("Closing \(name(removed)) leaves the rest alone", isClosed && isBack && marks() == before,
-                         "\(before) then \(marks())")
+            look()
+            let interruptions = watches.reduce(0) { $0 + $1.interruptions }
+            report.check("Closing \(name(removed)) leaves the rest alone", isClosed && isBack && interruptions == 0,
+                         "\(interruptions) interruptions")
         }
     }
 
     private func checkLongRun(_ engine: LiveEngine, minutes: Double) async {
         let begin = ContinuousClock.now
         let cpuBefore = cpuSeconds()
-        let first = Dictionary(uniqueKeysWithValues: outputs.map { (
-            $0,
-            engine.statistics(output: .device(uid: $0))?.mixer
-        ) })
         var watches = Dictionary(uniqueKeysWithValues: outputs.map { ($0, RouteWatch()) })
+        func look() {
+            for uid in outputs {
+                watches[uid]?.observe(engine.statistics(output: .device(uid: uid)))
+            }
+        }
+        look()
         while ContinuousClock.now - begin < .seconds(minutes * 60) {
             await pause(0.5)
-            for uid in outputs {
-                watches[uid]?.observe(engine.statistics(output: .device(uid: uid))?.routes)
-            }
+            look()
         }
         let elapsed = (ContinuousClock.now - begin) / .seconds(1)
         let cpu = (cpuSeconds() - cpuBefore) / elapsed * 100
-        let microseconds = 1e6 / mm_host_ticks_per_second()
         for uid in outputs {
-            let watch = watches[uid] ?? RouteWatch()
-            report.check(String(format: "No interruptions on \(name(uid)) in %.0f minutes", elapsed / 60),
-                         watch.interruptions == 0, "\(watch.interruptions)")
-            guard let mixer = engine.statistics(output: .device(uid: uid))?.mixer, let start = first[uid] ?? nil,
-                  let send = route(engine, uid)?.send else { continue }
-            let callbacks = Double(max(1, mixer.callbacks - start.callbacks))
-            report.note(String(format: "| Info | \(name(uid)) | %.1f ms in the mixer, drift %.1f ppm (at most %.1f), "
-                    + "mixing %.1f µs on average and %.0f at worst, %.0f callbacks a second |",
-                send.delay * 1000, send.drift_ppm, watch.worstDrift,
-                Double(mixer.busy_ticks - start.busy_ticks) / callbacks * microseconds,
-                Double(mixer.slowest_ticks) * microseconds, callbacks / elapsed))
+            note(watches[uid] ?? RouteWatch(), on: uid, elapsed: elapsed, delay: route(engine, uid)?.send.delay ?? 0)
         }
         report.note(String(format: "| Info | CPU | %.2f%% of one core |", cpu))
+    }
+
+    private func note(_ watch: RouteWatch, on uid: String, elapsed: Double, delay: Double) {
+        let captured = Double(watch.frames) / Double(max(1, rate(input)))
+        report.check(String(format: "No interruptions on \(name(uid)) in %.0f minutes", elapsed / 60),
+                     watch.interruptions == 0, "\(watch.interruptions)")
+        report.check("The input to \(name(uid)) arrived whole", abs(captured - elapsed) < elapsed * 0.001 + 1,
+                     String(format: "%.1f of %.1f seconds", captured, elapsed))
+        report.check("Drift on \(name(uid)) is under \(Int(RouteWatch.driftLimit)) ppm",
+                     watch.worstDrift < RouteWatch.driftLimit, String(format: "at most %.1f ppm", watch.worstDrift))
+        let microseconds = 1e6 / mm_host_ticks_per_second()
+        let callbacks = Double(max(1, watch.callbacks))
+        report.note(String(format: "| Info | \(name(uid)) | %.1f ms in the mixer, mixing %.1f µs on average and "
+                + "%.0f at worst, %.0f callbacks a second |",
+            delay * 1000, Double(watch.busyTicks) / callbacks * microseconds,
+            Double(watch.slowestTicks) * microseconds, callbacks / elapsed))
     }
 
     private func route(_ engine: LiveEngine, _ uid: String) -> OutputStatistics.Route? {
@@ -142,7 +152,7 @@ final class DeviceTest {
     }
 
     private func name(_ uid: String) -> String {
-        (try? system.device(forUID: uid)?.name) ?? uid
+        labels[uid]
     }
 
     private func rate(_ uid: String) -> Int {

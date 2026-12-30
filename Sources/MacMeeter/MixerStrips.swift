@@ -244,8 +244,8 @@ struct SourceView: View, Equatable {
                     liveMix.update { $0.session.toggleRunning(state.source) }
                 }
             }
-            if !state.source.isInput, !simulated {
-                Button("Reconnect", systemImage: "arrow.clockwise") { model?.retry() }
+            if state.note != nil, !simulated {
+                Button("Reconnect", systemImage: "arrow.clockwise") { model?.reconnect(state.source) }
             }
             Button("Remove from mixer", systemImage: "minus.circle") {
                 liveMix.update { $0.remove(state.source) }

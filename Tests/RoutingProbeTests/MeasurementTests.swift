@@ -67,25 +67,49 @@ func skipsClicksAndWrongLevelsFail(gains: [Double]) {
 }
 
 @MainActor
-@Test func countsRoutesThatStopOrAreReplaced() {
-    func route(_ id: Int, starts: UInt64 = 1, dropouts: UInt64 = 0, running: Bool = true) -> [OutputStatistics.Route] {
+@Test func countsEverythingAListenerCouldNotice() {
+    /// A healthy output after `step` looks.
+    func healthy(_ step: UInt64, output: Int = 1, route: Int = 1) -> OutputStatistics {
         var send = mm_send_stats()
-        send.running = running
-        send.starts = starts
-        send.dropouts = dropouts
-        return [OutputStatistics.Route(id: id, source: "app", send: send)]
+        send.running = true
+        send.starts = 1
+        var capture = mm_capture_stats()
+        capture.frames = 24000 * step
+        var mixer = mm_output_stats()
+        mixer.callbacks = 94 * step
+        mixer.busy_ticks = 1000 * step
+        return OutputStatistics(
+            id: output,
+            mixer: mixer,
+            routes: [.init(id: route, source: "a", send: send, capture: capture)]
+        )
     }
+    func changed(_ from: OutputStatistics,
+                 _ change: (inout mm_send_stats, inout mm_capture_stats) -> Void) -> OutputStatistics {
+        var send = from.routes[0].send, capture = from.routes[0].capture
+        change(&send, &capture)
+        return OutputStatistics(id: from.id, mixer: from.mixer,
+                                routes: [.init(id: from.routes[0].id, source: "a", send: send, capture: capture)])
+    }
+    func interruptions(_ sequence: [OutputStatistics?]) -> Int {
+        var watch = RouteWatch()
+        sequence.forEach { watch.observe($0) }
+        return watch.interruptions
+    }
+    #expect(interruptions([healthy(1), healthy(2), healthy(3)]) == 0)
+    // Replaced between two looks, by something that counts from the beginning with the same numbers.
+    #expect(interruptions([healthy(5), healthy(1, route: 2)]) == 1)
+    #expect(interruptions([healthy(5), healthy(1, output: 2, route: 2)]) == 1)
+    // A block the input skipped, which the mixer fills with silence and plays straight through.
+    #expect(interruptions([healthy(1), changed(healthy(2)) { $1.gaps = 1 }]) == 1)
+    #expect(interruptions([healthy(1), changed(healthy(2)) { send, _ in send.dropouts = 1 }]) == 1)
+    #expect(interruptions([healthy(1), changed(healthy(2)) { send, _ in send.starts = 2 }]) == 1)
+    #expect(interruptions([healthy(1), changed(healthy(2)) { send, _ in send.running = false }]) == 1)
+    // Nothing moved at all.
+    #expect(interruptions([healthy(2), healthy(2)]) == 1)
+    #expect(interruptions([healthy(1), nil, healthy(3)]) == 1)
     var watch = RouteWatch()
-    for _ in 0 ..< 3 {
-        watch.observe(route(1))
-    }
-    #expect(watch.interruptions == 0)
-    // Replaced between two looks by one with exactly the same counts.
-    watch.observe(route(2))
-    #expect(watch.interruptions == 1)
-    watch.observe(route(2, starts: 2, dropouts: 1))
-    watch.observe(route(2, starts: 2, dropouts: 1, running: false))
-    watch.observe(nil)
-    watch.observe([])
-    #expect(watch.interruptions == 5)
+    [healthy(8), healthy(9), healthy(1, output: 2, route: 2), healthy(2, output: 2, route: 2)]
+        .forEach { watch.observe($0) }
+    #expect(watch.frames == 48000 && watch.callbacks == 188 && watch.interruptions == 1)
 }

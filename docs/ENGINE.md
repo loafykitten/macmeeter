@@ -25,12 +25,12 @@ Every source has its own capture and every output its own callback. Between them
 
 The plan suggested starting with one aggregate device and Core Audio's drift correction, then switching if reconfiguring it disturbed healthy routes. An aggregate has to be rebuilt to add a tap, because one attached later is silently ignored. Rebuilding interrupts everything in it. Losing the device that clocks it does the same. Separate callbacks avoid both by design, and all of their behaviour can be tested without hardware.
 
-**This choice rests on simulation and other projects' reports so far. The live test below has to confirm it.**
+**Real inputs and outputs have borne this out: closing and reopening one never disturbed the others. Captured apps still have to.**
 
 ## Rules that keep it safe
 
 - **Each app is heard before it is muted.** macOS delivers silence, not an error, when capture is denied or a tap doesn't work. So an app's taps only listen at first, and it plays as usual. Once it has been heard, it is muted and its sends open. It stays trusted through relaunches, new helpers and audio server restarts.
-- **Losing permission lets every app go at once**, whether or not another tap can be opened. macOS has no public way to ask. If the private one stops working, a lost permission looks like a pause, and **Reconnect** lets a quiet app play as usual until it is heard again.
+- **Losing permission lets every app go at once**, whether or not another tap can be opened. macOS has no public way to ask. If the private one stops working, a lost permission looks like a pause. **Reconnect** in a quiet app's menu lets that one app play as usual until it is heard again.
 - **Apps are muted only while MacMeeter reads them** (`mutedWhenTapped`). A crash or force quit gives them their sound back.
 - **Nothing is rerouted.** If an output goes away, its mix is silent until it returns. It is never sent to another speaker.
 - **Taking away comes first.** A new plan turns down whatever it allows less of before it opens anything.
@@ -51,7 +51,7 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 | Opening the first tap waits until someone answers the permission prompt. Measured on macOS 27.3. | Devices open on the engine's own queue, so the window stays usable. Changes to the mix wait with it. |
 | Buffer sizes are private to each process. Measured on macOS 27.3. | Latency settings don't affect other apps using the same device. |
 | A tap may never run without an output device beside it. | Each tap is clocked by the built-in speakers, which can't be unplugged. Macs without them use the default output, then any other. |
-| macOS 26 taps can go silent after some minutes. | An app that was heard, still says it is playing, and is silent for 8 seconds gets a new tap. After three tries it is shown as quiet, because a pause looks the same. **Reconnect** in its menu tries again. |
+| macOS 26 taps can go silent after some minutes. | An app that was heard, still says it is playing, and is silent for 8 seconds gets a new tap. After three tries it is shown as quiet, because a pause looks the same. **Reconnect** in its menu starts over. |
 | Open devices keep a Mac awake. | MacMeeter opts out, and opens an output only when something can use it. |
 | Listeners don't survive the audio server restarting, and process numbers are reused. | Listeners are added again, processes are looked up afresh, and everything is reopened. |
 
@@ -64,7 +64,7 @@ Each endpoint is two devices on one clock: a microphone any app can choose, and 
 - An endpoint's identity never changes. Renaming it keeps apps connected.
 - Profiles that use the same endpoint share one microphone. One that only an inactive profile uses stays available and silent. It is removed when no profile uses it.
 - Stopping the feed drops whatever was queued.
-- Each person logged in has their own endpoints, up to 32 each for four people. One person's MacMeeter can't change or feed another's.
+- Each person logged in has their own endpoints, up to 32 each for four people. One person's MacMeeter can't change or feed another's. Everyone sees all of them, so a name two people share has its owner's name added.
 - One MacMeeter at a time may feed an endpoint. The check is by bundle identifier. That stops mistakes, not a hostile program running as the same user. A new feed starts only after the last one's writes are over.
 - With two people logged in, one can't hear the other's mix. A client whose owner can't be identified hears silence, and a new feed never reveals what the last one left.
 - The app uses only the driver version it was built with, and offers to update any other. **Change the version in both the header and the driver's Info.plist whenever the driver changes after a release.**
@@ -89,11 +89,23 @@ Everything here runs in `swift test` without opening an audio device.
 
 [Benchmarks](../scripts/benchmark.sh) on an M2 Max: mixing 16 sources takes about 56 µs of each 5.3 ms callback.
 
+## Measured on real devices
+
+One stereo USB input to three outputs at once: a USB interface, the built-in speakers and a display. All ran at 48 kHz on an M2 Max with macOS 27.3. No apps were captured.
+
+| | Result |
+| --- | --- |
+| Delay in the mixer, by Latency setting | Low 13 to 19 ms, Balanced 21 to 30 ms, Safe 42 to 48 ms |
+| Drift from the input's clock | Under 1 ppm on the other USB device, 7 ppm on the others. All corrected. |
+| Closing and reopening each output in turn | No interruption on the others |
+| Mixing | 6 µs a callback on average, 11 µs at worst, with 5.3 ms available |
+| CPU | 1% of one core |
+
 ## Still to be measured on real devices
 
 Run `scripts/live-test.sh`, then work through the [hardware checklist](HARDWARE_CHECKLIST.md). Until then, treat these as open:
 
 - Whether taps, muting and handover behave as described on real apps.
-- Latency from end to end. The mixer's own share is in the measurements above. The devices add theirs.
-- An hour of captured apps. Real devices have been measured on their own, below.
+- Latency from end to end. The devices add their own to the mixer's share above.
+- An hour of captured apps.
 - Whether the installed driver works in the audio server's sandbox. In particular, if the sandbox hides who owns a process, every reader hears silence, and the driver logs why.

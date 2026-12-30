@@ -25,6 +25,7 @@ private final class RecordingEngine: EngineControl {
     }
 
     func retry() {}
+    func reconnect(_: String) {}
     func setBufferFrames(_: Int) {}
     func shutDown(timeout _: Double) {}
 }
