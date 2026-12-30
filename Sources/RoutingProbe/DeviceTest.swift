@@ -4,7 +4,7 @@ import Foundation
 import MixerEngine
 import MixerKernel
 
-/// One real input to up to three real outputs, 60 dB down. It needs microphone access but no permission to capture
+/// One real input to up to three real outputs, 110 dB down. It needs microphone access but no permission to capture
 /// apps, and shows how routes hold up between real clocks. What the input carries is never looked at.
 final class DeviceTest {
     private let input: String

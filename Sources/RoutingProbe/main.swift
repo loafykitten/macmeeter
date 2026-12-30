@@ -7,7 +7,8 @@ import MixerKernel
 //
 //   list                                     show devices and audio apps, without opening anything
 //   run --minutes N --first UID --second UID --report FILE
-//       --loopback                           also measure what the default output really plays, if it can offer that
+//       --loopback                           also measure what the default output really plays, if it can offer that.
+//                                            Its tones are faintly audible
 //   devices --input UID --outputs UID[;UID…] --minutes N --report FILE
 //                                            real devices only; captures no apps
 //   hold --first UID --second UID            mix until killed, for the force-quit check
@@ -23,7 +24,10 @@ func pause(_ seconds: Double) async {
     try? await Task.sleep(for: .seconds(seconds))
 }
 
-let level = 0.001 // 60 dB under full scale
+/// Peak level of the test tones. At 110 dB under full scale nobody can hear them, whatever the headphones, and digital
+/// measurement doesn't mind. The loopback check has to pick them out from other apps' sound, so it needs 60 dB, and
+/// that can be heard through a sensitive interface.
+let level = arguments.contains("--loopback") ? 0.001 : 0.00000316
 let folder = Bundle.main.bundleURL.deletingLastPathComponent()
 let first = ToneApp(name: "ToneOne", frequency: 997, level: level, folder: folder)
 let second = ToneApp(name: "ToneTwo", frequency: 1499, level: level, folder: folder)

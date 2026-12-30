@@ -11,11 +11,14 @@ struct Reading {
     /// Everything that isn't a tone: noise, clicks, gaps and distortion.
     let residual: Double
 
+    /// 180 dB under full scale.
+    static let silence = 1e-9
+
     /// Whether this is what should be playing. Limits follow the quietest tone expected, because a gap in a quiet tone
     /// hides easily behind a loud one.
     func matches(_ expected: [Double]) -> Bool {
         guard let quietest = expected.filter({ $0 > 0 }).min()
-        else { return tones.allSatisfy { $0 < 1e-6 } && residual < 1e-6 }
+        else { return tones.allSatisfy { $0 < Self.silence } && residual < Self.silence }
         return zip(tones, expected).allSatisfy { abs($0 - $1) < quietest * 0.02 } && residual < quietest * 0.01
     }
 }
