@@ -19,6 +19,13 @@ let package = Package(
         ),
         .target(name: "MixerEngine", dependencies: ["MixerKernel", "VirtualAudioDriver"]),
         .executableTarget(name: "MacMeeter", dependencies: ["MixerEngine"]),
+        // The live audio test. scripts/live-test.sh builds and runs it.
+        .executableTarget(
+            name: "RoutingProbe",
+            dependencies: ["MixerEngine"],
+            swiftSettings: [.defaultIsolation(MainActor.self)]
+        ),
+        .executableTarget(name: "ToneSource"),
         // Devices on simulated clocks, for tests that must not touch real audio.
         .target(name: "AudioSimulation", dependencies: ["MixerKernel"], path: "Tests/AudioSimulation"),
         .testTarget(name: "MixerKernelTests", dependencies: ["MixerKernel", "AudioSimulation"]),

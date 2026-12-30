@@ -1,0 +1,4 @@
+#!/bin/bash
+# The audio server only looks for drivers when it starts. It restarts itself, and sound stops for a moment.
+/usr/bin/killall -9 coreaudiod
+exit 0

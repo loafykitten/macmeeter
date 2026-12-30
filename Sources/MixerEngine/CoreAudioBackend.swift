@@ -108,15 +108,23 @@ package final class CoreAudioBackend: AudioBackend {
     // MARK: Taps
 
     package func openTap(on processes: Set<AudioObjectID>, muting: Bool) throws -> CaptureUnit {
+        let description = CATapDescription(stereoMixdownOfProcesses: processes.sorted())
+        // Muted only while MacMeeter reads it, so a crash or a hang gives the app its sound back.
+        description.muteBehavior = muting ? .mutedWhenTapped : .unmuted
+        return try open(description)
+    }
+
+    /// What these processes, and no others, actually play on one device. The live test measures with this.
+    package func openTap(on processes: Set<AudioObjectID>, playingOn uid: String) throws -> CaptureUnit {
+        try open(CATapDescription(processes: processes.sorted(), deviceUID: uid, stream: 0))
+    }
+
+    private func open(_ description: CATapDescription) throws -> CaptureUnit {
         let clock = try clockDevice()
         let clockInputs = ((try? clock.inputStreamConfiguration) ?? []).count
-
-        let description = CATapDescription(stereoMixdownOfProcesses: processes.sorted())
         description.name = "MacMeeter"
         description.uuid = UUID()
         description.isPrivate = true
-        // Muted only while MacMeeter reads it, so a crash or a hang gives the app its sound back.
-        description.muteBehavior = muting ? .mutedWhenTapped : .unmuted
         guard let tap = try system.makeProcessTap(description: description) else {
             throw AudioFailure("macOS would not capture this app.")
         }
@@ -148,7 +156,7 @@ package final class CoreAudioBackend: AudioBackend {
             if layout.count == clockInputs + 1 { break }
             Thread.sleep(forTimeInterval: 0.01)
         }
-        guard layout.count == clockInputs + 1, let channels = layout.last, channels == 1 || channels == 2 else {
+        guard layout.count == clockInputs + 1, let channels = layout.last, channels > 0 else {
             throw AudioFailure("macOS offered this app’s audio in an unexpected layout.")
         }
         useBufferSize(on: aggregate)
@@ -156,7 +164,7 @@ package final class CoreAudioBackend: AudioBackend {
         let buffer = UInt32(clockInputs)
         guard let capture = try mm_capture_create(
             aggregate.nominalSampleRate, mm_channel(buffer: buffer, offset: 0, stride: stride),
-            mm_channel(buffer: buffer, offset: stride - 1, stride: stride)
+            mm_channel(buffer: buffer, offset: min(1, stride - 1), stride: stride)
         ) else {
             throw AudioFailure("This app’s sample rate is not supported.")
         }

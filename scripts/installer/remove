@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+rm -rf "/Library/Audio/Plug-Ins/HAL/MacMeeter.driver"
+/usr/sbin/pkgutil --forget io.github.loafykitten.MacMeeter.driver >/dev/null 2>&1 || true
+/usr/bin/killall -9 coreaudiod || true
+exit 0

@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import MixerKernel
 import Synchronization
 
 /// Runs the mixer on its own queue, so a slow device never holds up the interface.
@@ -78,6 +79,10 @@ package final class LiveEngine: @unchecked Sendable {
             backend.bufferFrames = frames
             perform { $0.reset() }
         }
+    }
+
+    package func statistics(output: RoutePlan.Destination) -> (output: mm_output_stats, sends: [mm_send_stats])? {
+        queue.sync { engine.statistics(output: output) }
     }
 
     /// Give apps their own playback back before quitting. macOS does the same if this runs out of time.
