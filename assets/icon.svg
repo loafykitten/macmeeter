@@ -1,4 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0d9488"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">M</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <defs>
+    <linearGradient id="face" x1=".15" y1="0" x2=".85" y2="1">
+      <stop stop-color="#28dac3"/>
+      <stop offset="1" stop-color="#007768"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="104" height="104" rx="25" fill="url(#face)"/>
+  <path d="M32 56v16m16-33v50m16-39v28m16-39v50m16-33v16" fill="none" stroke="white" stroke-linecap="round" stroke-width="10"/>
 </svg>

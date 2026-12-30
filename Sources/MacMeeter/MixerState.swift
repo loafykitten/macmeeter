@@ -1,0 +1,110 @@
+import Foundation
+
+// Everything a strip draws, as plain values. Strips compare these to skip redraws, so anything a strip
+// shows must be included here. Actions go through `LiveMix`, never through these snapshots.
+
+/// Lets a view that skips redraws still read and change the current mix. A `Binding` property would
+/// make it redraw on every edit.
+struct LiveMix {
+    let get: () -> Mix
+    let update: ((inout Mix) -> Void) -> Void
+}
+
+struct SourceState: Equatable {
+    let source: Source
+    let name: String
+    let subtitle: String?
+    let deviceName: String
+    let inputIcon: DeviceIcon?
+    let muted: Bool
+    let unavailableReason: String?
+    let stopped: Bool
+    let animate: Bool
+
+    init(source: Source, mix: Mix, animate: Bool) {
+        let channel = mix.channels[source]
+        self.source = source
+        name = mix.name(source)
+        subtitle = channel?.subtitle
+        deviceName = channel?.device?.name ?? name
+        inputIcon = channel?.icon
+        muted = channel?.muted == true
+        unavailableReason = mix.unavailableReason(source)
+        stopped = mix.session.stopped.contains(source)
+        self.animate = animate
+    }
+}
+
+struct SendState: Equatable {
+    let source: Source
+    let bus: Bus
+    let compact: Bool
+    let route: Send
+    let muted: Bool
+    let unavailable: Bool
+    let protected: Bool
+    let connected: Bool
+    let sourceName: String
+    let busName: String
+
+    init(source: SourceState, bus: Bus, mix: Mix, compact: Bool) {
+        let output = mix.busMix(bus)
+        self.source = source.source
+        self.bus = bus
+        self.compact = compact
+        route = mix.send(source.source, bus)
+        muted = source.muted || output.muted
+        unavailable = source.unavailableReason != nil
+        protected = mix.isProtected(source.source, bus)
+        connected = mix.connected(bus)
+        sourceName = source.name
+        busName = output.name
+    }
+}
+
+struct OutputDeviceOption: Identifiable, Equatable {
+    let device: Device
+    let canAssign: Bool
+
+    var id: String {
+        device.id
+    }
+}
+
+struct MeterSend: Equatable {
+    let source: Source
+    let gain: Double
+}
+
+struct OutputState: Equatable {
+    let bus: Bus
+    let output: BusMix
+    let connected: Bool
+    let isMissingOutput: Bool
+    let animate: Bool
+    let compact: Bool
+    let meterSends: [MeterSend]
+    let deviceOptions: [OutputDeviceOption]
+    let canRemovePhysical: Bool
+
+    init(bus: Bus, mix: Mix, animate: Bool, compact: Bool) {
+        let output = mix.busMix(bus)
+        let connected = mix.connected(bus)
+        self.bus = bus
+        self.output = output
+        self.connected = connected
+        isMissingOutput = output.device != nil && output.device?.id == mix.session.missingOutput?.id
+        self.animate = animate
+        self.compact = compact
+        meterSends = connected && !output.muted
+            ? mix.sources.compactMap { source in
+                let gain = mix.gain(source, bus)
+                return gain > 0 ? MeterSend(source: source, gain: gain) : nil
+            }
+            : []
+        deviceOptions = bus.isVirtual ? [] : mix.hardware.outputs.map {
+            OutputDeviceOption(device: $0, canAssign: mix.canAssign($0, to: bus))
+        }
+        canRemovePhysical = mix.physicalBuses.count > 1
+    }
+}
