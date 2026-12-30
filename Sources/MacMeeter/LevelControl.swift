@@ -47,6 +47,7 @@ final class LevelSliderView: NSView {
     private static let labelWidth: CGFloat = 39
     private static let labelSpacing: CGFloat = 8
     private static let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+    private static let defaultScale = NSScreen.main?.backingScaleFactor ?? 2
 
     private let trackLayer = CALayer()
     private let fillLayer = CALayer()
@@ -89,7 +90,7 @@ final class LevelSliderView: NSView {
         textLayer.font = Self.labelFont
         textLayer.fontSize = 13
         textLayer.alignmentMode = .right
-        textLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
+        textLayer.contentsScale = Self.defaultScale
         root?.addSublayer(textLayer)
         focusRingType = .default
     }
@@ -113,7 +114,7 @@ final class LevelSliderView: NSView {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let scale = window?.backingScaleFactor ?? Self.defaultScale
         withoutAnimation { textLayer.contentsScale = scale }
     }
 
