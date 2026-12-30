@@ -34,7 +34,8 @@ package final class ProcessDirectory {
         for candidate in [responsible, pid].compactMap(\.self) {
             if let app = NSRunningApplication(processIdentifier: candidate), app.activationPolicy == .regular,
                let bundleID = app.bundleIdentifier {
-                return AppIdentity(bundleID: bundleID, name: app.localizedName ?? bundleID, url: app.bundleURL)
+                return AppIdentity(bundleID: bundleID, name: app.localizedName ?? bundleID,
+                                   url: app.bundleURL.map(resolved))
             }
         }
         // Menu bar apps and background helpers have no regular app, so go by the bundle they run from.
@@ -43,9 +44,14 @@ package final class ProcessDirectory {
                   let bundleID = bundle.bundleIdentifier,
                   !url.path.hasPrefix("/System/Library/") else { continue }
             let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
-            return AppIdentity(bundleID: bundleID, name: name, url: url)
+            return AppIdentity(bundleID: bundleID, name: name, url: resolved(url))
         }
         return nil
+    }
+
+    /// One spelling for each bundle, so one app never looks like two copies.
+    private static func resolved(_ url: URL) -> URL {
+        URL(filePath: url.resolvingSymlinksInPath().path, directoryHint: .isDirectory)
     }
 
     /// The outermost app bundle that holds a process's executable.

@@ -146,7 +146,19 @@ package final class CoreAudioBackend: AudioBackend {
     }
 
     private func open(_ description: CATapDescription) throws -> CaptureUnit {
-        let clock = try clockDevice()
+        var failure: Error = AudioFailure("Connect an output device to capture apps.")
+        for clock in try clockDevices() {
+            do {
+                return try open(description, clock: clock)
+            } catch {
+                // Another app may have exclusive use of this one.
+                failure = error
+            }
+        }
+        throw failure
+    }
+
+    private func open(_ description: CATapDescription, clock: AudioHardwareDevice) throws -> CaptureUnit {
         let clockInputs = ((try? clock.inputStreamConfiguration) ?? []).count
         description.name = "MacMeeter"
         description.uuid = UUID()
@@ -213,21 +225,19 @@ package final class CoreAudioBackend: AudioBackend {
         return aggregate
     }
 
-    /// The device that times app capture. Built-in speakers can't be unplugged, so losing any other device leaves
-    /// every app's capture running. Macs without them fall back to whatever output they have.
-    private func clockDevice() throws -> AudioHardwareDevice {
-        func isUsable(_ device: AudioHardwareDevice) -> Bool {
+    /// Devices that could time app capture, best first. Built-in speakers can't be unplugged, so with them, losing any
+    /// other device leaves every app's capture running. Next best is the output apps are already using.
+    private func clockDevices() throws -> [AudioHardwareDevice] {
+        let standard = try? system.defaultOutputDevice?.id
+        return try system.devices.compactMap { device -> (rank: Int, device: AudioHardwareDevice)? in
             guard let transport = try? device.transportType, transport != kAudioDeviceTransportTypeAggregate,
-                  transport != kAudioDeviceTransportTypeVirtual, (try? device.isAlive) == true else { return false }
-            return ((try? device.outputStreamConfiguration) ?? []).contains { $0.mNumberChannels > 0 }
-        }
-        let devices = try system.devices.filter(isUsable)
-        if let builtIn = devices.first(where: { (try? $0.transportType) == kAudioDeviceTransportTypeBuiltIn }) {
-            return builtIn
-        }
-        if let standard = try? system.defaultOutputDevice, isUsable(standard) { return standard }
-        guard let any = devices.first else { throw AudioFailure("Connect an output device to capture apps.") }
-        return any
+                  transport != kAudioDeviceTransportTypeVirtual, (try? device.isAlive) == true,
+                  ((try? device.outputStreamConfiguration) ?? []).contains(where: { $0.mNumberChannels > 0 }) else {
+                return nil
+            }
+            let rank = transport == kAudioDeviceTransportTypeBuiltIn ? 0 : device.id == standard ? 1 : 2
+            return (rank, device)
+        }.sorted { $0.rank < $1.rank }.map(\.device)
     }
 
     // MARK: Helpers

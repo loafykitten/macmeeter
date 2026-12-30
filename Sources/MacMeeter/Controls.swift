@@ -39,17 +39,22 @@ extension Bus {
     }
 }
 
-/// App icons, looked up once each.
+/// App icons, looked up once each. An app that isn't installed is remembered too, because asking again is slow.
 @MainActor
 enum AppIcons {
-    private static var icons: [String: NSImage] = [:]
+    private static var icons: [String: NSImage?] = [:]
 
     static func icon(for bundleID: String) -> NSImage? {
-        if let icon = icons[bundleID] { return icon }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
-        let icon = NSWorkspace.shared.icon(forFile: url.path)
-        icons[bundleID] = icon
+        if let known = icons[bundleID] { return known }
+        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        let icon = url.map { NSWorkspace.shared.icon(forFile: $0.path) }
+        icons[bundleID] = .some(icon)
         return icon
+    }
+
+    /// Look again for missing ones, in case an app has been installed since.
+    static func forgetMissing() {
+        icons = icons.filter { $0.value != nil }
     }
 }
 

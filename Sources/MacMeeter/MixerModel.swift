@@ -92,7 +92,8 @@ final class MixerModel {
     /// Start mixing for real. Call before showing a window, which looks different without live audio.
     func startLiveAudio() {
         let live = LiveEngine(bufferFrames: latency.rawValue) { [weak self] report in
-            Task { @MainActor in self?.receive(report) }
+            // The main queue keeps reports in order. Separate tasks might not.
+            DispatchQueue.main.async { self?.receive(report) }
         }
         meters = MeterStore(hub: live.meters)
         attach(live)
@@ -220,6 +221,7 @@ final class MixerModel {
 
     func refreshApps() {
         guard !isDemo else { return }
+        AppIcons.forgetMissing()
         let regular = NSWorkspace.shared.runningApplications.compactMap { app -> AppInfo? in
             guard app.activationPolicy == .regular, let id = app.bundleIdentifier,
                   id != Bundle.main.bundleIdentifier
