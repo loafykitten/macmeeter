@@ -6,11 +6,11 @@ The order changed. The plan began with a live two-app test, but the Mac's audio 
 
 ## Rules the code must keep
 
-- **Strips draw from snapshots and act on the live mix.** Rows and outputs skip redraws by comparing the values in [MixerState.swift](../Sources/MacMeeter/MixerState.swift). Anything new a strip shows must be added there, or it can go stale. Actions and slider values go through `LiveMix`, never through a snapshot. Meters are drawn outside SwiftUI.
-- **Every edit reaches the saver and the engine as it happens.** Change profiles only through `MixerModel.profiles`. An earlier version saved from `onChange` and could lose the last edit on quit. `ProfileSaver` writes 400 ms after edits pause, at least every 2 seconds, and on quit, deactivation or window close.
+- **Strips draw from snapshots and act on the live mix.** Rows and outputs skip redraws by comparing the values in [MixerState.swift](../Sources/MacMeeter/MixerState.swift). Anything new a strip shows must be added there, or it can go stale. Actions go through `LiveMix`, never through a snapshot. AppKit draws the meters and level sliders, outside SwiftUI.
+- **Every edit reaches the saver and the engine as it happens.** Change profiles only through `MixerModel.profiles`, and levels through it or `setLevel`, which skips redrawing the window. An earlier version saved from `onChange` and could lose the last edit on quit. `ProfileSaver` writes 400 ms after edits pause, at least every 2 seconds, and on quit, deactivation or window close.
 - **Status is not an edit.** What the engine reports goes in `Session`, which is never saved.
 - **Device loading at launch stays synchronous.** An asynchronous version hid a one-off 67 ms read, but briefly showed a blank window and could miss a device change.
-- **Dragging a slider stays fast.** On an M2 Max, `scripts/benchmark.sh` measures 4.3 ms a step with 5 sources and 12.4 ms with 21. The same benchmark on the preview gave 5.7 and 13.8 ms.
+- **Dragging a slider stays fast.** On an M2 Max, `scripts/benchmark.sh` measures 0.12 ms a step with 5 sources and 0.16 ms with 21. When SwiftUI drew the sliders it was 4.1 and 11.8 ms.
 - **Nothing on an audio thread allocates, locks, logs or waits.** That code is all in [MixerKernel](../Sources/MixerKernel) and the driver's IO functions.
 - **Never choose for the user when a guess could open the wrong microphone.** Moved devices and duplicate apps wait for a decision.
 - **Nothing depends on particular hardware.** Clock, channels and formats come from what each device reports.

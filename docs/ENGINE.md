@@ -87,7 +87,7 @@ Everything here runs in `swift test` without opening an audio device.
 | Readers at the very edge of the history while it is rewritten | Whole or dropped, never mixed. No data races under the thread sanitizer. |
 | Driver with 32 endpoints, several readers and users, bad input, endpoints replaced and feeds handed over during playback | No leaks between endpoints, feeds or users |
 
-[Benchmarks](../scripts/benchmark.sh) on an M2 Max: mixing 16 sources takes about 56 µs of each 5.3 ms callback.
+[Benchmarks](../scripts/benchmark.sh) on an M2 Max: mixing 16 sources takes about 32 µs of each 5.3 ms callback.
 
 ## Measured on real devices
 
