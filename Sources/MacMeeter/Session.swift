@@ -45,7 +45,10 @@ struct Session: Equatable {
         // While stopped there is nothing to report, except that a virtual output needs its driver.
         if driver != .ready { disconnected.formUnion(mix.virtualBuses) }
         for source in mix.sources {
-            show(report.status.sources[source.rawValue], for: source)
+            let state = report.status.sources[source.rawValue]
+            show(state, for: source)
+            // Added since the engine last looked.
+            if state == nil, report.status.isMixing, !source.isInput { waiting.insert(source) }
         }
     }
 

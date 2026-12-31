@@ -224,10 +224,15 @@ package func withBuffers(
     }
 }
 
-struct SplitMix {
-    var seed: UInt64
+package struct SplitMix {
+    private var seed: UInt64
 
-    mutating func next() -> Double {
+    package init(seed: UInt64) {
+        self.seed = seed
+    }
+
+    /// From 0 up to 1.
+    package mutating func next() -> Double {
         seed &+= 0x9E37_79B9_7F4A_7C15
         var value = seed
         value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9

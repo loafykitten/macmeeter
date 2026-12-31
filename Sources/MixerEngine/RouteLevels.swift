@@ -29,10 +29,9 @@ package final class RouteLevels: Sendable {
 
     private let state = Mutex<(routes: [Int: Route], limits: Limits?)>(([:], nil))
 
-    /// Hold every route to what this plan allows, from now on. Any thread, and it never waits for the engine. A plan
-    /// that will be refused changes nothing.
+    /// Hold every route to what this plan allows, from now on. Any thread, and it never waits for the engine. Only
+    /// for plans without a `problem`.
     package func limit(to plan: RoutePlan) {
-        guard plan.problem == nil else { return }
         let limits = Limits(
             kinds: Dictionary(uniqueKeysWithValues: plan.sources.map { ($0.id, $0.kind) }),
             levels: Dictionary(uniqueKeysWithValues: plan.outputs.map { ($0.destination, $0.levels) })

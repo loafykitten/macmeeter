@@ -201,6 +201,15 @@ final class MixerModel {
         }
     }
 
+    /// Whether some added app may be heard outside the mix: not captured yet, not all of it, or not at all.
+    var appsMayPlayOutside: Bool {
+        let session = profiles.mix.session
+        return profiles.mix.sources.contains { source in
+            !source.isInput && (report?.status.isMixing != true || session.waiting.contains(source) ||
+                session.problems[source] != nil || session.partial[source.rawValue] != nil)
+        }
+    }
+
     // MARK: Engine
 
     private func applyToEngine() {

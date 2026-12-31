@@ -86,9 +86,10 @@ Everything here runs in `swift test` without opening an audio device.
 | Three physical outputs and a virtual one, two apps, two inputs | Each output has only its own sends, at the right level |
 | Unplug, relaunch, freeze or switch one route | Other routes play on without a restart |
 | Loud mix, 2.8 times over full scale | Limited to full scale, with the clip light on |
-| Swapping mutes, revoking a send, changing latency | No sample gets through, and no app is released |
+| Swapping mutes, revoking a send, changing latency, muting while a tap opens | No sample gets through, and no app is released |
 | Losing permission while no new tap will open | Every app plays as usual |
 | Pauses from 5 ms to 5 s in a source or an output, with its clock stopped, running or reset | Nothing old is heard again |
+| Random mutes, exclusions, unplugging, relaunches, lost permission, slow taps, late callbacks and jumping clocks, 230,000 changes in all | Nothing from a source is heard where it isn't sent |
 | Readers at the very edge of the history while it is rewritten | Whole or dropped, never mixed. No data races under the thread sanitizer. |
 | Driver with 32 endpoints, several readers and users, bad input, endpoints replaced and feeds handed over during playback | No leaks between endpoints, feeds or users |
 

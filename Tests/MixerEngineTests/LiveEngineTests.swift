@@ -119,3 +119,24 @@ private func call(_ microphone: Float?, on channels: InputChannels = .mono(0), w
     }
     #expect(rig.heard(on: stream) > 0.49)
 }
+
+/// Both arrive while the engine is busy, so only one of them can be waiting.
+@Test func refusedPlanDoesNotReplaceAGoodOne() {
+    let rig = LiveRig()
+    rig.apply(call(1), thenRun: 1)
+    rig.mac.whileOpeningTap = { [unowned rig] in
+        rig.mac.whileOpeningTap = {}
+        rig.live.apply(call(0, with: ["music"]), endpoints: nil)
+        rig.live.apply(call(2, with: ["music"]), endpoints: nil)
+    }
+    rig.apply(call(1, with: ["music"]), thenRun: 0.1)
+    #expect(rig.live.onQueue { $0.plan } == call(0, with: ["music"]))
+    #expect(rig.live.onQueue { $0.status.refusal } != nil)
+    rig.apply(call(0.5, with: ["music"]), thenRun: 0.5)
+    rig.live.onQueue { _ in
+        rig.mac.players[stream]?.forget()
+        rig.mac.wait(1)
+    }
+    #expect(abs(rig.heard(on: stream) - 0.25) < 0.01)
+    #expect(rig.live.onQueue { $0.status.refusal } == nil)
+}

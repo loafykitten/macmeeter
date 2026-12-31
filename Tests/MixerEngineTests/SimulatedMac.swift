@@ -54,6 +54,8 @@ final class SimulatedMac: AudioBackend {
     /// Runs while a tap is opening, which can take a while on a real Mac.
     var whileOpeningTap: () -> Void = {}
     var failing: Set<String> = []
+    /// If set, what a microphone or an app sounds like at a moment on this Mac's clock, by name.
+    var soundAt: ((_ name: String, _ time: Double) -> Float)?
 
     private(set) var players: [RoutePlan.Destination: SimulatedOutput] = [:]
     private(set) var openInputs: Set<String> = []
@@ -125,10 +127,13 @@ final class SimulatedMac: AudioBackend {
             left: channels.left,
             right: channels.right
         )
+        weak var feeding: SimulatedSource?
         let source = SimulatedSource(feeding: capture, drift: device.drift,
                                      channels: device.channels) { [weak self] time, channel in
-            self?.inputDevices[uid]?.signal(time, channel) ?? 0
+            if let self, let sound = soundAt, let feeding { return sound(uid, capturedAt(time, by: feeding)) }
+            return self?.inputDevices[uid]?.signal(time, channel) ?? 0
         }
+        feeding = source
         simulation.add(source)
         inputSources.append(source)
         return SimulatedCaptureUnit(mac: self, source: source, input: uid)
@@ -140,17 +145,27 @@ final class SimulatedMac: AudioBackend {
         whileOpeningTap()
         let capture = Self.capture(rate: 48000, channels: 2, left: 0, right: 1)
         let generation = generation
+        weak var feeding: SimulatedSource?
         let source = SimulatedSource(feeding: capture) { [weak self] time, channel in
             guard let self, captureWorks, !tapsAreStuck, generation == self.generation else { return 0 }
             return processes.reduce(0) { total, process in
                 guard let app = self.apps[process], app.isPlaying else { return total }
+                if let sound = self.soundAt, let feeding {
+                    return total + sound(app.identity.bundleID, self.capturedAt(time, by: feeding))
+                }
                 return total + app.signal(time, channel)
             }
         }
+        feeding = source
         simulation.add(source)
         let unit = SimulatedCaptureUnit(mac: self, source: source, input: nil)
         taps[ObjectIdentifier(unit)] = (processes, muting)
         return unit
+    }
+
+    /// When a frame of the block being delivered now was captured. `time` counts from the source's first frame.
+    private func capturedAt(_ time: Double, by source: SimulatedSource) -> Double {
+        now - (Double(source.frame + source.block) / source.nominalRate - time) * source.nominalRate / source.actualRate
     }
 
     private static func capture(rate: Double, channels: Int, left: Int, right: Int) -> OpaquePointer {

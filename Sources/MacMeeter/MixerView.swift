@@ -316,7 +316,7 @@ private extension MixerPanel {
         if !model.isMixing { return "Stopped. Added apps play at their own volume." }
         if mix.sources.isEmpty { return "Your Mac plays as usual until you add something." }
         if !mix.session.captureAllowed { return "Added apps are playing outside this mix." }
-        if mix.hasAppsOutside { return "Some added apps may be playing outside this mix." }
+        if model.appsMayPlayOutside { return "Some added apps may be playing outside this mix." }
         return "Added apps are heard only through this mix."
     }
 

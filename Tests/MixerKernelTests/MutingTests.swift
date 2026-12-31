@@ -143,6 +143,47 @@ func fadeNeverReachesWhatIsMuted(rate: Double, block: Int) {
     }
 }
 
+/// Devices stop and carry on at the same moments that people mute and unmute. Heard is only what is said while unmuted:
+/// nothing at all, here, because the only sound comes while muted.
+@Test(arguments: [64, 128, 512], [48000.0, 96000])
+func interruptionsNeverUncoverAMute(block: Int, rate: Double) {
+    for (stops, pause) in [("source", 0.0001), ("source", 0.003), ("source", 0.02), ("source", 0.3),
+                           ("output", 0.02), ("output", 0.104), ("both", 0.01), ("both", 0.104)] {
+        // Seconds after the interruption begins, or ends for the last.
+        for (mute, unmute) in [(0.0, 0.0095), (0.0, 0.002), (0.0, 0.4), (-0.004, 0.0005), (0.001, 0.02)] {
+            for step in 0 ..< 5 {
+                let start = 0.48 + Double(step) * 0.00061
+                let simulation = Simulation()
+                nonisolated(unsafe) var isMuted = false
+                let source = SimulatedSource(rate: rate, block: block) { _, _ in isMuted ? 0.5 : 0 }
+                let output = SimulatedOutput(rate: rate, block: block)
+                let send = output.connect(source)
+                let stopping = [stops == "output" ? nil : source, stops == "source" ? nil : output].compactMap(\.self)
+                    as [SimulatedDevice]
+                simulation.add(output)
+                simulation.run(0.001)
+                simulation.add(source)
+                let events: [(time: Double, action: () -> Void)] = [
+                    (start, { stopping.forEach(simulation.remove) }),
+                    (start + mute, { mm_send_set_gain(send, 0); isMuted = true }),
+                    (start + pause, { stopping.forEach(simulation.add) }),
+                    // A block still being captured when it is unmuted is all sound here, so leave that out.
+                    (start + max(pause, mute) + unmute, { isMuted = false; mm_send_set_gain(send, 1) })
+                ]
+                // In order of time, and as listed when two fall together.
+                for (_, event) in events.enumerated()
+                    .sorted(by: { ($0.element.time, $0.offset) < ($1.element.time, $1.offset) }) {
+                    simulation.run(max(0, event.time - simulation.now))
+                    event.action()
+                }
+                simulation.run(0.5)
+                let leaked = output.left.count { abs($0) > 0.001 }
+                #expect(leaked == 0, "\(stops) for \(pause) s, muted \(mute), unmuted \(unmute), step \(step)")
+            }
+        }
+    }
+}
+
 @Test(arguments: [64, 256, 1024])
 func fadesAreStillSmooth(block: Int) {
     let simulation = Simulation()

@@ -145,6 +145,32 @@ private struct Rig {
     #expect(rig.model.notices.isEmpty)
 }
 
+/// An app that was just added can wait for a permission prompt, and it plays as usual until someone answers.
+@MainActor
+@Test func appWithoutAReportMayStillPlayOutside() throws {
+    let rig = try Rig(.demo(hardware: .fixture))
+    defer { rig.close() }
+    let apps = rig.model.profiles.mix.sources.filter { !$0.isInput }
+    #expect(rig.model.appsMayPlayOutside)
+    var report = LiveEngine.Report()
+    report.status.isMixing = true
+    report.status.sources = Dictionary(uniqueKeysWithValues: apps.map { ($0.rawValue, .running) })
+    rig.model.receive(report)
+    #expect(!rig.model.appsMayPlayOutside)
+    rig.model.profiles.mix.add(AppInfo(bundleID: "new", name: "New"))
+    #expect(rig.model.appsMayPlayOutside && rig.model.profiles.mix.session.waiting == [.app("new")])
+    report.status.sources[Source.app("new").rawValue] = .running
+    rig.model.receive(report)
+    #expect(!rig.model.appsMayPlayOutside)
+    // An input is never heard outside.
+    var inputs = rig.model.profiles.mix
+    apps.forEach { inputs.remove($0) }
+    inputs.remove(.app("new"))
+    rig.model.profiles.mix = inputs
+    rig.model.receive(LiveEngine.Report())
+    #expect(!rig.model.appsMayPlayOutside)
+}
+
 /// Someone may be about to join a call, going by what the window says is in the mix.
 @MainActor
 @Test func partlyCapturedAppStillCountsAsPlaying() throws {
@@ -163,19 +189,21 @@ private struct Rig {
     #expect(rig.model.profiles.mix.unavailableReason(.music) == nil && rig.model.quittingChangesPlayback)
     #expect(rig.model.notices.map(\.id) == ["failed " + Bus.virtualMic.key, "failed " + Source.music.rawValue])
     #expect(!rig.model.notices.contains { $0.text.contains("silent") })
-    #expect(rig.model.profiles.mix.hasAppsOutside)
+    #expect(rig.model.appsMayPlayOutside)
     // Nothing of it is in the mix, but the app itself isn't silent either.
     report.status.sources = [Source.music.rawValue: .failed("The tap would not open.")]
     rig.model.receive(report)
     #expect(!rig.model.profiles.mix.summary(.virtualMic).contains("Music") && !rig.model.quittingChangesPlayback)
     #expect(rig.model.notices.last?.text.contains("plays as usual") == true)
-    #expect(rig.model.profiles.mix.hasAppsOutside)
+    #expect(rig.model.appsMayPlayOutside)
     report.status.sources = [Source.music.rawValue: .waiting]
     rig.model.receive(report)
-    #expect(rig.model.profiles.mix.hasAppsOutside)
-    report.status.sources = [Source.music.rawValue: .running]
+    #expect(rig.model.appsMayPlayOutside)
+    for source in rig.model.profiles.mix.sources {
+        report.status.sources[source.rawValue] = .running
+    }
     rig.model.receive(report)
-    #expect(!rig.model.profiles.mix.hasAppsOutside)
+    #expect(!rig.model.appsMayPlayOutside)
     // An app that has gone quiet is still muted, so quitting would let it go.
     report.status.sources = [Source.music.rawValue: .quiet]
     rig.model.receive(report)

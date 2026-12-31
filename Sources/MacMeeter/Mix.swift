@@ -7,6 +7,8 @@ struct Mix: Codable, Equatable {
     private(set) var channels = [Source: Channel]()
     private var order: [Source] = []
     private var cachedOutputStyles: [String: OutputStyle]?
+    /// Where half of a missing device went, by its identity, while the other half still waits for an answer.
+    private var movedTo: [String: String]?
     private(set) var outputs: [Bus: BusMix] = [
         .personal: BusMix(name: "Output 1", icon: Bus.personal.defaultIcon, level: 85),
         .room: BusMix(name: "Output 2", icon: Bus.room.defaultIcon, level: 60),
@@ -18,7 +20,7 @@ struct Mix: Codable, Equatable {
 
     /// Device availability belongs to this session and is never restored by a profile.
     enum CodingKeys: CodingKey {
-        case channels, outputs, virtualBuses, order, cachedOutputStyles
+        case channels, outputs, virtualBuses, order, cachedOutputStyles, movedTo
     }
 
     /// Put together from saved parts, with nothing known yet about what is connected.
@@ -170,6 +172,8 @@ struct Mix: Codable, Equatable {
     /// Only unassigned slots may pick a default. Missing devices keep their original routes.
     mutating func updateHardware(_ devices: Hardware) {
         hardware = devices
+        // One that is back didn't move after all.
+        movedTo = movedTo?.filter { old, _ in !(devices.inputs + devices.outputs).contains { $0.id == old } }
         for (index, bus) in physicalBuses.enumerated() {
             if let previous = outputs[bus]?.device {
                 guard let current = devices.outputs.first(where: { $0.id == previous.id }) else { continue }
@@ -231,6 +235,9 @@ struct Mix: Codable, Equatable {
 
     mutating func assign(_ device: Device, to bus: Bus) {
         guard canAssign(device, to: bus), outputs[bus]?.device?.id != device.id else { return }
+        if let old = outputs[bus]?.device, old.name == device.name, !hardware.outputs.contains(old) {
+            remember(old, movedTo: device, wasUsedBothWays: isUsedBothWays(old.id))
+        }
         rememberStyle(of: bus)
         let style = cachedOutputStyles?.removeValue(forKey: device.id)
         outputs[bus]?.device = device
@@ -287,7 +294,9 @@ struct Mix: Codable, Equatable {
     mutating func setOutputLevel(_ level: Int, _ bus: Bus) {
         outputs[bus]?.level = level.clampedToPercent
     }
+}
 
+extension Mix {
     func gain(_ source: Source, _ bus: Bus) -> Double {
         let route = send(source, bus)
         let output = busMix(bus)
@@ -301,16 +310,6 @@ struct Mix: Codable, Equatable {
         if busMix(bus).muted { return "Muted" }
         let names = sources.filter { gain($0, bus) > 0 }.map { name($0) }
         return names.isEmpty ? "Silence" : names.joined(separator: " + ")
-    }
-}
-
-extension Mix {
-    /// Whether some added app may be heard outside this mix: not captured yet, not all of it, or not at all.
-    var hasAppsOutside: Bool {
-        sources.contains { source in
-            !source.isInput && (session.waiting.contains(source) || session.problems[source] != nil ||
-                session.partial[source.rawValue] != nil)
-        }
     }
 }
 
@@ -334,24 +333,38 @@ extension Mix {
     /// that is so even if the others are in use already.
     private func replacement(for missing: Device, among connected: [Device], available: [Device]) -> Device? {
         let same = connected.filter { $0.name == missing.name }
-        guard same.count == 1, available.contains(same[0]) else { return nil }
+        guard same.count == 1, let device = same.first, available.contains(device) else { return nil }
+        // The other half of it has moved already, so this one has to go to the same device.
+        if let other = movedTo?[missing.id] { return device.id == other ? device : nil }
         // If it was both a microphone and an output, one device has to stand in for both.
-        let wasInput = channels.values.contains { $0.device?.id == missing.id }
-        let wasOutput = outputs.values.contains { $0.device?.id == missing.id }
-        let everyone = hardware.inputs + hardware.outputs
-        guard wasInput, wasOutput else { return same[0] }
-        return everyone.allSatisfy { $0.name != missing.name || $0.id == same[0].id } ? same[0] : nil
+        let everyone = (hardware.inputs + hardware.outputs).filter { $0.name == missing.name }
+        return !isUsedBothWays(missing.id) || everyone.count == 2 && everyone.allSatisfy { $0.id == device.id }
+            ? device : nil
+    }
+
+    private func isUsedBothWays(_ id: String) -> Bool {
+        channels.values.contains { $0.device?.id == id } && outputs.values.contains { $0.device?.id == id }
+    }
+
+    /// Remember where half of a device went for as long as the other half is still missing.
+    private mutating func remember(_ old: Device, movedTo new: Device, wasUsedBothWays: Bool) {
+        var moved = movedTo ?? [:]
+        moved[old.id] = wasUsedBothWays ? new.id : nil
+        movedTo = moved.isEmpty ? nil : moved
     }
 
     /// Keep the label, icon, level and sends, and use `device` from now on.
     mutating func replaceDevice(of bus: Bus, with device: Device) {
-        guard possibleReplacement(for: bus) == device else { return }
+        guard possibleReplacement(for: bus) == device, let old = outputs[bus]?.device else { return }
+        remember(old, movedTo: device, wasUsedBothWays: isUsedBothWays(old.id))
         outputs[bus]?.device = device
     }
 
     mutating func replaceDevice(of source: Source, with device: Device) {
         guard possibleReplacement(for: source) == device,
-              var channel = channels.removeValue(forKey: source) else { return }
+              var channel = channels[source], let old = channel.device else { return }
+        remember(old, movedTo: device, wasUsedBothWays: isUsedBothWays(old.id))
+        channels[source] = nil
         let new = Source.input(device)
         channel.device = device
         channels[new] = channel

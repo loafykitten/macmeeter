@@ -64,6 +64,11 @@ package final class LiveEngine: @unchecked Sendable {
     /// `endpoints` lists every virtual microphone that should exist, whether or not this plan feeds it. Nil leaves the
     /// driver alone.
     package func apply(_ plan: RoutePlan?, endpoints: [Endpoint]?) {
+        if let plan, plan.problem != nil {
+            // It will be refused, so it must not take the place of a good one that is still waiting.
+            queue.async { [self] in perform { $0.apply(plan) } }
+            return
+        }
         levels.limit(to: plan ?? RoutePlan())
         let isIdle = pending.withLock { request in
             defer { request = Request(plan: plan, endpoints: endpoints) }

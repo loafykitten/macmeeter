@@ -141,7 +141,8 @@ private func rename(_ profiles: inout Profiles, channels names: [String]) {
     taken.addInput(one)
     taken.assign(two, to: .room)
     #expect(taken.busMix(.room).device == two && taken.channels[.input(one)] != nil && offers(taken) == [nil, nil])
-    // Together they could do what the old one did, but not as one device.
+    // Together they could do what the old one did, but not as one device. Half of one can't either.
+    #expect(offers(mix([one], [])) == [nil, nil] && offers(mix([], [one])) == [nil, nil])
     #expect(offers(mix([one], [two])) == [nil, nil])
     // Many small USB devices are separate for input and output, and always were.
     var separate = Mix(hardware: Hardware(inputs: [one], outputs: [old, .speakers], channelNames: ["1": ["Mic"]]))
@@ -150,6 +151,41 @@ private func rename(_ profiles: inout Profiles, channels names: [String]) {
     var refused = mix([one, two], [one, two])
     refused.replaceDevice(of: .input(old), with: one)
     #expect(refused.unavailableReason(.input(old)) == "Disconnected")
+}
+
+/// The two questions are answered one at a time, and devices can come and go in between.
+@Test func bothHalvesOfAnInterfaceGoToTheSameOne() throws {
+    let old = Device(id: "old", name: "Interface"), one = Device(id: "1", name: "Interface")
+    let two = Device(id: "2", name: "Interface")
+    func hardware(_ inputs: [Device], _ outputs: [Device]) -> Hardware {
+        Hardware(inputs: inputs, outputs: outputs + [.speakers],
+                 channelNames: ["old": ["Mic"], "1": ["Mic"], "2": ["Mic"]])
+    }
+    var mix = Mix(hardware: hardware([old], [old]))
+    mix.addInput(old)
+    mix.setEnabled(true, .input(old), .virtualMic)
+    // Only half of it is here so far.
+    mix.updateHardware(hardware([], [one]))
+    #expect(mix.possibleReplacement(for: .personal) == nil)
+    mix.updateHardware(hardware([one], [one]))
+    mix.replaceDevice(of: .personal, with: one)
+    #expect(mix.busMix(.personal).device == one)
+    // Its input drops out, and another of the same model turns up.
+    for outputs in [[one, two], [one]] {
+        mix.updateHardware(hardware([two], outputs))
+        #expect(mix.possibleReplacement(for: .input(old)) == nil)
+    }
+    // That holds after reopening too.
+    var restored = try reopened(Profiles(starting: Profile("One", mix: mix))).mix
+    restored.updateHardware(hardware([two], [one, two]))
+    #expect(restored.possibleReplacement(for: .input(old)) == nil)
+    mix.updateHardware(hardware([one], [one]))
+    #expect(mix.possibleReplacement(for: .input(old)) == one)
+    mix.replaceDevice(of: .input(old), with: one)
+    #expect(mix.usableChannels(.input(one)) == .mono(0) && mix.send(.input(one), .virtualMic).enabled)
+    // All of it has moved, so the next move is a new question.
+    mix.updateHardware(hardware([two], [two]))
+    #expect(mix.possibleReplacement(for: .personal) == two && mix.possibleReplacement(for: .input(one)) == two)
 }
 
 /// Clicks through the real window, because closing a sheet is up to SwiftUI.

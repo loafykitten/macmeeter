@@ -228,7 +228,7 @@ func channelsThatBecomeOthersAreNotSent(before: [String], after: [String], chann
         hardware.channelNames[Device.interface.id] = before
         var mix = Mix.demo(using: hardware)
         mix.setInputChannels(selection, of: .input(.interface))
-        mix.updateHardware(Hardware(inputs: [moved], outputs: [.speakers], channelNames: ["usb-2": after]))
+        mix.updateHardware(Hardware(inputs: [moved], outputs: [moved, .speakers], channelNames: ["usb-2": after]))
         mix.replaceDevice(of: .input(.interface), with: moved)
         #expect(mix.send(source, .virtualMic).enabled)
         return mix
