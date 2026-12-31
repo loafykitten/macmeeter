@@ -63,6 +63,9 @@ extension DriverTests {
         // The same number belongs to a client of the other device.
         let borrowed = TestClient(driver: driver, device: endpoint.microphone, id: 1)
         feed.write(at: 0) { _ in 1 }
+        // Streams have no clients.
+        let stream = TestClient(driver: driver, device: endpoint.microphone + 1, id: 5)
+        #expect(stream.register(process: getpid(), bundle: nil) != noErr)
         for reader in [unknown, nobody, stranger, borrowed] {
             #expect(reader.start() != noErr)
             #expect(reader.read(at: 0).allSatisfy { $0 == 0 })

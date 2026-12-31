@@ -190,3 +190,14 @@ func lostPermissionIsReportedEvenAfterAStall(answer: Bool?) {
     rig.run(5)
     #expect(rig.engine.status.sources["music"] == .running && !rig.mac.playsDirectly(10))
 }
+
+/// macOS won't say whether capture is allowed. While another app is heard it clearly is, however quiet this one stays.
+@Test func quietAppIsNotTakenForALostPermission() {
+    let rig = Rig()
+    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])]))
+    rig.run(3)
+    rig.mac.apps[20]?.signal = { _, _ in 0 }
+    rig.mac.freezeTaps()
+    rig.run(12)
+    #expect(rig.engine.status.sources == ["music": .running, "chat": .waiting])
+}

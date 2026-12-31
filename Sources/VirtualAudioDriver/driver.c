@@ -36,7 +36,6 @@ typedef struct {
     _Atomic uint32_t client;
     _Atomic uint32_t user;
     _Atomic AudioObjectID device;
-    bool trusted;
     /// Times it has started the microphone and not stopped it yet. Guarded by `lock`.
     uint32_t starts;
 } Client;
@@ -682,8 +681,7 @@ static int find_client(const Endpoint *endpoint, AudioObjectID device, uint32_t 
 }
 
 /// Call with `lock` held.
-static OSStatus remember_client(Endpoint *endpoint, AudioObjectID device, uint32_t client_id, uint32_t user,
-                                bool trusted) {
+static OSStatus remember_client(Endpoint *endpoint, AudioObjectID device, uint32_t client_id, uint32_t user) {
     int index = find_client(endpoint, device, client_id);
     for (int i = 0; index < 0 && i < CLIENT_LIMIT; i++) {
         if (atomic_load(&endpoint->clients[i].client) != 0) continue;
@@ -692,7 +690,6 @@ static OSStatus remember_client(Endpoint *endpoint, AudioObjectID device, uint32
     }
     if (index < 0) return kAudioHardwareIllegalOperationError;
     Client *client = &endpoint->clients[index];
-    client->trusted = trusted;
     atomic_store(&client->device, device);
     atomic_store(&client->user, user);
     atomic_store_explicit(&client->client, client_id, memory_order_release);
@@ -709,11 +706,11 @@ static OSStatus add_device_client(AudioServerPlugInDriverRef driver, AudioObject
     pthread_mutex_lock(&lock);
     uint32_t part;
     Endpoint *endpoint = find(device, &part);
-    if (!endpoint) {
+    if (!endpoint || (part != MICROPHONE && part != FEED)) {
         status = kAudioHardwareBadObjectError;
     } else if (info->mClientID != 0 && user != UNKNOWN_USER && user == endpoint->owner &&
                (part == MICROPHONE || trusted)) {
-        status = remember_client(endpoint, device, info->mClientID, user, trusted);
+        status = remember_client(endpoint, device, info->mClientID, user);
     }
     // Anyone else may look at the device, as many apps do with every one, but can't start it without being known.
     pthread_mutex_unlock(&lock);
