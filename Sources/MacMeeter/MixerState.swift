@@ -117,7 +117,7 @@ struct OutputState: Equatable {
     let meterSends: [MeterSend]
     let deviceOptions: [OutputDeviceOption]
     /// The inputs that whoever chooses another device knows about.
-    let inputs: Set<Source>
+    let inputs: Set<Mix.HeardInput>
     let canRemovePhysical: Bool
 
     init(bus: Bus, mix: Mix, animate: Bool, compact: Bool, isLastUse: Bool = false, simulated: Bool = true) {

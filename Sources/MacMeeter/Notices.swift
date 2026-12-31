@@ -101,9 +101,11 @@ extension MixerModel {
         // One interface can be both, and reconnecting a microphone is a different thing to agree to.
         let outputs = mix.physicalBuses.compactMap { bus in
             mix.possibleReplacement(for: bus).map { device in
-                MixerNotice(
-                    // An answer to one offer mustn't accept another.
-                    id: "moved \(bus.key) \(device.id)",
+                // An answer to one offer mustn't accept another. It is another one as soon as other inputs would be
+                // heard.
+                let inputs = mix.inputs(heardIn: bus).map { "\($0.source.rawValue) \($0.channels as Any)" }.sorted()
+                return MixerNotice(
+                    id: "moved \(bus.key) \(device.id) \(inputs)",
                     text: "Another “\(device.name)” is connected. Play \(mix.busMix(bus).name) on it?",
                     isWarning: false,
                     actions: [.init(title: "Use for output") {
@@ -114,8 +116,9 @@ extension MixerModel {
         }
         let inputs = mix.sources.compactMap { source in
             mix.possibleReplacement(for: source).map { device in
-                MixerNotice(
-                    id: "moved \(source.rawValue) \(device.id)",
+                let outputs = mix.outputs(hearing: source).map(\.key).sorted()
+                return MixerNotice(
+                    id: "moved \(source.rawValue) \(device.id) \(outputs)",
                     text: "Another “\(device.name)” is connected. Use its input for \(mix.name(source))?",
                     isWarning: false,
                     actions: [.init(title: "Use for input") {

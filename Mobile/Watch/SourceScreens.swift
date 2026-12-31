@@ -34,7 +34,7 @@ private struct SourceRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(source.name).font(.body.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
                 if source.isMuted {
-                    Text("Muted").font(.caption2).foregroundStyle(Palette.muted).waitsForMute(of: source.id)
+                    Text("Muted").font(.caption2).foregroundStyle(Palette.muted).waitsForMute(of: [source.id])
                 } else if isExcluded || !send.isOn {
                     Text(isExcluded ? "Excluded" : "Off").font(.caption2).foregroundStyle(.secondary)
                 } else {

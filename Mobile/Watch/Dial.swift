@@ -43,7 +43,7 @@ struct Dial<Actions: View>: View {
                     Text(problem).font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(problem == "Muted" ? Palette.muted : Palette.warning).lineLimit(1)
                         .minimumScaleFactor(0.7)
-                        .waitsForMute(of: meter)
+                        .waitsForMute(of: [meter])
                 } else {
                     LiveMeter(id: meter, color: color).frame(width: 58, height: 5).padding(.bottom, 6)
                 }
@@ -192,7 +192,7 @@ struct MuteButton: View {
                         color: isMuted ? Palette.muted : .primary)
         }
         .accessibilityLabel((isMuted ? "Unmute " : "Mute ") + name)
-        .feelsMute(of: id, isMuted: isMuted)
+        .feelsMute(of: id)
     }
 }
 

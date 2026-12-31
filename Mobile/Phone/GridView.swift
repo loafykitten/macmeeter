@@ -173,6 +173,7 @@ struct GridView: View {
                             Text(first.name).fontWeight(.medium).layoutPriority(1)
                             Image(systemName: "arrow.left").font(.caption)
                             Text(mix.summary(of: first)).foregroundStyle(Color.primary)
+                                .waitsForMute(of: mix.mutes(for: first))
                         } else {
                             Text("Review \(virtual.count) virtual outputs").fontWeight(.medium)
                         }

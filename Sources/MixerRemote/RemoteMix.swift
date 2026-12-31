@@ -64,6 +64,11 @@ public extension RemoteMix {
 }
 
 public extension RemoteMix {
+    /// Everything whose mute decides what an output carries.
+    func mutes(for output: RemoteOutput) -> Set<String> {
+        Set([output.id] + sources.filter { $0.send(to: output.id).isOn }.map(\.id))
+    }
+
     /// The inputs that come out of an output.
     func inputs(heardIn output: String) -> Set<String> {
         Set(sources.filter { $0.kind == .input && outputs(hearing: $0).contains(output) }.map(\.id))

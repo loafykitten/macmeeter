@@ -176,6 +176,32 @@ let capture = Source.input(.capture)
     #expect(rig.model.profiles.mix.channels[Source(rawValue: "input:hdmi-c")] == nil)
 }
 
+/// The offer is for where the input went when it was made.
+@MainActor
+@Test func oldOfferNeverPlaysAnInputElsewhere() throws {
+    let rig = try RaceRig()
+    defer { rig.close() }
+    rig.model.profiles.mix.setEnabled(false, capture, .room)
+    _ = rig.swapCapture(for: "hdmi-b")
+    let offer = try #require(rig.seen.notices.first { $0.actions == ["Use for input"] })
+    rig.model.profiles.mix.setEnabled(true, capture, .room)
+    #expect(rig.now(.answer(notice: offer.id, action: "Use for input")) != nil)
+    let next = try #require(rig.seen.notices.first { $0.actions == ["Use for input"] })
+    #expect(rig.now(.answer(notice: next.id, action: "Use for input")) == nil)
+}
+
+/// The menu of an output on the Mac compares what it was opened with.
+@MainActor
+@Test func outputsKnowWhichMicrophoneTheyPlay() throws {
+    let rig = try RaceRig()
+    defer { rig.close() }
+    rig.model.profiles.mix.setInputChannels(.mono(0), of: capture)
+    rig.model.profiles.mix.setEnabled(true, capture, .personal)
+    let before = rig.model.profiles.mix.inputs(heardIn: .personal)
+    rig.model.profiles.mix.setInputChannels(.mono(1), of: capture)
+    #expect(!rig.model.profiles.mix.inputs(heardIn: .personal).isSubset(of: before))
+}
+
 @MainActor
 @Test func startingNeverStartsAnotherProfile() throws {
     let rig = try RaceRig()

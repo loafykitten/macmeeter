@@ -118,9 +118,16 @@ extension Mix {
         })
     }
 
+    struct HeardInput: Hashable {
+        let source: Source
+        let channels: InputChannels?
+    }
+
     /// The inputs that come out of an output.
-    func inputs(heardIn bus: Bus) -> Set<Source> {
-        Set(sources.filter { $0.isInput && outputs(hearing: $0).contains(bus) })
+    func inputs(heardIn bus: Bus) -> Set<HeardInput> {
+        Set(sources.filter { $0.isInput && outputs(hearing: $0).contains(bus) }.map {
+            HeardInput(source: $0, channels: usableChannels($0))
+        })
     }
 
     /// Whether starting over with an app that seems silent could help. Nobody can tell whether Desktop audio misses

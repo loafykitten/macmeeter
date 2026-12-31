@@ -23,7 +23,7 @@ struct MuteButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel((isMuted ? "Unmute " : "Mute ") + name + " in this mix")
-        .feelsMute(of: id, isMuted: isMuted)
+        .feelsMute(of: id)
     }
 }
 
@@ -283,7 +283,7 @@ struct SourceLabel: View {
                         }
                     }
                     if source.isMuted {
-                        Text("Muted").font(.caption).foregroundStyle(Palette.muted).waitsForMute(of: source.id)
+                        Text("Muted").font(.caption).foregroundStyle(Palette.muted).waitsForMute(of: [source.id])
                     } else if let status = source.status {
                         Text(status).font(.caption).foregroundStyle(Palette.subdued).lineLimit(1)
                     } else {

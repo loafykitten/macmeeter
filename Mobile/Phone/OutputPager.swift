@@ -82,6 +82,7 @@ private struct OutputBar: View {
     let outputs: [RemoteOutput]
     let selected: String
     let select: (String) -> Void
+    @Environment(MixerStore.self) private var store
 
     var body: some View {
         // Share the width while every name fits in it, and scroll once they don't.
@@ -133,7 +134,7 @@ private struct OutputBar: View {
 
     private func item(_ output: RemoteOutput, fill: Bool) -> some View {
         let isSelected = output.id == selected
-        let status = output.isConnected ? output.isMuted ? "Muted" : nil : output.status
+        let status = output.isConnected ? output.isMuted ? store.muteStatus(of: output.id) : nil : output.status
         return Button { select(output.id) } label: {
             VStack(spacing: 3) {
                 Image(systemName: output.symbol).font(.system(size: 18, weight: .semibold)).frame(height: 22)
@@ -144,6 +145,7 @@ private struct OutputBar: View {
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.white, output.isConnected ? Palette.muted : Palette.warning)
                                 .offset(x: 11, y: -4)
+                                .waitsForMute(of: [output.id])
                         }
                     }
                 Text(output.name).font(.caption2.weight(.semibold)).lineLimit(1).fixedSize()

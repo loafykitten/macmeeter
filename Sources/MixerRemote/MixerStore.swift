@@ -48,6 +48,8 @@ public final class MixerStore {
     /// The sources and outputs with a mute or unmute that the Mac hasn't answered yet. `mix` shows it already, and with
     /// a microphone that matters.
     public private(set) var unansweredMutes: Set<String> = []
+    /// Goes up for a source or an output when the Mac has done the last mute or unmute the user asked for.
+    public private(set) var doneMutes: [String: Int] = [:]
 
     /// What the Mac last said, without anything it hasn't answered yet.
     @ObservationIgnored private(set) var confirmed: RemoteMix?
@@ -95,19 +97,23 @@ public final class MixerStore {
             // One that has gone keeps its last level while its slider leaves the screen.
             if let value = new?.level(key), value != level.value { level.value = value }
         }
-        let mutes = Set(pending.compactMap(\.command.muting))
+        let mutes = Set(pending.compactMap(\.command.mute?.id))
         if mutes != unansweredMutes { unansweredMutes = mutes }
         showOutline()
     }
 
     private func showOutline() {
+        var outline = shown?.withoutLevels
         // Nothing may move under a finger. But what it holds may be another output by now, and then it has to let go.
-        guard holds == 0 || shown?.place != mix?.place else { return }
-        let outline = shown?.withoutLevels
+        // Mutes always show as they are, or the other hand would do the opposite of what it means to.
+        if holds > 0, let now = outline, var still = mix, now.place == still.place {
+            still.takeMutes(from: now)
+            outline = still
+        }
         if outline != mix { mix = outline }
     }
 
-    /// Keep everything where it is until `release`, except the levels.
+    /// Keep everything where it is until `release`. Only levels and mutes still change.
     public func hold() {
         holds += 1
     }
@@ -156,6 +162,7 @@ public final class MixerStore {
             return
         }
         confirmed?.apply(command)
+        if let mute = command.mute { doneMutes[mute.id, default: 0] += 1 }
         show(confirmed)
     }
 
@@ -198,7 +205,12 @@ public final class MixerStore {
 
     private func settle(_ acknowledged: Int) {
         self.acknowledged = acknowledged
+        let answered = pending.filter { $0.number <= acknowledged }
         pending.removeAll { $0.number <= acknowledged }
+        let mutes = Dictionary(answered.compactMap(\.command.mute).map { ($0.id, $0.isMuted) }) { $1 }
+        for (id, isMuted) in mutes where confirmed?.isMuted(id) == isMuted {
+            if !pending.contains(where: { $0.command.mute?.id == id }) { doneMutes[id, default: 0] += 1 }
+        }
         var new = confirmed
         for item in pending {
             guard let place = new?.place, item.place.allows(item.command, in: place) else { continue }
@@ -217,6 +229,19 @@ public final class MixerStore {
 }
 
 extension RemoteMix {
+    func isMuted(_ id: String) -> Bool? {
+        source(id)?.isMuted ?? output(id)?.isMuted
+    }
+
+    mutating func takeMutes(from other: Self) {
+        for index in sources.indices {
+            if let isMuted = other.isMuted(sources[index].id) { sources[index].isMuted = isMuted }
+        }
+        for index in outputs.indices {
+            if let isMuted = other.isMuted(outputs[index].id) { outputs[index].isMuted = isMuted }
+        }
+    }
+
     /// Every level as either 0 or 1, because whether something is at 0% shows in more places than its slider.
     var withoutLevels: Self {
         var mix = self

@@ -72,7 +72,7 @@ private struct SourceSheet: View {
                                     if let status = output.isMuted ? "Muted" : output.status {
                                         Text(status).font(.caption)
                                             .foregroundStyle(output.isMuted ? Palette.muted : Palette.warning)
-                                            .waitsForMute(of: output.id)
+                                            .waitsForMute(of: [output.id])
                                     }
                                 }
                                 .padding(.top, 10)
@@ -122,7 +122,7 @@ private struct SourceSheet: View {
                 Text(source.name).font(.title3.weight(.semibold)).lineLimit(2)
                 if let status = source.isMuted ? "Muted" : source.status ?? source.detail {
                     Text(status).font(.subheadline).foregroundStyle(source.isMuted ? Palette.muted : Palette.subdued)
-                        .waitsForMute(of: source.id)
+                        .waitsForMute(of: [source.id])
                 }
                 if !source.isMuted, source.status == nil {
                     Meter(id: source.id, color: Palette.subdued).frame(maxWidth: 160)
@@ -177,7 +177,7 @@ private struct SummariesSheet: View {
                     ForEach(mix.outputs.filter(\.isVirtual)) { output in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(output.name).font(.headline).foregroundStyle(output.color)
-                            Text(mix.summary(of: output))
+                            Text(mix.summary(of: output)).waitsForMute(of: mix.mutes(for: output))
                         }
                     }
                 } footer: {

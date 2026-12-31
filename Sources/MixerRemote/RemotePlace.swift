@@ -42,9 +42,9 @@ extension RemoteCommand {
     }
 
     /// What it mutes or unmutes, if it does.
-    var muting: String? {
+    var mute: (id: String, isMuted: Bool)? {
         switch self {
-        case let .setSourceMuted(id, _), let .setOutputMuted(id, _): id
+        case let .setSourceMuted(id, isMuted), let .setOutputMuted(id, isMuted): (id, isMuted)
         default: nil
         }
     }

@@ -273,7 +273,8 @@ extension MixerModel {
         let mix = profiles.mix
         let device = try available(mix.hardware.outputs.first { $0.id == id })
         guard mix.canAssign(device, to: bus) else { throw Refused(Refusal.unavailable) }
-        guard inputs.isSuperset(of: mix.inputs(heardIn: bus).map(\.rawValue)) else { throw Refused(Refusal.place) }
+        guard inputs.isSuperset(of: mix.inputs(heardIn: bus).map(\.source.rawValue))
+        else { throw Refused(Refusal.place) }
         profiles.mix.assign(device, to: bus)
     }
 

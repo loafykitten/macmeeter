@@ -53,6 +53,38 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
     mix.apply(.setSourceMuted("input:mic", true))
     store.receive(.mix(mix, acknowledged: 2))
     #expect(store.mix?.source("input:mic")?.isMuted == true && store.unansweredMutes.isEmpty)
+    // Only the mute that lasted was felt.
+    #expect(store.doneMutes == ["input:mic": 1])
+
+    // One that is lost isn't, and neither is one that is refused.
+    store.perform(.setSourceMuted("input:mic", false), in: place)
+    store.perform(.setSourceMuted("input:mic", true), in: place)
+    store.disconnected()
+    store.perform(.setOutputMuted("room", true), in: place)
+    store.receive(.levels([], acknowledged: 5))
+    #expect(store.unansweredMutes.isEmpty && store.doneMutes == ["input:mic": 1])
+}
+
+/// One hand holds a slider while the other works the mutes. A second tap has to undo the first.
+@MainActor
+@Test func mutesShowWhileASliderIsHeld() {
+    let (store, _) = connectedStore()
+    var mix = RemoteMix.demo
+    store.hold()
+    for isMuted in [true, false, true] {
+        store.perform(.setSourceMuted("input:mic", isMuted), in: mix.place)
+        #expect(store.mix?.source("input:mic")?.isMuted == isMuted)
+        mix.apply(.setSourceMuted("input:mic", isMuted))
+        store.receive(.mix(mix, acknowledged: store.lastNumber))
+        #expect(store.mix?.source("input:mic")?.isMuted == isMuted)
+    }
+    // Someone mutes an output and renames it. Only the mute shows, because a name can move things.
+    mix.apply(.setOutputMuted("personal", true))
+    mix.outputs[0].name = "Cans"
+    store.receive(.mix(mix, acknowledged: store.lastNumber))
+    #expect(store.mix?.output("personal")?.isMuted == true && store.mix?.output("personal")?.name == "Headphones")
+    store.release()
+    #expect(store.mix?.output("personal")?.name == "Cans")
 }
 
 @MainActor
