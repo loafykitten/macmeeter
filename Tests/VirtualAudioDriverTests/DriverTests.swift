@@ -1,0 +1,242 @@
+import CoreAudio
+import Foundation
+import Synchronization
+import Testing
+import VirtualAudioDriver
+
+/// Drives the plug-in through its real interface, as the audio server would, without installing it.
+@Suite(.serialized)
+struct DriverTests {
+    let driver = Driver()
+
+    @Test func publishesAMicrophoneAndAHiddenFeedForEachEndpoint() throws {
+        try driver.configure(["a": "Stream", "b": "Friends"])
+        let microphone = try #require(driver.device(microphoneUID("a")))
+        let feed = try #require(driver.device(feedUID("a")))
+        #expect(driver.string(microphone, kAudioObjectPropertyName) == "Stream")
+        #expect(driver.number(microphone, kAudioDevicePropertyIsHidden) == 0)
+        #expect(driver.number(feed, kAudioDevicePropertyIsHidden) == 1)
+        #expect(driver.objects(microphone, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput).count == 1)
+        #expect(driver.objects(microphone, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput).isEmpty)
+        #expect(driver.objects(feed, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput).isEmpty)
+        #expect(driver.objects(feed, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput).count == 1)
+        #expect(driver.objects(driver.plugIn, kAudioPlugInPropertyDeviceList).count == 4)
+        let clocks = try [microphone, feed, #require(driver.device(microphoneUID("b")))].map {
+            driver.number($0, kAudioDevicePropertyClockDomain)
+        }
+        #expect(clocks[0] == clocks[1] && clocks[0] != clocks[2] && clocks[0] != 0)
+        #expect(driver.string(driver.plugIn, kMacMeeterPropertyVersion) == MM_DRIVER_VERSION)
+    }
+
+    @Test func everyPropertyReportsTheSizeItReturns() throws {
+        try driver.configure(["a": "Stream"])
+        let microphone = try #require(driver.device(microphoneUID("a")))
+        let feed = try #require(driver.device(feedUID("a")))
+        let selectors = [
+            kAudioObjectPropertyBaseClass, kAudioObjectPropertyClass, kAudioObjectPropertyOwner,
+            kAudioObjectPropertyOwnedObjects, kAudioPlugInPropertyDeviceList, kAudioPlugInPropertyBoxList,
+            kAudioDevicePropertyTransportType, kAudioDevicePropertyRelatedDevices, kAudioDevicePropertyClockDomain,
+            kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyDeviceIsRunning,
+            kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioDevicePropertyDeviceCanBeDefaultSystemDevice,
+            kAudioDevicePropertyLatency, kAudioDevicePropertyStreams, kAudioObjectPropertyControlList,
+            kAudioDevicePropertySafetyOffset, kAudioDevicePropertyNominalSampleRate,
+            kAudioDevicePropertyAvailableNominalSampleRates, kAudioDevicePropertyIsHidden,
+            kAudioDevicePropertyZeroTimeStampPeriod, kAudioDevicePropertyPreferredChannelsForStereo,
+            kAudioDevicePropertyPreferredChannelLayout, kAudioStreamPropertyIsActive, kAudioStreamPropertyDirection,
+            kAudioStreamPropertyTerminalType, kAudioStreamPropertyStartingChannel, kAudioStreamPropertyVirtualFormat,
+            kAudioStreamPropertyPhysicalFormat, kAudioStreamPropertyAvailableVirtualFormats,
+            kAudioStreamPropertyAvailablePhysicalFormats
+        ]
+        for object in [driver.plugIn, microphone, microphone + 1, feed, feed + 1] {
+            for selector in selectors {
+                guard let size = driver.size(object, selector) else {
+                    #expect(driver.read(object, selector, size: 256) == nil)
+                    continue
+                }
+                #expect(driver.read(object, selector, size: 256)?.count == size)
+                #expect(size == 0 || driver.isList(selector) || driver.read(object, selector, size: size - 1) == nil)
+            }
+        }
+        #expect(driver.size(9999, kAudioObjectPropertyClass) == nil)
+        #expect(try #require(driver.size(microphone, kAudioDevicePropertyZeroTimeStampPeriod)) == 4)
+        #expect(driver.number(microphone, kAudioDevicePropertyZeroTimeStampPeriod) >= 10923)
+    }
+
+    @Test func readersHearTheFeedAtTheSameSampleTime() throws {
+        try driver.configure(["a": "One", "b": "Two"])
+        let one = try driver.endpoint("a")
+        let two = try driver.endpoint("b")
+        let feed = try one.startFeed(client: 1)
+        let otherFeed = try two.startFeed(client: 1)
+        let readers = [one.startReader(client: 2), one.startReader(client: 3)]
+        let other = two.startReader(client: 2)
+        for block in 0 ..< 200 {
+            let time = block * 512
+            feed.write(at: time) { Float($0 % 1000) / 1000 }
+            otherFeed.write(at: time) { _ in -0.25 }
+            guard block > 2 else { continue }
+            let past = time - 700
+            for reader in readers {
+                let heard = reader.read(at: past)
+                #expect(heard.enumerated().allSatisfy { $1 == Float((past + $0) % 1000) / 1000 })
+            }
+            #expect(other.read(at: past).allSatisfy { $0 == -0.25 })
+        }
+    }
+
+    @Test func lateMissingOrStoppedFeedIsSilence() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        #expect(reader.read(at: 0).allSatisfy { $0 == 0 })
+        let feed = try endpoint.startFeed(client: 1)
+        // Fill the whole ring, so anything left behind would be heard.
+        for block in 0 ..< 300 {
+            feed.write(at: block * 512) { _ in 1 }
+        }
+        let end = 300 * 512
+        let straddling = reader.read(at: end - 100)
+        #expect(straddling[..<100].allSatisfy { $0 == 1 } && straddling[100...].allSatisfy { $0 == 0 })
+        #expect(reader.read(at: end + 32768 - 512).allSatisfy { $0 == 0 })
+        // Skip most of a lap, then carry on. The hole must not replay old audio.
+        feed.write(at: end + 20000) { _ in 0.5 }
+        #expect(reader.read(at: end + 10000).allSatisfy { $0 == 0 })
+        #expect(reader.read(at: end + 20000).allSatisfy { $0 == 0.5 })
+        // Stopping drops what was queued. All of these sample times are still to come.
+        feed.stop()
+        #expect(reader.read(at: end + 20000).allSatisfy { $0 == 0 })
+        #expect(reader.read(at: end).allSatisfy { $0 == 0 })
+    }
+
+    @Test func renamingKeepsTheDeviceAndRemovingRetiresIt() throws {
+        try driver.configure(["a": "One", "b": "Two"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        let feed = try endpoint.startFeed(client: 1)
+        feed.write(at: 0) { _ in 1 }
+        try driver.configure(["a": "Renamed", "b": "Two"])
+        #expect(driver.device(microphoneUID("a")) == endpoint.microphone)
+        #expect(driver.string(endpoint.microphone, kAudioObjectPropertyName) == "Renamed")
+        #expect(FakeHost.shared.changes.contains { $0 == (endpoint.microphone, kAudioObjectPropertyName) })
+        #expect(reader.read(at: 0).allSatisfy { $0 == 1 })
+        try driver.configure(["b": "Two"])
+        #expect(driver.device(microphoneUID("a")) == nil)
+        #expect(reader.read(at: 0).allSatisfy { $0 == 0 })
+        // The same endpoint added back is a new device, and starts empty.
+        try driver.configure(["a": "One", "b": "Two"])
+        let again = try driver.endpoint("a")
+        #expect(again.microphone != endpoint.microphone)
+        reader.stop()
+        feed.stop()
+        #expect(again.startReader(client: 9).read(at: 0).allSatisfy { $0 == 0 })
+    }
+
+    @Test func endpointsRemovedWhileInUseDoNotUseUpTheLimit() throws {
+        for round in 0 ..< 200 {
+            try driver.configure(["round-\(round)": "Round"])
+            // Never stopped, as when the client crashes along with its device.
+            _ = try driver.endpoint("round-\(round)").startReader(client: 2)
+        }
+        let names = Dictionary(uniqueKeysWithValues: (0 ..< Int(MM_ENDPOINT_LIMIT))
+            .map { ("e\($0)", "Endpoint \($0)") })
+        try driver.configure(names)
+        #expect(driver.objects(driver.plugIn, kAudioPlugInPropertyDeviceList).count == Int(MM_ENDPOINT_LIMIT) * 2)
+        for id in names.keys {
+            let endpoint = try driver.endpoint(id)
+            try endpoint.startFeed(client: 1).write(at: 0) { _ in 0.5 }
+            #expect(endpoint.startReader(client: 2).read(at: 0).allSatisfy { $0 == 0.5 })
+        }
+    }
+
+    @Test func clockAdvancesInWholePeriodsAtTheNominalRate() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        let first = driver.zeroTime(endpoint.microphone)
+        #expect(first.sample == 0)
+        Thread.sleep(forTimeInterval: 0.75)
+        let later = driver.zeroTime(endpoint.microphone)
+        #expect(later.sample == 32768 && later.seed == first.seed)
+        var base = mach_timebase_info_data_t()
+        mach_timebase_info(&base)
+        let seconds = Double(later.host - first.host) * Double(base.numer) / Double(base.denom) / 1e9
+        #expect(abs(seconds - 32768.0 / 48000) < 0.000001)
+        #expect(driver.zeroTime(endpoint.feed) == later)
+        reader.stop()
+        // With nobody left, the next client starts a new timeline.
+        _ = endpoint.startReader(client: 3)
+        #expect(driver.zeroTime(endpoint.microphone).seed != first.seed)
+    }
+}
+
+/// What anything on this Mac may ask of the driver.
+extension DriverTests {
+    @Test func badConfigurationsChangeNothing() throws {
+        try driver.configure(["a": "One"])
+        let before = driver.objects(driver.plugIn, kAudioPlugInPropertyDeviceList)
+        let tooMany = (0 ... Int(MM_ENDPOINT_LIMIT)).map { ["id": "\($0)", "name": "x"] }
+        let bad: [Any] = [
+            "text", ["id": "a"], [["id": "a"]], [["id": "", "name": "x"]], [["id": "a", "name": 4]], [7],
+            [["id": "a", "name": "x"], ["id": "a", "name": "y"]],
+            [["id": "a", "name": String(repeating: "x", count: 129)]], tooMany
+        ]
+        for value in bad {
+            #expect(driver.set(value as CFPropertyList) != noErr)
+        }
+        FakeHost.shared.settle()
+        #expect(driver.objects(driver.plugIn, kAudioPlugInPropertyDeviceList) == before)
+    }
+
+    @Test func endpointsComeBackAfterARestart() throws {
+        try driver.configure(["a": "Kept"])
+        let stored = FakeHost.shared.storage
+        try driver.configure([:])
+        FakeHost.shared.storage = stored
+        driver.initialize()
+        let microphone = try #require(driver.device(microphoneUID("a")))
+        #expect(driver.string(microphone, kAudioObjectPropertyName) == "Kept")
+        FakeHost.shared.storage = ["endpoints": "damaged" as CFString]
+        driver.initialize()
+        #expect(driver.objects(driver.plugIn, kAudioPlugInPropertyDeviceList).isEmpty)
+    }
+
+    /// Calling the host inside a setter can deadlock the audio server and silence the whole Mac.
+    @Test func settingAPropertyNeverWaitsForTheHost() {
+        FakeHost.shared.block()
+        let started = ContinuousClock.now
+        #expect(driver.set([["id": "a", "name": "One"]] as CFArray) == noErr)
+        #expect(driver.set([["id": "b", "name": "Two"]] as CFArray) == noErr)
+        #expect(driver.size(driver.plugIn, kAudioPlugInPropertyDeviceList) != nil)
+        #expect(ContinuousClock.now - started < .seconds(1))
+        FakeHost.shared.unblock()
+        FakeHost.shared.settle()
+        #expect(driver.device(microphoneUID("a")) == nil)
+        #expect(driver.device(microphoneUID("b")) != nil)
+    }
+}
+
+/// The app compares versions to decide whether to offer an update, so all of them have to agree.
+@Test func versionAndIdentityMatchThePackage() throws {
+    let root = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../..").standardizedFileURL
+    func plist(_ path: String) throws -> [String: Any] {
+        let data = try Data(contentsOf: root.appending(path: path))
+        return try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+    }
+    let driver = try plist("assets/driver/Info.plist")
+    #expect(driver["CFBundleShortVersionString"] as? String == MM_DRIVER_VERSION)
+    #expect(driver["CFBundleIdentifier"] as? String == MM_DRIVER_BUNDLE_ID)
+    #expect(try plist("assets/Info.plist")["CFBundleIdentifier"] as? String == MM_APP_BUNDLE_ID)
+    let factories = try #require(driver["CFPlugInFactories"] as? [String: String])
+    #expect(Array(factories.values) == ["MacMeeterDriverFactory"])
+    #expect(driver["CFPlugInTypes"] as? [String: [String]] == [
+        "443ABAB8-E7B3-491A-B985-BEB9187030DB": Array(factories.keys)
+    ])
+}
+
+func microphoneUID(_ id: String) -> String {
+    "\(MM_MICROPHONE_UID_PREFIX)\(getuid()).\(id)"
+}
+
+func feedUID(_ id: String) -> String {
+    "\(MM_FEED_UID_PREFIX)\(getuid()).\(id)"
+}

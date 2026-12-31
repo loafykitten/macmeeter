@@ -1,95 +1,37 @@
 import Foundation
+import MixerEngine
 
-enum Bus: Hashable, Codable, Identifiable {
-    case personal
-    case room
-    case third
-    case virtual(String)
-
-    static let virtualMic = Self.virtual("primary")
-    static let physicalSlots: [Self] = [.personal, .room, .third]
-
-    var id: Self {
-        self
-    }
-
-    var isVirtual: Bool {
-        if case .virtual = self { return true }
-        return false
-    }
-
-    var defaultIcon: DeviceIcon {
-        switch self {
-        case .personal: .headphones
-        case .room, .third: .speaker
-        case .virtual: .microphone
-        }
-    }
-}
-
-/// Raw values are the keys in saved profiles. Input keys follow the device, not its list position.
-struct Source: RawRepresentable, Hashable, Identifiable, Codable {
-    let rawValue: String
-
-    static let music = Self(rawValue: "Music")
-    static let chat = Self(rawValue: "Voice Chat")
-    static let browser = Self(rawValue: "Browser")
-    static let player = Self(rawValue: "Media Player")
-    static let gameApp = Self(rawValue: "Game")
-    static let apps: [Self] = [.music, .chat, .browser, .player, .gameApp]
-
-    static func input(_ device: Device) -> Self {
-        Self(rawValue: "input:" + device.id)
-    }
-
-    var id: Self {
-        self
-    }
-
-    var isInput: Bool {
-        !Self.apps.contains(self)
-    }
-}
-
-struct Send: Codable, Equatable {
-    var enabled = false
-    var level = 75
-}
-
-struct Channel: Codable, Equatable, DeviceLabel {
-    var name: String
-    var icon: DeviceIcon?
-    var device: Device?
-    var muted = false
-    var sends: [Bus: Send] = [:]
-}
-
-struct BusMix: Codable, Equatable, DeviceLabel {
-    var name: String
-    var exclusions: Set<Source> = []
-    var device: Device?
-    var icon: DeviceIcon?
-    var level: Int
-    var muted = false
-}
-
-/// The preview owns only the mix. It never opens an audio device or requests capture.
+/// What the user wants, plus what this session knows about the devices and apps it names. Only the first is saved.
+/// It never opens anything itself: `routePlan` describes it to the engine.
 struct Mix: Codable, Equatable {
     private(set) var channels = [Source: Channel]()
-    private var inputOrder: [Source] = []
+    private var order: [Source] = []
     private var cachedOutputStyles: [String: OutputStyle]?
+    /// For an interface whose halves have come apart: which device the half that moved is on, by where the other one
+    /// is.
+    private var movedTo: [String: String]?
     private(set) var outputs: [Bus: BusMix] = [
         .personal: BusMix(name: "Output 1", icon: Bus.personal.defaultIcon, level: 85),
         .room: BusMix(name: "Output 2", icon: Bus.room.defaultIcon, level: 60),
         .virtualMic: BusMix(name: "Virtual Mic", level: 90)
     ]
     private(set) var virtualBuses: [Bus] = [.virtualMic]
-    var session = Simulation()
+    var session = Session()
     private(set) var hardware = Hardware()
 
     /// Device availability belongs to this session and is never restored by a profile.
     enum CodingKeys: CodingKey {
-        case channels, outputs, virtualBuses, inputOrder, cachedOutputStyles
+        case channels, outputs, virtualBuses, order, cachedOutputStyles, movedTo
+    }
+
+    /// Put together from saved parts, with nothing known yet about what is connected.
+    init(channels: [Source: Channel], order: [Source], outputs: [Bus: BusMix], virtualBuses: [Bus],
+         styles: [String: OutputStyle]?) {
+        self.channels = channels
+        self.order = order
+        self.outputs = outputs
+        self.virtualBuses = virtualBuses
+        cachedOutputStyles = styles
     }
 
     init(hardware: Hardware = Hardware()) {
@@ -143,8 +85,9 @@ struct Mix: Codable, Equatable {
         }
     }
 
+    /// Apps, then inputs, each in the order they were added.
     var sources: [Source] {
-        Source.apps.filter { channels[$0] != nil } + inputOrder
+        order.filter { !$0.isInput } + order.filter(\.isInput)
     }
 
     var inputCount: Int {
@@ -153,7 +96,7 @@ struct Mix: Codable, Equatable {
 
     func name(_ source: Source) -> String {
         if let channel = channels[source] { return channel.name }
-        guard source.isInput else { return source.rawValue }
+        guard source.isInput else { return source.bundleID ?? source.rawValue }
         return hardware.inputs.first { Source.input($0) == source }?.name ?? "Disconnected input"
     }
 
@@ -166,13 +109,40 @@ struct Mix: Codable, Equatable {
         let source = Source.input(device)
         let icon: DeviceIcon = hardware.inputs.first?.id == device.id ? .microphone : .wave
         channels[source] = Channel(name: device.name, icon: icon, device: device)
-        inputOrder.append(source)
+        pick(hardware.usualChannels(of: device), for: source)
+        order.append(source)
     }
 
-    mutating func add(_ source: Source) {
-        guard !source.isInput, channels[source] == nil else { return }
-        channels[source] = Channel(name: source.rawValue, icon: nil,
-                                   sends: [primary: Send(enabled: true, level: 100)])
+    mutating func add(_ app: AppInfo) {
+        let source = Source.app(app.bundleID)
+        guard channels[source] == nil else { return }
+        channels[source] = Channel(name: app.name, icon: nil, sends: [primary: Send(enabled: true, level: 100)])
+        order.append(source)
+    }
+
+    mutating func setInputChannels(_ selection: InputChannels, of source: Source) {
+        guard source.isInput else { return }
+        pick(selection, for: source)
+    }
+
+    private mutating func pick(_ selection: InputChannels?, for source: Source) {
+        guard let device = channels[source]?.device else { return }
+        channels[source]?.inputChannels = selection
+        channels[source]?.pickedFrom = selection == nil ? nil : hardware.channelNames[device.id]
+    }
+
+    /// The channels to take from an input, or nil until the user picks some. The wrong ones could send out another
+    /// microphone, or the Mac's own sound, so this is nil too when the device has put others in their place.
+    func usableChannels(_ source: Source) -> InputChannels? {
+        guard let channel = channels[source], let device = channel.device, let selection = channel.inputChannels,
+              let before = channel.pickedFrom else { return nil }
+        // An unplugged device can't say. The engine looks again before it opens one.
+        guard let names = hardware.channelNames[device.id] else { return selection }
+        return names.stillHave(selection, pickedFrom: before) ? selection : nil
+    }
+
+    mutating func allowEveryCopy(of source: Source) {
+        channels[source]?.everyCopy = true
     }
 
     mutating func customize(_ source: Source, name: String, icon: DeviceIcon) {
@@ -184,8 +154,9 @@ struct Mix: Codable, Equatable {
 
     mutating func remove(_ source: Source) {
         channels[source] = nil
-        inputOrder.removeAll { $0 == source }
+        order.removeAll { $0 == source }
         session.stopped.remove(source)
+        session.problems[source] = nil
     }
 
     func busMix(_ bus: Bus) -> BusMix {
@@ -213,11 +184,20 @@ struct Mix: Codable, Equatable {
                 outputs[bus]?.name = "Output \(index + 1)"
             }
         }
-        for source in inputOrder {
+        updateInputs()
+    }
+
+    private mutating func updateInputs() {
+        for source in order {
             guard let previous = channels[source]?.device,
                   let current = hardware.inputs.first(where: { $0.id == previous.id }) else { continue }
             if name(source) == previous.name { channels[source]?.name = current.name }
             channels[source]?.device = current
+            // While nobody can hear it, the usual ones are a safe start. Otherwise the user has to say.
+            let isPicked = channels[source]?.inputChannels != nil && channels[source]?.pickedFrom != nil
+            if !isPicked, !buses.contains(where: { send(source, $0).enabled }) {
+                pick(hardware.usualChannels(of: current), for: source)
+            }
         }
     }
 
@@ -234,7 +214,7 @@ struct Mix: Codable, Equatable {
         assign(device, to: bus)
     }
 
-    private struct OutputStyle: Codable, Equatable {
+    struct OutputStyle: Codable, Equatable {
         let nickname: String?
         let icon: DeviceIcon?
     }
@@ -254,6 +234,9 @@ struct Mix: Codable, Equatable {
 
     mutating func assign(_ device: Device, to bus: Bus) {
         guard canAssign(device, to: bus), outputs[bus]?.device?.id != device.id else { return }
+        if let old = outputs[bus]?.device, old.name == device.name, !hardware.outputs.contains(old) {
+            remember(old, movedTo: device, isInput: false)
+        }
         rememberStyle(of: bus)
         let style = cachedOutputStyles?.removeValue(forKey: device.id)
         outputs[bus]?.device = device
@@ -262,8 +245,8 @@ struct Mix: Codable, Equatable {
     }
 
     func connected(_ bus: Bus) -> Bool {
-        guard let output = outputs[bus] else { return false }
-        if bus.isVirtual { return !session.disconnected.contains(bus) }
+        guard let output = outputs[bus], !session.disconnected.contains(bus) else { return false }
+        if bus.isVirtual { return true }
         guard let device = output.device else { return false }
         return device.id != session.missingOutput?.id && hardware.outputs.contains { $0.id == device.id }
     }
@@ -272,9 +255,13 @@ struct Mix: Codable, Equatable {
         if source.isInput {
             guard let device = channels[source]?.device, device.id != session.missingOutput?.id,
                   hardware.inputs.contains(where: { $0.id == device.id }) else { return "Disconnected" }
-        } else if !session.captureAllowed { return "Access denied" }
-        if session.stopped.contains(source) { return "Not running" }
-        return nil
+            if usableChannels(source) == nil { return "Choose a channel" }
+            if !session.microphoneAllowed { return "No microphone access" }
+        } else {
+            if session.stopped.contains(source) { return "Not running" }
+            if !session.captureAllowed { return "Not captured" }
+        }
+        return session.problems[source]?.label
     }
 
     func isProtected(_ source: Source, _ bus: Bus) -> Bool {
@@ -306,7 +293,9 @@ struct Mix: Codable, Equatable {
     mutating func setOutputLevel(_ level: Int, _ bus: Bus) {
         outputs[bus]?.level = level.clampedToPercent
     }
+}
 
+extension Mix {
     func gain(_ source: Source, _ bus: Bus) -> Double {
         let route = send(source, bus)
         let output = busMix(bus)
@@ -323,18 +312,74 @@ struct Mix: Codable, Equatable {
     }
 }
 
-extension Int {
-    var clampedToPercent: Int {
-        Swift.min(100, Swift.max(0, self))
-    }
-}
+// Some devices get a new identity when they are plugged into another port. Matching them by name is a guess, and
+// guessing wrong could open the wrong microphone, so these only offer a match for the user to accept.
 
-extension String {
-    var trimmed: String {
-        trimmingCharacters(in: .whitespacesAndNewlines)
+extension Mix {
+    func possibleReplacement(for bus: Bus) -> Device? {
+        guard !bus.isVirtual, let missing = outputs[bus]?.device,
+              !hardware.outputs.contains(where: { $0.id == missing.id }) else { return nil }
+        return replacement(for: missing, isInput: false, available: availableOutputs)
     }
 
-    func matches(_ other: String) -> Bool {
-        localizedCaseInsensitiveCompare(other) == .orderedSame
+    func possibleReplacement(for source: Source) -> Device? {
+        guard source.isInput, let missing = channels[source]?.device,
+              !hardware.inputs.contains(where: { $0.id == missing.id }) else { return nil }
+        return replacement(for: missing, isInput: true, available: availableInputs)
+    }
+
+    /// The one connected device of the same model. With several, nobody could tell which one a question is about, and
+    /// that is so even if the others are in use already.
+    private func replacement(for missing: Device, isInput: Bool, available: [Device]) -> Device? {
+        let same = (isInput ? hardware.inputs : hardware.outputs).filter { $0.name == missing.name }
+        guard same.count == 1, let device = same.first, available.contains(device) else { return nil }
+        guard let other = otherHalf(of: missing.id, isInput: isInput) else { return device }
+        // One device was both, so one device has to be both again. Stay with the other half if that is here.
+        let everyone = (hardware.inputs + hardware.outputs).filter { $0.name == missing.name }
+        if everyone.contains(where: { $0.id == other }) { return device.id == other ? device : nil }
+        // Otherwise it has to be complete, with nothing else on its other half already.
+        let otherAvailable = isInput ? availableOutputs : availableInputs
+        return everyone.count == 2 && otherAvailable.contains { $0.id == device.id } ? device : nil
+    }
+
+    /// The device that goes with this one the other way: itself if it is used both ways, or wherever the other half of
+    /// the same interface is now, if only one of the two has moved.
+    private func otherHalf(of id: String, isInput: Bool) -> String? {
+        func isUsed(_ id: String) -> Bool {
+            isInput ? outputs.values.contains { $0.device?.id == id } : channels.values.contains { $0.device?.id == id }
+        }
+        if isUsed(id) { return id }
+        if let other = movedTo?[id], isUsed(other) { return other }
+        return movedTo?.first { $0.value == id && isUsed($0.key) }?.key
+    }
+
+    /// Keep the two halves of an interface together while they move one at a time.
+    private mutating func remember(_ old: Device, movedTo new: Device, isInput: Bool) {
+        let other = otherHalf(of: old.id, isInput: isInput)
+        var moved = (movedTo ?? [:]).filter { $0.key != old.id && $0.value != old.id && $0.key != other }
+        if let other, other != new.id { moved[other] = new.id }
+        movedTo = moved.isEmpty ? nil : moved
+    }
+
+    /// Keep the label, icon, level and sends, and use `device` from now on.
+    mutating func replaceDevice(of bus: Bus, with device: Device) {
+        guard possibleReplacement(for: bus) == device, let old = outputs[bus]?.device else { return }
+        remember(old, movedTo: device, isInput: false)
+        outputs[bus]?.device = device
+    }
+
+    mutating func replaceDevice(of source: Source, with device: Device) {
+        guard possibleReplacement(for: source) == device,
+              var channel = channels[source], let old = channel.device else { return }
+        remember(old, movedTo: device, isInput: true)
+        channels[source] = nil
+        let new = Source.input(device)
+        channel.device = device
+        channels[new] = channel
+        order = order.map { $0 == source ? new : $0 }
+        for bus in outputs.keys where outputs[bus]?.exclusions.remove(source) != nil {
+            outputs[bus]?.exclusions.insert(new)
+        }
+        session.problems[source] = nil
     }
 }

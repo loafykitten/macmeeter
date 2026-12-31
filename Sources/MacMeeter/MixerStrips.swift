@@ -1,3 +1,4 @@
+import MixerEngine
 import SwiftUI
 
 struct OutputView: View, Equatable {
@@ -8,13 +9,6 @@ struct OutputView: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state == rhs.state
-    }
-
-    var levelBinding: Binding<Int> {
-        Binding(
-            get: { liveMix.get().busMix(bus).level },
-            set: { value in liveMix.update { $0.setOutputLevel(value, bus) } }
-        )
     }
 
     var body: some View {
@@ -84,11 +78,11 @@ struct OutputView: View, Equatable {
     private var levels: some View {
         HStack(spacing: 8) {
             MuteButton(name: output.name, muted: output.muted) { liveMix.update { $0.toggleMute(bus) } }
-            LevelControl(level: levelBinding, color: bus.color, name: output.name + " output", isOutput: true)
+            LevelControl(key: .output(bus), color: bus.color, name: output.name + " output")
                 .opacity(output.muted ? 0.45 : 1)
         }
         let sends = state.meterSends
-        Meter(color: bus.color, active: !output.muted, animate: state.animate) { time in
+        Meter(key: .output(bus), color: bus.color, active: !output.muted, animate: state.animate) { time in
             let power = sends.reduce(0.0) { total, send in
                 let sample = send.source.simulatedLevel(at: time) * send.gain
                 return total + sample * sample
@@ -100,15 +94,23 @@ struct OutputView: View, Equatable {
 
     @ViewBuilder
     private var recovery: some View {
-        if bus.isVirtual {
+        if bus.isVirtual, state.driver != .ready {
+            Button(state.driver == .missing ? "Set up…" : "Update driver…") { DriverInstaller.install() }
+                .help("Install MacMeeter’s virtual audio driver, so other apps can pick this mix as a microphone.")
+                .frame(height: 41)
+        } else if bus.isVirtual, state.simulated {
             Button("Connect demo mic") { liveMix.update { $0.session.toggleConnection(bus) } }
                 .frame(height: 41)
         } else if state.isMissingOutput {
             Button("Reconnect") { liveMix.update { $0.session.missingOutput = nil } }
                 .frame(height: 41)
         } else {
-            Text(output.device == nil ? "No device assigned" : "Disconnected")
+            Text(state.problem.map { _ in
+                "Couldn’t open"
+            } ??
+                (bus.isVirtual ? "Starting…" : output.device == nil ? "No device assigned" : "Disconnected"))
                 .font(.callout).foregroundStyle(.secondary).frame(height: 41)
+                .help(state.problem ?? "")
         }
     }
 
@@ -120,8 +122,10 @@ struct OutputView: View, Equatable {
         Menu {
             if bus.isVirtual {
                 Button("Edit virtual output…", systemImage: "pencil", action: edit)
-                Button(state.connected ? "Disconnect" : "Reconnect") {
-                    liveMix.update { $0.session.toggleConnection(bus) }
+                if state.simulated {
+                    Button(state.connected ? "Disconnect" : "Reconnect") {
+                        liveMix.update { $0.session.toggleConnection(bus) }
+                    }
                 }
                 Divider()
                 Button("Remove output…", systemImage: "trash", role: .destructive) { removing = true }
@@ -165,11 +169,24 @@ struct OutputView: View, Equatable {
         .confirmationDialog("Remove “\(output.name)” and its sends?", isPresented: $removing) {
             Button("Remove output", role: .destructive) { liveMix.update { $0.removeOutput(bus) } }
             Button("Cancel", role: .cancel) {}
+        } message: {
+            if removalStopsRecording {
+                Text("An app is recording from it now. It will lose this microphone.")
+            } else if bus.isVirtual, !state.isLastUse {
+                Text("Another profile uses it too, so apps keep it as a silent microphone.")
+            }
         }
+    }
+
+    private var removalStopsRecording: Bool {
+        guard removing, !state.simulated, state.isLastUse, case let .virtual(id) = bus else { return false }
+        return VirtualAudio.isInUse(id)
     }
 
     private var deviceLabel: String {
         if let subtitle = output.subtitle { return subtitle }
+        if bus.isVirtual, state.driver == .missing { return "Driver not installed" }
+        if state.problem != nil { return "Not playing" }
         if !state.connected { return bus.isVirtual ? "Not connected" : "Choose device" }
         return "Output settings"
     }
@@ -179,6 +196,12 @@ struct SourceView: View, Equatable {
     let state: SourceState
     let liveMix: LiveMix
     let edit: () -> Void
+    @Environment(\.meterStore) private var meterStore
+    @Environment(MixerModel.self) private var model: MixerModel?
+
+    private var simulated: Bool {
+        meterStore == nil
+    }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state == rhs.state
@@ -196,7 +219,6 @@ struct SourceView: View, Equatable {
             MuteButton(name: state.name, muted: state.muted, isMic: state.source.isInput) {
                 liveMix.update { $0.toggleMute(state.source) }
             }
-            .disabled(state.unavailableReason != nil)
         }
         .padding(.leading, 11).padding(.trailing, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -205,10 +227,18 @@ struct SourceView: View, Equatable {
             Text(state.deviceName)
             if state.source.isInput {
                 Button("Edit input…", systemImage: "pencil", action: edit)
-            } else {
+                if let device = state.replacement {
+                    Button("Use the connected “\(device.name)”") {
+                        liveMix.update { $0.replaceDevice(of: state.source, with: device) }
+                    }
+                }
+            } else if simulated {
                 Button(state.stopped ? "Simulate launch" : "Simulate quit") {
                     liveMix.update { $0.session.toggleRunning(state.source) }
                 }
+            }
+            if state.note != nil, !simulated {
+                Button("Reconnect", systemImage: "arrow.clockwise") { model?.reconnect(state.source) }
             }
             Button("Remove from mixer", systemImage: "minus.circle") {
                 liveMix.update { $0.remove(state.source) }
@@ -235,10 +265,11 @@ struct SourceView: View, Equatable {
                     Text(subtitle).font(.system(size: 11)).foregroundStyle(Palette.subdued)
                         .lineLimit(1).minimumScaleFactor(0.9)
                 }
-                if let status = state.unavailableReason ?? (state.muted ? "Muted" : nil) {
+                if let status = state.unavailableReason ?? (state.muted ? "Muted" : state.note?.label) {
                     Text(status).font(.system(size: 11)).foregroundStyle(Palette.subdued)
+                        .help(state.note?.help ?? "")
                 } else {
-                    Meter(color: Palette.subdued, active: true, animate: state.animate) {
+                    Meter(key: .source(state.source), color: Palette.subdued, active: true, animate: state.animate) {
                         state.source.simulatedLevel(at: $0)
                     }
                     .frame(maxWidth: 104, maxHeight: 5)
@@ -259,13 +290,6 @@ struct SendView: View, Equatable {
         lhs.state == rhs.state
     }
 
-    var levelBinding: Binding<Int> {
-        Binding(
-            get: { liveMix.get().send(state.source, state.bus).level },
-            set: { value in liveMix.update { $0.setLevel(value, state.source, state.bus) } }
-        )
-    }
-
     var body: some View {
         let name = state.sourceName + " to " + state.busName
         Group {
@@ -281,14 +305,14 @@ struct SendView: View, Equatable {
                     StopSendButton(name: name, color: state.bus.color) {
                         liveMix.update { $0.setEnabled(false, state.source, state.bus) }
                     }
-                    LevelControl(level: levelBinding, color: state.bus.color, name: name)
+                    LevelControl(key: .send(state.source, state.bus), color: state.bus.color, name: name)
                 }
             } else {
                 StartSendButton(name: name, level: state.route.level, color: state.bus.color, action: enable)
             }
         }
+        // Closed apps and unplugged inputs keep their settings, and can be set up before they return.
         .opacity(state.unavailable || state.muted ? 0.48 : 1)
-        .disabled(state.unavailable)
         .padding(.horizontal, state.compact ? 10 : 17)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

@@ -1,12 +1,8 @@
 import Foundation
 
-/// Failures the preview can fake. They last for the session and are never saved.
-struct Simulation: Equatable {
-    var missingOutput: Device?
-    var disconnected = Set<Bus>()
-    var captureAllowed = true
-    var stopped = Set<Source>()
+// The demo runs in previews, in tests, and with `--demo`. It never opens a device or captures anything.
 
+extension Session {
     mutating func toggleConnection(_ bus: Bus) {
         if disconnected.remove(bus) == nil { disconnected.insert(bus) }
     }
@@ -16,11 +12,41 @@ struct Simulation: Equatable {
     }
 }
 
+extension AppInfo {
+    static let music = Self(bundleID: "demo.music", name: "Music")
+    static let chat = Self(bundleID: "demo.chat", name: "Voice Chat")
+    static let browser = Self(bundleID: "demo.browser", name: "Browser")
+    static let player = Self(bundleID: "demo.player", name: "Media Player")
+    static let gameApp = Self(bundleID: "demo.game", name: "Game")
+    static let demo: [Self] = [.music, .chat, .browser, .player, .gameApp]
+}
+
+extension Source {
+    static let music = app(AppInfo.music.bundleID)
+    static let chat = app(AppInfo.chat.bundleID)
+    static let browser = app(AppInfo.browser.bundleID)
+    static let player = app(AppInfo.player.bundleID)
+    static let gameApp = app(AppInfo.gameApp.bundleID)
+
+    func simulatedLevel(at time: Double) -> Double {
+        let seed = Double(rawValue.utf8.reduce(0) { $0 + Int($1) } % 11) + 1
+        let phase = time * (1.3 + seed * 0.2) + seed * 6.4
+        let pulse = 0.53 + 0.16 * sin(phase * 1.5) + 0.09 * cos(4.1 * phase) + 0.07 * sin(7.8 * phase)
+        return self == .browser ? pulse * 0.42 : pulse
+    }
+}
+
+extension Profiles {
+    static func demo(hardware: Hardware) -> Self {
+        Self(starting: Profile("Untitled", mix: .demo(using: hardware)))
+    }
+}
+
 extension Mix {
     static func demo(using hardware: Hardware) -> Self {
         var mix = Mix(hardware: hardware)
-        for source: Source in [.music, .chat, .browser] {
-            mix.add(source)
+        for app: AppInfo in [.music, .chat, .browser] {
+            mix.add(app)
         }
         for device in hardware.inputs.prefix(2) {
             mix.addInput(device)
@@ -39,14 +65,5 @@ extension Mix {
             }
         }
         return mix
-    }
-}
-
-extension Source {
-    func simulatedLevel(at time: Double) -> Double {
-        let seed = Double(rawValue.utf8.reduce(0) { $0 + Int($1) } % 11) + 1
-        let phase = time * (1.3 + seed * 0.2) + seed * 6.4
-        let pulse = 0.53 + 0.16 * sin(phase * 1.5) + 0.09 * cos(4.1 * phase) + 0.07 * sin(7.8 * phase)
-        return self == .browser ? pulse * 0.42 : pulse
     }
 }

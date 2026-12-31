@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 @Test func oneRenameableProfileWithIndependentDuplicates() {
-    var library = Profiles(hardware: .fixture)
+    var library = Profiles.demo(hardware: .fixture)
     #expect(library.items.map(\.name) == ["Untitled"])
     #expect(library.mix.virtualBuses == [.virtualMic])
     let original = library.selected
@@ -54,7 +54,8 @@ import Testing
     let name = "MacMeeterTests." + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
-    var library = Profiles.load(from: defaults, hardware: .fixture)
+    let store = ProfileStore(defaults: defaults, preview: nil)
+    var library = Profiles.demo(hardware: .fixture)
     let first = library.selected
     library.create("New", copyCurrent: false)
     #expect(library.mix.sources.isEmpty)
@@ -68,21 +69,23 @@ import Testing
     library.select(first)
     #expect(!library.mix.session.captureAllowed)
     library.select(library.items[1].id)
-    library.save(to: defaults)
-    var restored = Profiles.load(from: defaults, hardware: .fixture)
+    store.save(library)
+    let loaded = store.load(hardware: .fixture)
+    #expect(loaded.notice == nil && loaded.isSafeToStart)
+    var restored = loaded.profiles
     #expect(restored.selected == library.selected)
-    #expect(restored.mix.session == Simulation())
+    #expect(restored.mix.session == Session())
     #expect(restored.mix.virtualBuses == [.virtualMic, second])
     #expect(restored.mix.gain(.chat, second) == 0.612)
-    restored.deleteCurrent()
-    restored.deleteCurrent()
+    restored.delete(restored.selected)
+    restored.delete(restored.selected)
     #expect(restored.items.count == 1)
     #expect(restored.selected == first)
     #expect(restored.mix.virtualBuses == [.virtualMic])
 }
 
 @Test func physicalNamesAndIconsStayWithTheirProfile() throws {
-    var profiles = Profiles(hardware: .fixture)
+    var profiles = Profiles.demo(hardware: .fixture)
     profiles.mix.customize(.input(.interface), name: "  Desk  ", icon: .headphones)
     profiles.mix.addInput(.line)
     profiles.mix.addInput(.instrument)
@@ -98,9 +101,19 @@ import Testing
     profiles.create("Second", copyCurrent: true)
     profiles.mix.customize(.input(.interface), name: "Back", icon: .guitar)
     profiles.select(first)
-    var restored = try JSONDecoder().decode(Profiles.self, from: JSONEncoder().encode(profiles))
+    var restored = try reopened(profiles)
     restored.updateHardware(.fixture)
     #expect(restored.mix.name(.input(.interface)) == "Desk")
     #expect(restored.mix.channels[.input(.interface)]?.icon == .headphones)
     #expect(restored.mix.gain(.input(.interface), .virtualMic) == 0.765)
+}
+
+/// Save and load again, as relaunching does.
+func reopened(_ profiles: Profiles) throws -> Profiles {
+    let name = "MacMeeterTests." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let store = ProfileStore(defaults: defaults, preview: nil)
+    store.save(profiles)
+    return store.load(hardware: Hardware()).profiles
 }

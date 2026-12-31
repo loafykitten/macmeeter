@@ -13,7 +13,8 @@ extension Device {
 
 extension Hardware {
     static let fixture = Self(inputs: [.interface, .capture, .line, .instrument],
-                              outputs: [.interface, .speakers, .display])
+                              outputs: [.interface, .speakers, .display],
+                              channelNames: ["usb": [""], "hdmi": ["Left", "Right"], "line": ["", ""], "guitar": [""]])
 }
 
 @Test func physicalDevicesUseTheirActualNamesUntilRenamed() {
@@ -59,14 +60,13 @@ extension Hardware {
 }
 
 @Test func profilesKeepIndependentOutputLabelsAndIcons() throws {
-    var profiles = Profiles(hardware: .fixture)
+    var profiles = Profiles.demo(hardware: .fixture)
     profiles.mix.customize(.room, name: "Den", icon: .radio)
     profiles.mix.customize(.virtualMic, name: "Ignored", icon: .cable)
     let first = profiles.selected
     profiles.create("Second", copyCurrent: true)
     profiles.mix.customize(.room, name: "Speakers", icon: .speaker)
-    let saved = try JSONEncoder().encode(profiles)
-    var restored = try JSONDecoder().decode(Profiles.self, from: saved)
+    var restored = try reopened(profiles)
     restored.updateHardware(.fixture)
     #expect(restored.mix.busMix(.room).name == "Speakers")
     #expect(restored.mix.busMix(.room).icon == .speaker)

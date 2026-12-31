@@ -1,3 +1,4 @@
+import MixerEngine
 import SwiftUI
 
 enum Editor: Identifiable, Hashable {
@@ -14,10 +15,10 @@ enum Editor: Identifiable, Hashable {
 struct ProfileMenu: View {
     @Binding var profiles: Profiles
     @Binding var editor: Editor?
-    @State private var deleting = false
+    @State private var deleting: Profile?
 
     private var deletionPrompt: String {
-        "Delete “\(profiles.current.name)” and its saved mix?"
+        "Delete “\((deleting ?? profiles.current).name)” and its saved mix?"
     }
 
     var body: some View {
@@ -30,7 +31,7 @@ struct ProfileMenu: View {
             Button("New profile…", systemImage: "plus") { editor = .newProfile }
             Button("Duplicate profile…", systemImage: "square.on.square") { editor = .duplicate }
             Button("Rename profile…", systemImage: "pencil") { editor = .rename }
-            Button("Delete profile…", systemImage: "trash", role: .destructive) { deleting = true }
+            Button("Delete profile…", systemImage: "trash", role: .destructive) { deleting = profiles.current }
                 .disabled(profiles.items.count < 2)
             Divider()
             Text("Mix changes save automatically.")
@@ -40,140 +41,97 @@ struct ProfileMenu: View {
         }
         .labelStyle(.titleAndIcon)
         .help("Profiles · " + profiles.current.name)
-        .confirmationDialog(deletionPrompt, isPresented: $deleting, titleVisibility: .visible) {
-            Button("Delete profile", role: .destructive) { profiles.deleteCurrent() }
+        .confirmationDialog(
+            deletionPrompt,
+            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            titleVisibility: .visible,
+            presenting: deleting
+        ) { profile in
+            Button("Delete profile", role: .destructive) { profiles.delete(profile.id) }
             Button("Cancel", role: .cancel) {}
         }
     }
 }
 
 struct EditSheet: View {
-    let editor: Editor
     @Binding var profiles: Profiles
     let reveal: (Bus) -> Void
-    /// The profiles as they were when the sheet opened, so saving doesn't relabel or invalidate it as it closes.
-    @State private var original: Profiles
-    @State private var name: String
-    @State private var exclusions: Set<Source>
-    @State private var icon: DeviceIcon
+    @State private var draft: Draft
     @Environment(\.dismiss) private var dismiss
 
     init(editor: Editor, profiles: Binding<Profiles>, reveal: @escaping (Bus) -> Void) {
-        self.editor = editor
         _profiles = profiles
         self.reveal = reveal
-        let original = profiles.wrappedValue
-        let mix = original.mix
-        var name = ""
-        var exclusions = Set<Source>()
-        var icon = DeviceIcon.microphone
-        switch editor {
-        case .rename: name = original.current.name
-        case .duplicate: name = original.current.name + " copy"
-        case .newProfile: break
-        case let .input(source):
-            name = mix.name(source)
-            icon = mix.channels[source]?.icon ?? .microphone
-        case let .output(bus):
-            let output = mix.busMix(bus)
-            name = output.name
-            icon = output.icon ?? bus.defaultIcon
-        case let .virtual(bus):
-            name = mix.outputs[bus]?.name ?? mix.suggestedVirtualName
-            exclusions = mix.outputs[bus]?.exclusions ?? []
-        }
-        _original = State(initialValue: original)
-        _name = State(initialValue: name)
-        _exclusions = State(initialValue: exclusions)
-        _icon = State(initialValue: icon)
+        _draft = State(initialValue: Draft(editor, of: profiles.wrappedValue))
     }
 
-    private var mix: Mix {
-        original.mix
+    private var isNew: Bool {
+        if case let .virtual(bus) = draft.editor { draft.mix.outputs[bus] == nil } else { false }
     }
 
     private var title: String {
-        switch editor {
+        switch draft.editor {
         case .newProfile: "New profile"
         case .duplicate: "Duplicate profile"
         case .rename: "Rename profile"
         case .input: "Edit input"
         case .output: "Edit physical output"
-        case let .virtual(bus): mix.outputs[bus] == nil ? "Add virtual output" : "Edit virtual output"
+        case .virtual: isNew ? "Add virtual output" : "Edit virtual output"
         }
     }
 
     private var actionTitle: String {
-        switch editor {
+        switch draft.editor {
         case .newProfile, .duplicate: "Create profile"
         case .rename: "Rename"
         case .input, .output: "Save"
-        case let .virtual(bus): mix.outputs[bus] == nil ? "Add output" : "Save"
-        }
-    }
-
-    private var device: Device? {
-        switch editor {
-        case let .input(source): mix.channels[source]?.device
-        case let .output(bus): mix.busMix(bus).device
-        default: nil
-        }
-    }
-
-    private var valid: Bool {
-        accepts(in: original)
-    }
-
-    private func accepts(in profiles: Profiles) -> Bool {
-        let mix = profiles.mix
-        let title = name.trimmed
-        if title.isEmpty { return false }
-        if title == device?.name { return true }
-        switch editor {
-        case let .virtual(bus), let .output(bus):
-            return !mix.outputs.contains { $0.key != bus && $0.value.name.matches(title) }
-        case let .input(source):
-            return !mix.sources.contains { $0 != source && mix.name($0).matches(title) }
-        case .newProfile, .duplicate, .rename:
-            return profiles.accepts(title, renaming: editor == .rename)
+        case .virtual: isNew ? "Add output" : "Save"
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(title).font(.title2.weight(.semibold))
-            TextField("Name", text: $name).textFieldStyle(.roundedBorder)
-            if !name.trimmed.isEmpty, !valid {
+            TextField("Name", text: $draft.name).textFieldStyle(.roundedBorder)
+            if !draft.name.trimmed.isEmpty, !draft.isValid {
                 Text("That name is already in use.").foregroundStyle(.orange)
             }
             details
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(actionTitle, action: save).disabled(!valid).keyboardShortcut(.defaultAction)
+                Button(actionTitle, action: save).disabled(!draft.isValid).keyboardShortcut(.defaultAction)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(24).frame(width: 400)
+        .onChange(of: profiles.mix.hardware) { draft.followChannels(of: profiles) }
     }
 
     @ViewBuilder
     private var details: some View {
-        switch editor {
+        switch draft.editor {
         case .virtual:
+            if isNew, !draft.original.reusableEndpoints.isEmpty { endpointPicker }
             exclusionMenu
             Text("Exclude a source to keep it out of this mix, even if you turn other sends on.")
                 .foregroundStyle(.secondary)
         case .input, .output:
-            if let device {
+            if let device = draft.device {
                 HStack {
                     Text(device.name).foregroundStyle(.secondary).textSelection(.enabled)
                     Spacer()
-                    Button("Use device name") { name = device.name }
-                        .disabled(name.trimmed == device.name)
+                    Button("Use device name") { draft.name = device.name }
+                        .disabled(draft.name.trimmed == device.name)
                 }
             }
-            IconPicker(selection: $icon)
+            if draft.asksForChannels {
+                ChannelPicker(names: draft.channelNames, selection: $draft.inputChannels)
+                if draft.channelsMoved {
+                    Text("This device’s channels have just changed. Check your choice.").foregroundStyle(.orange)
+                }
+            }
+            IconPicker(selection: $draft.icon)
         case .newProfile:
             Text("Start with no sources. To keep this mix, use Duplicate profile instead.")
         case .duplicate:
@@ -183,21 +141,32 @@ struct EditSheet: View {
         }
     }
 
+    private var endpointPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Microphone", selection: $draft.reused) {
+                if draft.original.canAddEndpoint { Text("New microphone").tag(Endpoint?.none) }
+                ForEach(draft.original.reusableEndpoints, id: \.self) { Text($0.name).tag(Optional($0)) }
+            }
+            Text("Share one with another profile, and apps that use it won’t need setting up again.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
     /// Exclusions outlive their source, so list them even after it leaves the mixer.
     private var exclusionOptions: [Source] {
-        mix.sources + exclusions.filter { mix.channels[$0] == nil }
+        draft.mix.sources + draft.exclusions.filter { draft.mix.channels[$0] == nil }
     }
 
     private var exclusionMenu: some View {
         HStack {
             Text("Excluded sources")
             Spacer()
-            Menu(exclusions.isEmpty ? "None" : "\(exclusions.count) selected") {
+            Menu(draft.exclusions.isEmpty ? "None" : "\(draft.exclusions.count) selected") {
                 ForEach(exclusionOptions) { source in
-                    Toggle(mix.name(source), isOn: Binding(
-                        get: { exclusions.contains(source) },
+                    Toggle(draft.mix.name(source), isOn: Binding(
+                        get: { draft.exclusions.contains(source) },
                         set: { exclude in
-                            if exclude { exclusions.insert(source) } else { exclusions.remove(source) }
+                            if exclude { draft.exclusions.insert(source) } else { draft.exclusions.remove(source) }
                         }
                     ))
                 }
@@ -208,22 +177,56 @@ struct EditSheet: View {
     }
 
     private func save() {
-        // A device change can take the name while the sheet is open. Stay open and say so.
-        guard accepts(in: profiles) else {
-            original = profiles
-            return
+        switch draft.save(to: &profiles) {
+        case let .saved(new):
+            if let new { reveal(new) }
+            dismiss()
+        case .refused: break
+        case .outdated: dismiss()
         }
-        switch editor {
-        case .newProfile: profiles.create(name, copyCurrent: false)
-        case .duplicate: profiles.create(name, copyCurrent: true)
-        case .rename: profiles.rename(name)
-        case let .virtual(bus):
-            profiles.mix.configureVirtual(bus, name: name, excluding: exclusions)
-            if mix.outputs[bus] == nil { reveal(bus) }
-        case let .input(source): profiles.mix.customize(source, name: name, icon: icon)
-        case let .output(bus): profiles.mix.customize(bus, name: name, icon: icon)
+    }
+}
+
+/// Any single channel, or any neighbouring pair.
+private struct ChannelPicker: View {
+    let names: [String]
+    @Binding var selection: InputChannels?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Channels", selection: $selection) {
+                if selection == nil { Text("Choose…").tag(InputChannels?.none) }
+                Section("Mono") {
+                    ForEach(names.indices, id: \.self) { Text(label($0)).tag(Optional(InputChannels.mono($0))) }
+                }
+                Section("Stereo") {
+                    ForEach(names.indices.dropLast(), id: \.self) { channel in
+                        Text("\(label(channel)) + \(label(channel + 1))").tag(InputChannels.stereo(
+                            channel,
+                            channel + 1
+                        ))
+                    }
+                }
+            }
+            if usesLoopback {
+                Label(
+                    "Loopback carries this Mac’s own sound. Sending it back out can echo.",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.callout).foregroundStyle(.orange)
+            }
         }
-        dismiss()
+    }
+
+    /// Before anything is chosen, warn if every channel is one.
+    private var usesLoopback: Bool {
+        guard let selection else { return names.loopbackChannels.count == names.count }
+        return names.carryLoopback(selection)
+    }
+
+    private func label(_ channel: Int) -> String {
+        let name = names[channel]
+        return name.isEmpty || Int(name) != nil ? "Channel \(channel + 1)" : name
     }
 }
 

@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+# $3 is the disk chosen in the installer.
+volume="${3:-/}"
+rm -rf "${volume%/}/Library/Audio/Plug-Ins/HAL/MacMeeter.driver"
+/usr/sbin/pkgutil --volume "$volume" --forget io.github.loafykitten.MacMeeter.driver >/dev/null 2>&1 || true
+if [[ "$volume" == / ]]; then /usr/bin/killall -9 coreaudiod || true; fi
+exit 0

@@ -1,0 +1,84 @@
+import Foundation
+import MixerEngine
+
+extension Mix {
+    /// This mix as the engine needs it. It says nothing about what is connected, so an unplugged device or closed app
+    /// keeps its place and comes back as it was.
+    var routePlan: RoutePlan {
+        let ordered = sources
+        var planSources: [RoutePlan.Source] = []
+        planSources.reserveCapacity(ordered.count)
+        var routable: [(source: Source, channel: Channel)] = []
+        routable.reserveCapacity(ordered.count)
+
+        for source in ordered {
+            let channel = channels[source]
+            if let bundleID = source.bundleID {
+                planSources.append(RoutePlan.Source(id: source.rawValue, kind: .app(
+                    bundleID: bundleID, everyCopy: channel?.everyCopy == true
+                )))
+                if let channel { routable.append((source, channel)) }
+            } else if let channel, let device = channel.device, let selection = usableChannels(source),
+                      let layout = channel.pickedFrom {
+                planSources.append(RoutePlan.Source(
+                    id: source.rawValue,
+                    kind: .input(uid: device.id, channels: selection, layout: layout)
+                ))
+                routable.append((source, channel))
+            }
+        }
+
+        let allBuses = buses
+        var planOutputs: [RoutePlan.Output] = []
+        planOutputs.reserveCapacity(allBuses.count)
+        for bus in allBuses {
+            guard let output = outputs[bus] else { continue }
+            let destination: RoutePlan.Destination
+            if case let .virtual(id) = bus {
+                destination = .endpoint(id: id)
+            } else if let device = output.device {
+                destination = .device(uid: device.id)
+            } else {
+                continue
+            }
+            let exclusions = output.exclusions
+            let excluded: Set<String> = exclusions.isEmpty ? [] : Set(exclusions.map(\.rawValue))
+            var sends: [RoutePlan.Send] = []
+            sends.reserveCapacity(routable.count)
+            for (source, channel) in routable {
+                guard let route = channel.sends[bus], route.enabled,
+                      exclusions.isEmpty || !exclusions.contains(source) else { continue }
+                sends.append(RoutePlan.Send(
+                    source: source.rawValue,
+                    gain: channel.muted ? 0 : Float(route.level) / 100
+                ))
+            }
+            planOutputs.append(RoutePlan.Output(
+                id: bus.key,
+                destination: destination,
+                gain: output.muted ? 0 : Float(output.level) / 100,
+                excluded: excluded,
+                sends: sends
+            ))
+        }
+        return RoutePlan(sources: planSources, outputs: planOutputs)
+    }
+
+    /// Whether any input is being sent somewhere, which needs microphone access.
+    var usesMicrophone: Bool {
+        sources.contains { source in
+            source.isInput && usableChannels(source) != nil && buses.contains { send(source, $0).enabled }
+        }
+    }
+}
+
+extension Bus {
+    var key: String {
+        switch self {
+        case .personal: "personal"
+        case .room: "room"
+        case .third: "third"
+        case let .virtual(id): "virtual:" + id
+        }
+    }
+}

@@ -1,4 +1,5 @@
 import Foundation
+import MixerEngine
 
 // Everything a strip draws, as plain values. Strips compare these to skip redraws, so anything a strip
 // shows must be included here. Actions go through `LiveMix`, never through these snapshots.
@@ -6,11 +7,29 @@ import Foundation
 /// Lets a view that skips redraws still read and change the current mix. A `Binding` property would
 /// make it redraw on every edit.
 struct LiveMix {
-    let get: () -> Mix
     let update: ((inout Mix) -> Void) -> Void
 }
 
 struct SourceState: Equatable {
+    /// Why an app that can be mixed has no level to show.
+    enum Note {
+        case waiting, quiet
+
+        var label: String {
+            switch self {
+            case .waiting: "Waiting for sound"
+            case .quiet: "Quiet"
+            }
+        }
+
+        var help: String {
+            switch self {
+            case .waiting: "It plays as usual until MacMeeter hears it for the first time."
+            case .quiet: "It is open for sound, but silent. If it should be playing, right-click and choose Reconnect."
+            }
+        }
+    }
+
     let source: Source
     let name: String
     let subtitle: String?
@@ -19,6 +38,8 @@ struct SourceState: Equatable {
     let muted: Bool
     let unavailableReason: String?
     let stopped: Bool
+    let note: Note?
+    let replacement: Device?
     let animate: Bool
 
     init(source: Source, mix: Mix, animate: Bool) {
@@ -31,6 +52,8 @@ struct SourceState: Equatable {
         muted = channel?.muted == true
         unavailableReason = mix.unavailableReason(source)
         stopped = mix.session.stopped.contains(source)
+        note = mix.session.waiting.contains(source) ? .waiting : mix.session.quiet.contains(source) ? .quiet : nil
+        replacement = mix.possibleReplacement(for: source)
         self.animate = animate
     }
 }
@@ -81,22 +104,32 @@ struct OutputState: Equatable {
     let output: BusMix
     let connected: Bool
     let isMissingOutput: Bool
+    let problem: String?
+    let driver: DriverState
+    /// Whether removing this output takes its microphone away from other apps.
+    let isLastUse: Bool
+    let simulated: Bool
     let animate: Bool
     let compact: Bool
+    /// Only the demo draws from these. Listing them otherwise would redraw the output on every send change.
     let meterSends: [MeterSend]
     let deviceOptions: [OutputDeviceOption]
     let canRemovePhysical: Bool
 
-    init(bus: Bus, mix: Mix, animate: Bool, compact: Bool) {
+    init(bus: Bus, mix: Mix, animate: Bool, compact: Bool, isLastUse: Bool = false, simulated: Bool = true) {
         let output = mix.busMix(bus)
         let connected = mix.connected(bus)
         self.bus = bus
         self.output = output
         self.connected = connected
         isMissingOutput = output.device != nil && output.device?.id == mix.session.missingOutput?.id
+        problem = mix.session.outputProblems[bus]
+        driver = bus.isVirtual ? mix.session.driver : .ready
+        self.isLastUse = isLastUse
+        self.simulated = simulated
         self.animate = animate
         self.compact = compact
-        meterSends = connected && !output.muted
+        meterSends = simulated && connected && !output.muted
             ? mix.sources.compactMap { source in
                 let gain = mix.gain(source, bus)
                 return gain > 0 ? MeterSend(source: source, gain: gain) : nil
