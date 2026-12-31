@@ -93,9 +93,10 @@ extension MixerEngine {
             runtime.captures.append(Capture(unit: unit, processes: processes, isLive: muting,
                                             history: old?.history ?? TapHistory(), now: now))
             metersDirty = true
-            guard let old else { return true }
-            // The new tap is open before the old one closes, so the app is never heard twice or let go.
+            // It may have muted the app, so let it be heard at once. Whatever is opened next can take a while.
             connect(plan)
+            // The new tap is open before the old one closes, so the app is never heard twice or let go.
+            guard let old else { return true }
             remove(captures: [ObjectIdentifier(old)], outputs: [])
             old.unit.close()
             runtime.captures.removeAll { $0 === old }
@@ -107,7 +108,9 @@ extension MixerEngine {
     }
 
     private func appState(of runtime: SourceRuntime, now: Double) -> EngineStatus.SourceState {
-        if let message = runtime.retry.message { return .failed(message) }
+        if let message = runtime.retry.message {
+            return runtime.captures.contains(where: \.isLive) ? .partial(message) : .failed(message)
+        }
         if proven.contains(runtime.id) { return isQuiet(runtime, now: now) ? .quiet : .running }
         if let allowed = backend.captureAllowed { return allowed ? .waiting : .noSignal }
         // macOS won't say. Another app being heard means capture is allowed. Otherwise the only clue is an app that has

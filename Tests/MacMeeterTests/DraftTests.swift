@@ -116,6 +116,25 @@ private func rename(_ profiles: inout Profiles, channels names: [String]) {
     #expect(model.profiles.mix.usableChannels(.input(new)) == .mono(0))
 }
 
+/// Accepting for the output and for the input could otherwise pick a different one each time.
+@Test func twoOfTheSameModelAreNotOffered() {
+    let old = Device(id: "old", name: "Interface"), one = Device(id: "1", name: "Interface")
+    let two = Device(id: "2", name: "Interface")
+    var hardware = Hardware(inputs: [old], outputs: [old], channelNames: ["old": ["Mic"], "1": ["Mic"], "2": ["Mic"]])
+    var mix = Mix(hardware: hardware)
+    mix.addInput(old)
+    hardware.inputs = [one, two]
+    hardware.outputs = [two, one]
+    mix.updateHardware(hardware)
+    #expect(mix.possibleReplacement(for: .personal) == nil && mix.possibleReplacement(for: .input(old)) == nil)
+    mix.replaceDevice(of: .input(old), with: one)
+    #expect(mix.unavailableReason(.input(old)) == "Disconnected")
+    hardware.inputs = [one]
+    hardware.outputs = [one]
+    mix.updateHardware(hardware)
+    #expect(mix.possibleReplacement(for: .personal) == one && mix.possibleReplacement(for: .input(old)) == one)
+}
+
 /// Clicks through the real window, because closing a sheet is up to SwiftUI.
 @MainActor
 @Test func switchingProfilesClosesSheetsAndQuestions() async throws {

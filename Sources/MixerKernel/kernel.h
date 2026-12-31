@@ -53,6 +53,7 @@ struct mm_capture {
     _Atomic uint64_t signal_callbacks;
     _Atomic uint64_t last_signal_time;
     _Atomic uint64_t gaps;
+    _Atomic int32_t holds;
 };
 
 bool mm_capture_clock(const mm_capture *capture, mm_clock *clock);

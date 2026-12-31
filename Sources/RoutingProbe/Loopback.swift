@@ -29,13 +29,16 @@ final class Loopback {
         unit.close()
     }
 
-    /// What played over the next `seconds`, or nil if some of it was missed.
-    func listen(seconds: Double) async -> ToneTotals? {
+    /// What played over the next `seconds`, or nil if some of it was missed. Fails if the interface has changed,
+    /// because
+    /// these channels may carry something else by now.
+    func listen(seconds: Double) async throws -> ToneTotals? {
         var totals = ToneTotals(frequencies, rate: mm_capture_sample_rate(unit.capture))
         let start = mm_capture_get_stats(unit.capture)
         let end = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < end {
             await pause(0.1)
+            guard unit.isHealthy else { throw AudioFailure("the interface changed during the check") }
             let position = start.frames + UInt64(totals.count)
             let frames = Int(mm_capture_get_stats(unit.capture).frames - position)
             guard frames > 0 else { continue }
@@ -44,8 +47,7 @@ final class Loopback {
             guard mm_capture_read(unit.capture, position, &left, &right, UInt32(frames)) else { return nil }
             totals.add(left, right)
         }
-        return totals.count > 0 && unit.isHealthy && mm_capture_get_stats(unit.capture).gaps == start
-            .gaps ? totals : nil
+        return totals.count > 0 && mm_capture_get_stats(unit.capture).gaps == start.gaps ? totals : nil
     }
 }
 

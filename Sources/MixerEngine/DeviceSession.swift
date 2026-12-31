@@ -85,22 +85,39 @@ struct DeviceShape: Equatable {
     }
 }
 
+/// Stops a capture from listening the moment its device's inputs may have changed. The engine then has all the time it
+/// needs to look at what they are now.
+struct CaptureGate: @unchecked Sendable {
+    /// Weak, because the last news can arrive while it is going away.
+    weak let unit: LiveCapture?
+
+    func close() {
+        if let unit { mm_capture_hold(unit.capture) }
+    }
+
+    func open() {
+        if let unit { mm_capture_release(unit.capture) }
+    }
+}
+
 /// One running callback on one device, and a watch for changes that would need it reopened.
 final class DeviceSession {
     private let device: AudioHardwareDevice
     private var procedure: AudioDeviceIOProcID?
     private let queue: DispatchQueue
+    private let gate: CaptureGate?
     private var watches: [PropertyWatch] = []
     private(set) var isHealthy = true
 
     /// `shape` is what the caller based its choices on. `inputs` and `outputs` say which streams to use, in order. Nil
-    /// uses them all.
+    /// uses them all. A capture needs a `gate`.
     init(device: AudioHardwareDevice, shape: DeviceShape, callback: @escaping AudioDeviceIOProc,
          client: UnsafeMutableRawPointer, inputs: [Bool]?, outputs: [Bool]?,
-         alsoWatching other: (device: AudioHardwareDevice, shape: DeviceShape)? = nil, queue: DispatchQueue,
-         onChange: @escaping () -> Void) throws {
+         alsoWatching other: (device: AudioHardwareDevice, shape: DeviceShape)? = nil, gate: CaptureGate? = nil,
+         queue: DispatchQueue, onChange: @escaping () -> Void) throws {
         self.device = device
         self.queue = queue
+        self.gate = gate
         try check(AudioDeviceCreateIOProcID(device.id, callback, client, &procedure))
         do {
             try use(inputs, scope: kAudioObjectPropertyScopeInput)
@@ -163,9 +180,12 @@ final class DeviceSession {
             PropertyAddress(kAudioObjectPropertyElementName, scope: kAudioObjectPropertyScopeInput,
                             element: kAudioObjectPropertyElementWildcard)
         ].compactMap { address in
-            PropertyWatch(device.id, address, queue: queue) { [weak self] in
-                if self?.isHealthy == true, !shape.matches(device) { self?.markChanged(onChange) }
-            }
+            let gate = address.mScope == kAudioObjectPropertyScopeInput ? gate : nil
+            return PropertyWatch(device.id, address, queue: queue, atOnce: { gate?.close() }, onChange: { [weak self] in
+                guard let self, isHealthy else { return }
+                // Once it has changed, the gate stays closed until this is replaced.
+                if shape.matches(device) { gate?.open() } else { markChanged(onChange) }
+            })
         }
         let stopped = PropertyWatch(device.id, PropertyAddress(kAudioDevicePropertyIOStoppedAbnormally),
                                     queue: queue) { [weak self] in self?.markChanged(onChange) }

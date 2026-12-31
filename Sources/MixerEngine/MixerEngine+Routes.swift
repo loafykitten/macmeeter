@@ -123,7 +123,7 @@ extension MixerEngine {
         guard isUseful else { return .idle }
         guard let runtime = outputs[destination] else { return .disconnected }
         if let message = runtime.retry.message { return .failed(message) }
-        if runtime.isIncomplete { return .failed("Some of its sources couldn’t be connected.") }
+        if runtime.isIncomplete { return .partial("Some of its sources couldn’t be connected.") }
         return runtime.unit == nil ? .disconnected : .running
     }
 }

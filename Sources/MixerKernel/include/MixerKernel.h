@@ -42,6 +42,11 @@ double mm_capture_sample_rate(const mm_capture *_Nonnull capture);
 void mm_capture_process(mm_capture *_Nonnull capture, const AudioBufferList *_Nonnull input,
                         const AudioTimeStamp *_Nonnull input_time, uint64_t now);
 
+/// Drop whatever arrives until every hold has been released. For when the device may have put another input in place
+/// of the one being captured. Any thread.
+void mm_capture_hold(mm_capture *_Nonnull capture);
+void mm_capture_release(mm_capture *_Nonnull capture);
+
 /// An AudioDeviceIOProc whose client data is an `mm_capture`.
 OSStatus mm_capture_ioproc(AudioObjectID device, const AudioTimeStamp *_Nonnull now,
                            const AudioBufferList *_Nonnull input, const AudioTimeStamp *_Nonnull input_time,

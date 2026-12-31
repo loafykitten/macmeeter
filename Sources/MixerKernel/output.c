@@ -168,7 +168,8 @@ bool mm_output_set_sends(mm_output *output, mm_send *const *sends, uint32_t coun
 static float *place(AudioBufferList *list, mm_channel channel, uint32_t *frames) {
     if (channel.buffer >= list->mNumberBuffers || channel.offset >= channel.stride) return NULL;
     AudioBuffer *buffer = &list->mBuffers[channel.buffer];
-    if (!buffer->mData) return NULL;
+    // Another number of channels means that the device has changed. It will be opened again.
+    if (!buffer->mData || buffer->mNumberChannels != channel.stride) return NULL;
     uint32_t available = buffer->mDataByteSize / (uint32_t)sizeof(float) / channel.stride;
     if (available < *frames) *frames = available;
     return (float *)buffer->mData + channel.offset;

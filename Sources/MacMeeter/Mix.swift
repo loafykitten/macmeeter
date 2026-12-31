@@ -311,13 +311,19 @@ extension Mix {
     func possibleReplacement(for bus: Bus) -> Device? {
         guard !bus.isVirtual, let missing = outputs[bus]?.device,
               !hardware.outputs.contains(where: { $0.id == missing.id }) else { return nil }
-        return availableOutputs.first { $0.name == missing.name }
+        return Self.only(availableOutputs, named: missing.name)
     }
 
     func possibleReplacement(for source: Source) -> Device? {
         guard source.isInput, let missing = channels[source]?.device,
               !hardware.inputs.contains(where: { $0.id == missing.id }) else { return nil }
-        return availableInputs.first { $0.name == missing.name }
+        return Self.only(availableInputs, named: missing.name)
+    }
+
+    /// With several of the same model connected, nobody could tell which one a question is about.
+    private static func only(_ devices: [Device], named name: String) -> Device? {
+        let matches = devices.filter { $0.name == name }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     /// Keep the label, icon, level and sends, and use `device` from now on.

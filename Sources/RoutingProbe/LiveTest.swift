@@ -40,7 +40,11 @@ final class LiveTest {
         engine.apply(plan(one, two, gains: (0.8, 0.3)), endpoints: nil)
         await pause(4)
         let states = status.get().sources
-        report.check("Both routes start", states.count == 2 && states.values.allSatisfy { $0 == .running }, "\(states)")
+        report.check(
+            "Both routes start",
+            states.count == 2 && states.values.allSatisfy { $0 == .running },
+            "\(states.values.count { $0 == .running }) of 2"
+        )
         try await checkLevels(engine)
         try await checkRelaunch(engine)
         await checkLongRun(engine, minutes: minutes)
@@ -305,25 +309,24 @@ private extension LiveTest {
         }
         defer { loopback.close() }
         await pause(1)
-        // Other apps may be playing. Wait for a moment quiet enough to tell, but not for ever.
-        for _ in 0 ..< 8 {
-            guard let heard = await loopback.listen(seconds: 8), heard.noise < level * 0.1 else { continue }
-            // One channel would only be the same side twice.
-            var isMono = false
-            if case .mono = channels { isMono = true }
-            let sides = isMono ? [heard.tones.left] : [heard.tones.left, heard.tones.right]
-            let passed = sides.allSatisfy { side in
-                zip(side, wanted).allSatisfy { abs($0 - $1) < level * 0.1 + heard.noise }
+        do {
+            // Other apps may be playing. Wait for a moment quiet enough to tell, but not for ever.
+            for _ in 0 ..< 8 {
+                guard let heard = try await loopback.listen(seconds: 8), heard.noise < level * 0.1 else { continue }
+                // One channel would only be the same side twice.
+                let isMono = channels.left == channels.right
+                let sides = isMono ? [heard.tones.left] : [heard.tones.left, heard.tones.right]
+                let passed = sides.allSatisfy { side in
+                    zip(side, wanted).allSatisfy { abs($0 - $1) < level * 0.1 + heard.noise }
+                }
+                let levels = zip(["left", "right"], sides).map { "\($0): \(describe($1))" }.joined(separator: "; ")
+                report.check(name, passed, levels + ", other sound \(decibels(heard.noise))")
+                if isMono { report.skip("\(name), each side by itself", "the loopback has one channel") }
+                return
             }
-            report.check(
-                name,
-                passed,
-                zip(["left", "right"], sides).map { "\($0): \(describe($1))" }.joined(separator: "; ")
-                    + ", other sound \(decibels(heard.noise))"
-            )
-            if isMono { report.skip("\(name), each side by itself", "the loopback has one channel") }
-            return
+            report.skip(name, "other apps were too loud to tell")
+        } catch {
+            report.skip(name, error.localizedDescription)
         }
-        report.skip(name, "other apps were too loud to tell")
     }
 }

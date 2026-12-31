@@ -1,6 +1,7 @@
 import CoreAudio
 import Foundation
 @testable import MixerEngine
+import Synchronization
 import Testing
 
 // These look at this Mac without opening a device or a tap.
@@ -118,9 +119,9 @@ private func runTool(_ path: String, _ arguments: String...) throws {
     #expect(slowest < 0.5)
 }
 
-/// Whether idle plug-ins may be unloaded. Harmless to change, because it belongs to this process alone.
-private func changeSomethingHarmless() {
-    var address = PropertyAddress(kAudioHardwarePropertyUnloadingIsAllowed)
+/// Flip a setting that belongs to this process alone. Tests run side by side, so each needs its own.
+private func change(_ setting: AudioObjectPropertySelector) {
+    var address = PropertyAddress(setting)
     var value: UInt32 = 0
     var size = UInt32(MemoryLayout<UInt32>.size)
     let system = AudioObjectID(kAudioObjectSystemObject)
@@ -151,13 +152,32 @@ private func changeSomethingHarmless() {
     dropped = nil
     #expect(weakCancelled == nil && weakDropped == nil)
 
-    changeSomethingHarmless()
+    change(kAudioHardwarePropertyUnloadingIsAllowed)
     try await Task.sleep(for: .milliseconds(300))
     #expect(queue.sync { kept.count } == 1)
     keptWatch.cancel()
-    changeSomethingHarmless()
+    change(kAudioHardwarePropertyUnloadingIsAllowed)
     try await Task.sleep(for: .milliseconds(300))
     #expect(queue.sync { kept.count } == 1)
+}
+
+/// The engine's queue can be busy opening something for seconds. A microphone may have changed into another by then.
+@Test func newsArrivesEvenWhileTheQueueIsBusy() async throws {
+    let early = Mutex(0), late = Mutex(0)
+    let queue = DispatchQueue(label: "MacMeeterTests.busy")
+    let address = PropertyAddress(kAudioHardwarePropertySleepingIsAllowed)
+    let watch = PropertyWatch(AudioObjectID(kAudioObjectSystemObject), address, queue: queue,
+                              atOnce: { early.withLock { $0 += 1 } }, onChange: { late.withLock { $0 += 1 } })
+    #expect(watch != nil)
+    let busy = DispatchSemaphore(value: 0)
+    queue.async { busy.wait() }
+    change(kAudioHardwarePropertySleepingIsAllowed)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(early.withLock { $0 } == 1 && late.withLock { $0 } == 0)
+    busy.signal()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(late.withLock { $0 } == 1)
+    watch?.cancel()
 }
 
 @Test func missingPropertyCannotBeWatched() {

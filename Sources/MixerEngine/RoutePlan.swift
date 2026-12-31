@@ -156,6 +156,9 @@ package struct EngineStatus: Equatable {
         case needsMicrophoneAccess
         /// No connected output uses this input, so it is not open.
         case idle
+        /// The app is in the mix, but not all of it could be captured. The rest plays normally.
+        case partial(String)
+        /// Nothing of it is in the mix. An app plays normally.
         case failed(String)
     }
 
@@ -164,6 +167,8 @@ package struct EngineStatus: Equatable {
         /// Connected, but closed because nothing is being sent to it.
         case idle
         case disconnected
+        /// It is playing, but some of its sources are missing.
+        case partial(String)
         case failed(String)
     }
 

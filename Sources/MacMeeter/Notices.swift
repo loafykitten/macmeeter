@@ -125,16 +125,26 @@ extension MixerModel {
     }
 
     private func failures(in mix: Mix) -> [MixerNotice] {
-        func notice(_ id: String, _ name: String, _ message: String) -> MixerNotice {
-            MixerNotice(id: "failed " + id, text: "\(name) is silent. \(message)",
-                        actions: [.init(title: "Try again") { self.retry() }])
+        func notice(_ id: String, _ text: String, _ message: String) -> MixerNotice {
+            MixerNotice(id: "failed " + id, text: "\(text) \(message)", actions: [
+                .init(title: "Try again") { self.retry() }
+            ])
         }
-        return mix.buses.compactMap { bus in
-            mix.session.outputProblems[bus].map { notice(bus.key, mix.busMix(bus).name, $0) }
-        } + mix.sources.compactMap { source in
-            guard case let .failed(message) = mix.session.problems[source] else { return nil }
-            return notice(source.rawValue, mix.name(source), message)
+        let outputs = mix.buses.compactMap { bus -> MixerNotice? in
+            let name = mix.busMix(bus).name
+            if let message = mix.session.outputProblems[bus] { return notice(bus.key, "\(name) is silent.", message) }
+            return mix.session.partial[bus.key].map { notice(bus.key, "\(name) is playing, but not everything.", $0) }
         }
+        let sources = mix.sources.compactMap { source -> MixerNotice? in
+            let name = mix.name(source)
+            if case let .failed(message) = mix.session.problems[source] {
+                let text = source.isInput ? "\(name) is silent." : "\(name) plays as usual, outside the mix."
+                return notice(source.rawValue, text, message)
+            }
+            return mix.session.partial[source.rawValue]
+                .map { notice(source.rawValue, "Some of \(name) may be missing or playing outside the mix.", $0) }
+        }
+        return outputs + sources
     }
 
     private static func openPrivacySettings(_ pane: String) {

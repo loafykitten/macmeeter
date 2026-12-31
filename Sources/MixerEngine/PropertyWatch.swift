@@ -12,6 +12,7 @@ import Synchronization
 package final class PropertyWatch {
     private struct Listener: @unchecked Sendable {
         let queue: DispatchQueue
+        let atOnce: @Sendable () -> Void
         let onChange: () -> Void
     }
 
@@ -20,7 +21,9 @@ package final class PropertyWatch {
 
     private static let callback: AudioObjectPropertyListenerProc = { _, _, _, client in
         let number = Int(bitPattern: client)
-        listener(number)?.queue.async { listener(number)?.onChange() }
+        guard let listener = listener(number) else { return noErr }
+        listener.atOnce()
+        listener.queue.async { PropertyWatch.listener(number)?.onChange() }
         return noErr
     }
 
@@ -32,12 +35,13 @@ package final class PropertyWatch {
     private let address: AudioObjectPropertyAddress
     private let number: Int
 
-    /// `onChange` runs on `queue`, some time after the change. Nil if the object has no such property.
+    /// `onChange` runs on `queue`, some time after the change. `atOnce` runs before that, on Core Audio's own thread,
+    /// so it must never wait. Nil if the object has no such property.
     package init?(_ object: AudioObjectID, _ address: AudioObjectPropertyAddress, queue: DispatchQueue,
-                  onChange: @escaping () -> Void) {
+                  atOnce: @escaping @Sendable () -> Void = {}, onChange: @escaping () -> Void) {
         self.object = object
         self.address = address
-        let listener = Listener(queue: queue, onChange: onChange)
+        let listener = Listener(queue: queue, atOnce: atOnce, onChange: onChange)
         number = Self.listeners.withLock { listeners in
             listeners.last += 1
             listeners.active[listeners.last] = listener

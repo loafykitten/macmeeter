@@ -146,6 +146,7 @@ package final class CoreAudioBackend: AudioBackend {
             client: UnsafeMutableRawPointer(capture),
             inputs: shape.inputs.indices.map { $0 == Int(left.buffer) || $0 == Int(right.buffer) },
             outputs: shape.outputs.map { _ in false },
+            gate: CaptureGate(unit: unit),
             queue: queue
         ) { [weak self] in self?.onChange() }
         unit.graveyard = queue
@@ -212,7 +213,7 @@ package final class CoreAudioBackend: AudioBackend {
                                          client: UnsafeMutableRawPointer(capture),
                                          inputs: shape.inputs.indices.map { $0 == clockInputs },
                                          outputs: shape.outputs.map { _ in false },
-                                         alsoWatching: (clock, clockShape),
+                                         alsoWatching: (clock, clockShape), gate: CaptureGate(unit: unit),
                                          queue: queue) { [weak self] in self?.onChange() }
         unit.teardown = teardown
         unit.graveyard = queue

@@ -4,28 +4,6 @@ import Foundation
 import MixerKernel
 import Testing
 
-@Test func gainChangesRampInsteadOfClicking() {
-    let simulation = Simulation()
-    let source = SimulatedSource(rate: 48000, signal: { _, _ in 0.5 })
-    let output = SimulatedOutput(rate: 48000)
-    let send = output.connect(source)
-    simulation.add(source)
-    simulation.add(output)
-    simulation.run(1)
-    output.forget()
-    mm_send_set_gain(send, 0)
-    simulation.run(0.2)
-    #expect(mm_send_is_silent(send))
-    mm_send_set_gain(send, 1)
-    simulation.run(0.2)
-    mm_output_set_gain(output.output, 0)
-    simulation.run(0.2)
-    #expect(mm_output_is_silent(output.output))
-    // 0 to 1 takes 10 ms, or 480 frames. Coming back from silence fades over 128.
-    #expect(largestStep(output.left) <= 0.5 / 128 * 1.1)
-    #expect(output.left.last == 0)
-}
-
 @Test func stoppingOneSourceLeavesTheOthersIntact() {
     let simulation = Simulation()
     let stays = SimulatedSource(rate: 48000, drift: 30, signal: tone(200, 0.4))
@@ -171,43 +149,10 @@ func soundFromBeforeSleepingIsNotHeardAfterwards(clock: String, pause: Double) {
 }
 
 /// The mixer plays a little behind, so there is always something captured before the change on its way.
-@Test(arguments: ["new", "muted", "off"], [64, 256, 1024])
-func whatWasSaidWhileMutedStaysUnheard(before: String, block: Int) {
-    for step in 0 ..< 7 {
-        let simulation = Simulation()
-        // When the send opens, at no particular point in a callback.
-        let opening = 1 + Double(step) * 0.0031
-        // Said while muted, then something else. Positive and negative, so there is no mistaking them.
-        let source = SimulatedSource(rate: 48000, block: block, signal: { time, _ in time < opening ? 0.5 : -0.5 })
-        let speakers = SimulatedOutput(rate: 48000, block: block)
-        let call = SimulatedOutput(rate: 48000, block: 256)
-        speakers.connect(source)
-        var send = before == "new" ? nil : call.connect(source, gain: before == "off" ? 0 : 1)
-        simulation.add(source)
-        simulation.add(speakers)
-        simulation.add(call)
-        simulation.run(0.5)
-        if before == "muted", let send { mm_send_set_gain(send, 0) }
-        simulation.run(opening - 0.5)
-        call.forget()
-        if let send { mm_send_set_gain(send, 1) } else { send = call.connect(source) }
-        simulation.run(0.5)
-        #expect(abs((call.left.last ?? 0) + 0.5) < 0.001)
-        // Not even the step up to the new sound may ring with the old.
-        let first = call.left.firstIndex { abs($0) > 0.0001 } ?? 0
-        #expect(call.left[first] < 0, "\(before), \(block) frames, step \(step)")
-        var run = 0, longest = 0
-        for sample in call.left {
-            run = sample > 0.001 ? run + 1 : 0
-            longest = max(longest, run)
-        }
-        #expect(longest <= 3, "\(before), \(block) frames, step \(step)")
-        // It opens promptly all the same.
-        #expect(Double(first) < 48000 * 0.02 + Double(block) * 4)
-        #expect(speakers.left.suffix(100).allSatisfy { abs($0 + 0.5) < 0.001 })
-    }
-}
-
+/// The longest run of positive samples. Ringing changes sign too often to make a long one.
+/// The first block a capture delivers can hold sound from before the send opened.
+/// However short the mute, and wherever it falls between two callbacks. The audio thread may never see it.
+/// A device can change its streams while it is running. Reading on with the old layout would pick up another input.
 @Test func skippedOutputCallbacksAreCounted() {
     let simulation = Simulation()
     let output = SimulatedOutput(rate: 48000, block: 64)

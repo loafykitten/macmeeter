@@ -19,6 +19,8 @@ struct mm_send {
     double output_rate;
     double nominal;   // capture frames per output frame
     _Atomic float target;
+    /// Times the gain has been set to 0. A mute can come and go between two callbacks.
+    _Atomic uint32_t mutes;
 
     // Audio thread only.
     _Alignas(128) uint64_t position;
@@ -29,7 +31,10 @@ struct mm_send {
     uint64_t starved_at;
     uint64_t waiting_after;  // frames the capture had written when this send last stopped
     uint64_t played;         // everything before this has been played or passed over, and must not come back
-    uint64_t opened_at;      // nothing captured before this may be heard, because the send was off or muted then
+    // Nothing captured before this frame or this time may be heard, because the send was off or muted then.
+    uint64_t opened_at;
+    uint64_t opened_time;
+    uint32_t mutes_seen;
     float gain;
     float fade;
     bool open;               // on, and not silenced
@@ -63,7 +68,8 @@ void mm_send_free(mm_send *send) { free(send); }
 
 void mm_send_set_gain(mm_send *send, float gain) {
     if (!(gain >= 0)) gain = 0;
-    atomic_store_explicit(&send->target, gain, memory_order_relaxed);
+    if (gain == 0) atomic_fetch_add_explicit(&send->mutes, 1, memory_order_relaxed);
+    atomic_store_explicit(&send->target, gain, memory_order_release);
 }
 
 bool mm_send_is_silent(const mm_send *send) {
@@ -214,19 +220,22 @@ void mm_send_restart(mm_send *send) {
 
 /// Begin with what is being captured at this moment. What came before was meant to stay unheard, and that includes what
 /// is still on its way here.
-static void open_send(mm_send *send, bool has_clock, uint64_t now, uint64_t written) {
-    const mm_clock *clock = &send->clock;
+static void open_send(mm_send *send, uint64_t now, uint64_t written) {
     send->opened_at = written;
-    if (has_clock) {
-        double current = (double)clock->position + (double)(int64_t)(now - clock->host_time) / clock->ticks_per_frame;
-        // The clock runs on if the source has stopped. Don't wait for frames that may never come.
-        double latest = (double)written + 2 * clock->block + fmax(0, clock->lateness);
-        current = fmin(current, latest);
-        if (current > (double)written) send->opened_at = (uint64_t)ceil(current);
-    }
+    send->opened_time = now;
     send->open = true;
     send->waiting = true;
     send->waiting_after = written;
+}
+
+/// Finish a callback. A send that has faded out closes at once. What is captured from here on counts as muted, even if
+/// it is turned up again before the next callback.
+static void finish(mm_send *send, float target, uint32_t mutes) {
+    if (target == 0 && send->gain == 0) {
+        mm_send_restart(send);
+        send->mutes_seen = mutes;
+    }
+    atomic_store_explicit(&send->current_gain, send->gain, memory_order_relaxed);
 }
 
 /// Choose where to read from so the capture's next block always lands before it is needed.
@@ -251,7 +260,9 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
     double oldest = (double)written - MM_HISTORY + MM_HISTORY / 4 + MM_MAX_TAPS;
     // Wait until the whole filter window lies in audio from since the source last started.
     double fresh = (double)atomic_load_explicit(&send->capture->fresh_from, memory_order_relaxed);
-    double opened = (double)send->opened_at;
+    double opened = (double)clock->position +
+        (double)(int64_t)(send->opened_time - clock->host_time) / clock->ticks_per_frame;
+    opened = fmax(opened, (double)send->opened_at);
     if (start < fmax(fresh, opened) + send->filter->taps || start < oldest || start < (double)send->played) return false;
     send->position = (uint64_t)start;
     send->fraction = start - (double)send->position;
@@ -270,11 +281,12 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
 
 void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint64_t time, uint64_t now,
                  double ahead, mm_scratch *scratch) {
-    float target = atomic_load_explicit(&send->target, memory_order_relaxed);
+    float target = atomic_load_explicit(&send->target, memory_order_acquire);
+    uint32_t mutes = atomic_load_explicit(&send->mutes, memory_order_relaxed);
+    // Muted since the last callback, if only for a moment. Fade out all the way before opening again.
+    if (send->open && mutes != send->mutes_seen) target = 0;
     if (target == 0 && send->gain == 0) {
-        // Nothing to hear. Start again when there is.
-        mm_send_restart(send);
-        atomic_store_explicit(&send->current_gain, 0, memory_order_relaxed);
+        finish(send, target, mutes);
         return;
     }
 
@@ -282,10 +294,13 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     bool has_clock = mm_capture_clock(capture, &send->clock) || send->clock.ticks_per_frame > 0;
     uint64_t written = atomic_load_explicit(&capture->written, memory_order_acquire);
     float step = (float)(1 / (RAMP_SECONDS * send->output_rate));
-    if (!send->open) open_send(send, has_clock, now, written);
+    if (!send->open) {
+        open_send(send, now, written);
+        send->mutes_seen = mutes;
+    }
     if (!has_clock) {
         send->gain = approach(send->gain, target, step * frames);
-        atomic_store_explicit(&send->current_gain, send->gain, memory_order_relaxed);
+        finish(send, target, mutes);
         return;
     }
 
@@ -313,7 +328,7 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
         clock->block * 3 + clock->lateness + 0.050 * rate;
     if (!send->running && !(current && start_running(send, clock_now, ahead, now, written))) {
         send->gain = approach(send->gain, target, step * frames);
-        atomic_store_explicit(&send->current_gain, send->gain, memory_order_relaxed);
+        finish(send, target, mutes);
         return;
     }
 
@@ -442,5 +457,5 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     send->gain = gain;
     send->fade = fade;
     if (starved) stop_running(send, now, written, kept);
-    atomic_store_explicit(&send->current_gain, gain, memory_order_relaxed);
+    finish(send, target, mutes);
 }

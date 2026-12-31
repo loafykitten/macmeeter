@@ -28,6 +28,8 @@ struct Session: Equatable {
     /// Apps that say they are playing but have been silent for a while.
     var quiet = Set<Source>()
     var problems: [Source: Problem] = [:]
+    /// Why some of a source, or some of an output's sources, are missing from a mix that otherwise plays.
+    var partial: [String: String] = [:]
     var driver = DriverState.ready
     /// Only the demo sets this, to act out unplugging a device.
     var missingOutput: Device?
@@ -52,6 +54,7 @@ struct Session: Equatable {
         case let .failed(message):
             disconnected.insert(bus)
             outputProblems[bus] = message
+        case let .partial(message): partial[bus.key] = message
         case .disconnected: disconnected.insert(bus)
         case .running, .idle, nil: break
         }
@@ -65,6 +68,7 @@ struct Session: Equatable {
         case .noSignal: captureAllowed = false
         case .needsMicrophoneAccess: microphoneAllowed = false
         case let .severalCopies(count): problems[source] = .severalCopies(count)
+        case let .partial(message): partial[source.rawValue] = message
         case let .failed(message): problems[source] = .failed(message)
         case .running, .disconnected, .idle, nil: break
         }

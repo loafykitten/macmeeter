@@ -46,6 +46,10 @@ void mm_capture_free(mm_capture *capture) {
     free(capture);
 }
 
+void mm_capture_hold(mm_capture *capture) { atomic_fetch_add(&capture->holds, 1); }
+
+void mm_capture_release(mm_capture *capture) { atomic_fetch_sub(&capture->holds, 1); }
+
 double mm_capture_sample_rate(const mm_capture *capture) { return capture->rate; }
 
 /// Say which history is about to be replaced, before replacing it.
@@ -104,7 +108,8 @@ bool mm_capture_copy(const mm_capture *capture, uint64_t first, float *left, flo
 static const float *locate(const AudioBufferList *list, mm_channel channel, uint32_t *frames) {
     if (channel.buffer >= list->mNumberBuffers) return NULL;
     const AudioBuffer *buffer = &list->mBuffers[channel.buffer];
-    if (!buffer->mData || channel.offset >= channel.stride) return NULL;
+    // Another number of channels means that the device has changed, and the one to read may be somewhere else now.
+    if (!buffer->mData || channel.offset >= channel.stride || buffer->mNumberChannels != channel.stride) return NULL;
     uint32_t available = buffer->mDataByteSize / (uint32_t)sizeof(float) / channel.stride;
     if (available < *frames) *frames = available;
     return (const float *)buffer->mData + channel.offset;
@@ -112,6 +117,7 @@ static const float *locate(const AudioBufferList *list, mm_channel channel, uint
 
 void mm_capture_process(mm_capture *capture, const AudioBufferList *input, const AudioTimeStamp *time, uint64_t now) {
     mm_count(&capture->callbacks, 1);
+    if (atomic_load(&capture->holds) > 0) return;
     uint32_t frames = MM_HISTORY / 4;
     const float *left = locate(input, capture->left, &frames);
     const float *right = locate(input, capture->right, &frames);

@@ -1,0 +1,159 @@
+import AudioSimulation
+import CoreAudio
+import Foundation
+import MixerKernel
+import Testing
+
+// What is muted, off or no longer the chosen input must not be heard, not even for a moment.
+
+@Test func gainChangesRampInsteadOfClicking() {
+    let simulation = Simulation()
+    let source = SimulatedSource(rate: 48000, signal: { _, _ in 0.5 })
+    let output = SimulatedOutput(rate: 48000)
+    let send = output.connect(source)
+    simulation.add(source)
+    simulation.add(output)
+    simulation.run(1)
+    output.forget()
+    mm_send_set_gain(send, 0)
+    simulation.run(0.2)
+    #expect(mm_send_is_silent(send))
+    mm_send_set_gain(send, 1)
+    simulation.run(0.2)
+    mm_output_set_gain(output.output, 0)
+    simulation.run(0.2)
+    #expect(mm_output_is_silent(output.output))
+    // 0 to 1 takes 10 ms, or 480 frames. Coming back from silence fades over 128.
+    #expect(largestStep(output.left) <= 0.5 / 128 * 1.1)
+    #expect(output.left.last == 0)
+}
+
+@Test(arguments: ["new", "muted", "off"], [64, 256, 1024])
+func whatWasSaidWhileMutedStaysUnheard(before: String, block: Int) {
+    for step in 0 ..< 7 {
+        let simulation = Simulation()
+        // When the send opens, at no particular point in a callback.
+        let opening = 1 + Double(step) * 0.0031
+        // Said while muted, then something else. Positive and negative, so there is no mistaking them.
+        let source = SimulatedSource(rate: 48000, block: block, signal: { time, _ in time < opening ? 0.5 : -0.5 })
+        let speakers = SimulatedOutput(rate: 48000, block: block)
+        let call = SimulatedOutput(rate: 48000, block: 256)
+        speakers.connect(source)
+        var send = before == "new" ? nil : call.connect(source, gain: before == "off" ? 0 : 1)
+        simulation.add(source)
+        simulation.add(speakers)
+        simulation.add(call)
+        simulation.run(0.5)
+        if before == "muted", let send { mm_send_set_gain(send, 0) }
+        simulation.run(opening - 0.5)
+        call.forget()
+        if let send { mm_send_set_gain(send, 1) } else { send = call.connect(source) }
+        simulation.run(0.5)
+        #expect(abs((call.left.last ?? 0) + 0.5) < 0.001)
+        // Not even the step up to the new sound may ring with the old.
+        let first = call.left.firstIndex { abs($0) > 0.0001 } ?? 0
+        #expect(call.left[first] < 0, "\(before), \(block) frames, step \(step)")
+        var run = 0, longest = 0
+        for sample in call.left {
+            run = sample > 0.001 ? run + 1 : 0
+            longest = max(longest, run)
+        }
+        #expect(longest <= 3, "\(before), \(block) frames, step \(step)")
+        // It opens promptly all the same.
+        #expect(Double(first) < 48000 * 0.02 + Double(block) * 4)
+        #expect(speakers.left.suffix(100).allSatisfy { abs($0 + 0.5) < 0.001 })
+    }
+}
+
+private func longestPositiveRun(_ samples: [Float]) -> Int {
+    var run = 0, longest = 0
+    for sample in samples {
+        run = sample > 0.005 ? run + 1 : 0
+        longest = max(longest, run)
+    }
+    return longest
+}
+
+@Test(arguments: [0.002, 0.01, 0.018, 0.021, 0.03])
+func sendOpenedBeforeTheFirstCallbackWaitsItsTurn(opening: Double) {
+    for block in [128, 512] {
+        let simulation = Simulation()
+        let source = SimulatedSource(rate: 48000, block: 1024, signal: { time, _ in time < opening ? 0.5 : -0.5 })
+        let output = SimulatedOutput(rate: 48000, block: block)
+        simulation.add(output)
+        simulation.add(source)
+        simulation.run(opening)
+        output.connect(source)
+        simulation.run(0.5)
+        #expect(longestPositiveRun(output.left) <= 3, "\(block) frames")
+        #expect(abs((output.left.last ?? 0) + 0.5) < 0.001)
+    }
+}
+
+@Test(arguments: [(48000.0, 256), (48000, 3072), (16000, 1024)], [0.001, 0.01, 0.03, 0.06, 0.123, 0.3])
+func shortMuteStaysUnheard(device: (rate: Double, block: Int), length: Double) {
+    for step in 0 ..< 9 {
+        let muting = 1 + Double(step) * 0.0071
+        let simulation = Simulation()
+        let source = SimulatedSource(rate: 48000, block: 512) { time, _ in
+            (muting ..< muting + length).contains(time) ? 0.5 : -0.5
+        }
+        let output = SimulatedOutput(rate: device.rate, block: device.block)
+        let send = output.connect(source)
+        simulation.add(source)
+        simulation.add(output)
+        simulation.run(muting)
+        mm_send_set_gain(send, 0)
+        simulation.run(length)
+        mm_send_set_gain(send, 1)
+        simulation.run(1)
+        #expect(longestPositiveRun(output.left) <= 4, "\(device), \(length) s, step \(step)")
+        #expect(abs((output.left.last ?? 0) + 0.5) < 0.001)
+        // It fades out and in, without a click.
+        #expect(largestStep(output.left.dropFirst(4096)) < 0.05)
+    }
+}
+
+@Test func buffersInAnotherLayoutAreIgnored() throws {
+    let capture = try #require(mm_capture_create(48000, mm_channel(buffer: 0, offset: 0, stride: 1),
+                                                 mm_channel(buffer: 0, offset: 0, stride: 1)))
+    defer { mm_capture_free(capture) }
+    var mono = [Float](repeating: 0.25, count: 512)
+    // The picked channel is silent. The one beside it isn't.
+    var stereo = (0 ..< 1024).map { Float($0 % 2) }
+    var time = AudioTimeStamp()
+    time.mFlags = [.sampleTimeValid, .hostTimeValid]
+    withBuffers(&mono, channels: 1) { mm_capture_process(capture, $0, &time, 1) }
+    #expect(mm_capture_get_stats(capture).frames == 512 && mm_capture_take_peak(capture) == 0.25)
+    time.mSampleTime = 512
+    withBuffers(&stereo, channels: 2) { mm_capture_process(capture, $0, &time, 2) }
+    #expect(mm_capture_get_stats(capture).frames == 512 && mm_capture_take_peak(capture) == 0)
+
+    let output = try #require(mm_output_create(48000, mm_channel(buffer: 0, offset: 0, stride: 1),
+                                               mm_channel(buffer: 0, offset: 0, stride: 1), true))
+    defer { mm_output_free(output) }
+    withBuffers(&stereo, channels: 2) { mm_output_process(output, UnsafeMutablePointer(mutating: $0), &time, 3) }
+    #expect(stereo.allSatisfy { $0 == 0 } && mm_output_get_stats(output).callbacks == 0)
+}
+
+@Test func heldCaptureDeliversNothing() {
+    let simulation = Simulation()
+    let source = SimulatedSource(rate: 48000, signal: { _, _ in 0.5 })
+    let output = SimulatedOutput(rate: 48000)
+    output.connect(source)
+    simulation.add(source)
+    simulation.add(output)
+    simulation.run(1)
+    mm_capture_hold(source.capture)
+    mm_capture_hold(source.capture)
+    mm_capture_release(source.capture)
+    source.signal = { _, _ in -0.5 }
+    let callbacks = mm_capture_get_stats(source.capture).callbacks
+    simulation.run(1)
+    // It is still running, so it doesn't count as stalled.
+    #expect(mm_capture_get_stats(source.capture).callbacks > callbacks)
+    #expect(output.left.last == 0 && output.left.allSatisfy { $0 > -0.1 })
+    mm_capture_release(source.capture)
+    simulation.run(0.5)
+    #expect(abs((output.left.last ?? 0) + 0.5) < 0.001)
+}

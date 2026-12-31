@@ -145,6 +145,35 @@ private struct Rig {
     #expect(rig.model.notices.isEmpty)
 }
 
+/// Someone may be about to join a call, going by what the window says is in the mix.
+@MainActor
+@Test func partlyCapturedAppStillCountsAsPlaying() throws {
+    let rig = try Rig(.demo(hardware: .fixture))
+    defer { rig.close() }
+    rig.model.profiles.mix.setEnabled(true, .music, .virtualMic)
+    let summary = rig.model.profiles.mix.summary(.virtualMic)
+    #expect(summary.contains("Music"))
+    var report = LiveEngine.Report()
+    report.driver = .ready
+    report.status.isMixing = true
+    report.status.sources = [Source.music.rawValue: .partial("The tap would not open.")]
+    report.status.outputs = [Bus.virtualMic.key: .partial("Some of its sources couldn’t be connected.")]
+    rig.model.receive(report)
+    #expect(rig.model.profiles.mix.summary(.virtualMic) == summary)
+    #expect(rig.model.profiles.mix.unavailableReason(.music) == nil && rig.model.quittingChangesPlayback)
+    #expect(rig.model.notices.map(\.id) == ["failed " + Bus.virtualMic.key, "failed " + Source.music.rawValue])
+    #expect(!rig.model.notices.contains { $0.text.contains("silent") })
+    // Nothing of it is in the mix, but the app itself isn't silent either.
+    report.status.sources = [Source.music.rawValue: .failed("The tap would not open.")]
+    rig.model.receive(report)
+    #expect(!rig.model.profiles.mix.summary(.virtualMic).contains("Music") && !rig.model.quittingChangesPlayback)
+    #expect(rig.model.notices.last?.text.contains("plays as usual") == true)
+    // An app that has gone quiet is still muted, so quitting would let it go.
+    report.status.sources = [Source.music.rawValue: .quiet]
+    rig.model.receive(report)
+    #expect(rig.model.quittingChangesPlayback)
+}
+
 @MainActor
 @Test func quittingWarnsOnlyWhenAnAppWouldChange() throws {
     let rig = try Rig(.demo(hardware: .fixture))

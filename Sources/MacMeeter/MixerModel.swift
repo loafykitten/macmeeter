@@ -192,7 +192,12 @@ final class MixerModel {
     /// Whether quitting now would make some app louder or move it to another output.
     var quittingChangesPlayback: Bool {
         !isDemo && isMixing && stored.mix.sources.contains { source in
-            !source.isInput && report?.status.sources[source.rawValue] == .running
+            guard !source.isInput else { return false }
+            // In all of these the app itself is muted.
+            return switch report?.status.sources[source.rawValue] {
+            case .running, .quiet, .partial: true
+            default: false
+            }
         }
     }
 
