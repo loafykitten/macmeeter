@@ -39,7 +39,7 @@ final class LevelSliderView: UIView, UIGestureRecognizerDelegate {
     private let cap = CALayer()
     private let pan = UIPanGestureRecognizer()
 
-    var perform: (RemoteCommand) -> Void = { _ in }
+    var perform = Perform()
     private var store: MixerStore?
     private var key: RemoteLevel?
     private var level = 0

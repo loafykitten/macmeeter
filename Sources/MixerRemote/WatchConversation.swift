@@ -26,6 +26,7 @@ public final class WatchConversation {
     @ObservationIgnored private let ask: (WatchRequest) async -> WatchUpdate?
     /// How long to wait for an answer. Waking the phone's app takes a second or two.
     @ObservationIgnored private let patience: Duration
+    @ObservationIgnored private let isDemo: Bool
     @ObservationIgnored private var outbox: [RemoteMessage] = []
     @ObservationIgnored private var needsAll = true
     @ObservationIgnored private var talk: Task<Void, Never>?
@@ -35,7 +36,7 @@ public final class WatchConversation {
         store = MixerStore()
         self.ask = ask
         self.patience = patience
-        store.send = { [weak self] in self?.enqueue($0) }
+        isDemo = false
         store.onMeters = { [weak self] ids, frame in
             self?.meters = Dictionary(zip(ids, frame.levels.map(MeterFrame.position)), uniquingKeysWith: max)
         }
@@ -46,6 +47,7 @@ public final class WatchConversation {
         store = MixerStore(demo: demo)
         ask = { _ in nil }
         patience = .zero
+        isDemo = true
         state = .connected(mac: "Studio Mac")
         meters = Dictionary(uniqueKeysWithValues: demo.sources.map { ($0.id, $0.demoLevel(at: 1.2)) }
             + demo.outputs.map { ($0.id, demo.demoLevel(of: $0, at: 1.2)) })
@@ -64,7 +66,7 @@ public final class WatchConversation {
     }
 
     public func start() {
-        guard talk == nil, store.send != nil else { return }
+        guard talk == nil, !isDemo else { return }
         needsAll = true
         talk = Task { [weak self] in
             while !Task.isCancelled, let self {
@@ -91,10 +93,10 @@ public final class WatchConversation {
 
     /// Goes with the next question, which it brings forward.
     private func enqueue(_ message: RemoteMessage) {
-        // Only the last level of a turn of the crown still matters.
-        if case let .command(.setLevel(key, _), _, _) = message {
-            outbox.removeAll { if case .command(.setLevel(key, _), _, _) = $0 { true } else { false } }
-        }
+        // Only the last level of a turn of the crown still matters. But one from before a switch stays there: turned
+        // down and then unmuted mustn't become unmuted and then turned down.
+        if let key = message.levelKey, let last = outbox.lastIndex(where: { $0.levelKey == key || $0.levelKey == nil }),
+           outbox[last].levelKey == key { outbox.remove(at: last) }
         outbox.append(message)
         pause?.cancel()
     }
@@ -137,8 +139,9 @@ public final class WatchConversation {
         update.messages.forEach(store.receive)
         if let meters = update.meters { store.receive(meters) }
         switch update.status {
-        case let .connected(mac)
-            where store.mix != nil: if state != .connected(mac: mac) { state = .connected(mac: mac) }
+        case let .connected(mac) where store.mix != nil:
+            if state != .connected(mac: mac) { state = .connected(mac: mac) }
+            if store.send == nil { store.send = { [weak self] in self?.enqueue($0) } }
         case let .connected(mac), let .connecting(mac): lose(.connecting(mac: mac))
         case .needsPhone: lose(.needsPhone)
         }
@@ -146,8 +149,17 @@ public final class WatchConversation {
 
     private func lose(_ new: State) {
         if new != state { state = new }
+        // Nothing asked from here on may wait for the next connection either.
+        store.send = nil
         outbox = []
         if !meters.isEmpty { meters = [:] }
         store.disconnected()
+    }
+}
+
+private extension RemoteMessage {
+    /// The slider this moves, if it does.
+    var levelKey: RemoteLevel? {
+        if case let .command(.setLevel(key, _), _, _) = self { key } else { nil }
     }
 }

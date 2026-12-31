@@ -17,6 +17,8 @@ struct Draft {
     private struct Start {
         /// Whether this makes a new output.
         var isNew = false
+        var name = ""
+        var icon = DeviceIcon.microphone
         var exclusions = Set<Source>()
         var inputChannels: InputChannels?
         var device: Device?
@@ -66,6 +68,8 @@ struct Draft {
             name = mix.outputs[bus]?.name ?? reused?.name ?? mix.suggestedVirtualName
             exclusions = mix.outputs[bus]?.exclusions ?? []
         }
+        start.name = name
+        start.icon = icon
         start.exclusions = exclusions
         start.inputChannels = inputChannels
         start.device = device
@@ -102,7 +106,7 @@ struct Draft {
 
     private func accepts(in profiles: Profiles) -> Bool {
         let mix = profiles.mix
-        let title = name.trimmed
+        let title = title(in: profiles).trimmed
         if title.isEmpty { return false }
         if title == device?.name { return true }
         switch editor {
@@ -112,6 +116,17 @@ struct Draft {
             return !mix.sources.contains { $0 != source && mix.name($0).matches(title) }
         case .newProfile, .duplicate, .rename:
             return profiles.accepts(title, renaming: editor == .rename)
+        }
+    }
+
+    /// What to call it: what the user typed, or whatever it is called by now.
+    private func title(in profiles: Profiles) -> String {
+        guard name == start.name else { return name }
+        return switch editor {
+        case let .input(source): profiles.mix.name(source)
+        case let .output(bus), let .virtual(bus): profiles.mix.outputs[bus]?.name ?? name
+        case .rename: profiles.current.name
+        case .newProfile, .duplicate: name
         }
     }
 
@@ -197,6 +212,9 @@ struct Draft {
     }
 
     private func apply(to profiles: inout Profiles) {
+        let name = title(in: profiles)
+        // Nil leaves the one it has by now.
+        let newIcon = icon == start.icon ? nil : icon
         switch editor {
         case .newProfile: profiles.create(name, copyCurrent: false)
         case .duplicate: profiles.create(name, copyCurrent: true)
@@ -206,13 +224,14 @@ struct Draft {
             profiles.mix.configureVirtual(endpoint(for: bus), name: name, excluding: excluded)
         case let .input(source):
             var new = profiles.mix
-            new.customize(source, name: name, icon: icon)
+            new.customize(source, name: name, icon: newIcon ?? new.channels[source]?.icon ?? icon)
             // Only a choice made here counts as one.
             if let inputChannels, inputChannels != start.inputChannels {
                 new.setInputChannels(inputChannels, of: source)
             }
             profiles.mix = new
-        case let .output(bus): profiles.mix.customize(bus, name: name, icon: icon)
+        case let .output(bus):
+            profiles.mix.customize(bus, name: name, icon: newIcon ?? profiles.mix.outputs[bus]?.icon ?? icon)
         }
     }
 }

@@ -22,7 +22,8 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case addDesktop
     case addApp(bundleID: String)
     case addInput(device: String)
-    case editInput(source: String, name: String, symbol: String, channels: RemoteChannelChoice?)
+    // In these, nil leaves something as it is by now.
+    case editInput(source: String, name: String?, symbol: String?, channels: RemoteChannelChoice?)
     case removeSource(String)
     case reconnect(source: String)
 
@@ -30,9 +31,9 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case addPhysicalOutput(device: String)
     /// `shared` is another profile's microphone to use, or nil for a new one.
     case addVirtualOutput(name: String, shared: String?, excluded: Set<String>)
-    case editPhysicalOutput(String, name: String, symbol: String)
+    case editPhysicalOutput(String, name: String?, symbol: String?)
     /// Only the exclusions that change, so one made on the Mac meanwhile stays.
-    case editVirtualOutput(String, name: String, exclude: Set<String>, include: Set<String>)
+    case editVirtualOutput(String, name: String?, exclude: Set<String>, include: Set<String>)
     case setDevice(output: String, device: String)
     case removeOutput(String)
 
@@ -48,7 +49,7 @@ public enum RemoteLevel: Codable, Hashable, Sendable {
 
 /// Channels picked for an input, and what they were called at the time. If the device has changed them since, the Mac
 /// refuses, because the same numbers could now be another microphone.
-public struct RemoteChannelChoice: Codable, Equatable, Sendable {
+public struct RemoteChannelChoice: Codable, Hashable, Sendable {
     /// One channel, or the left and right of a pair. Counted from 0.
     public var channels: [Int]
     public var names: [String]

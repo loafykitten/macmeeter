@@ -26,13 +26,13 @@ struct MuteButton: View {
 }
 
 extension MuteButton {
-    init(source: RemoteSource, perform: @escaping (RemoteCommand) -> Void) {
+    init(source: RemoteSource, perform: Perform) {
         self.init(name: source.name, isMuted: source.isMuted, isMic: source.kind == .input) {
             perform(.setSourceMuted(source.id, !source.isMuted))
         }
     }
 
-    init(output: RemoteOutput, perform: @escaping (RemoteCommand) -> Void) {
+    init(output: RemoteOutput, perform: Perform) {
         self.init(name: output.name, isMuted: output.isMuted) {
             perform(.setOutputMuted(output.id, !output.isMuted))
         }

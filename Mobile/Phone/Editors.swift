@@ -45,6 +45,11 @@ private struct NameField: View {
 }
 
 private extension String {
+    /// Nil if the user has left it as it was, because someone else may have changed it since.
+    func unless(_ before: String) -> String? {
+        self == before ? nil : trimmed
+    }
+
     var trimmed: String {
         trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -63,12 +68,15 @@ struct ProfileSheet: View {
     let sheet: MixerSheet
     @Environment(MixerStore.self) private var store
     @Environment(\.perform) private var perform
+    /// What the profile was called at first.
+    @State private var before: String
     @State private var name: String
 
     init(mix: RemoteMix, sheet: MixerSheet) {
         self.mix = mix
         self.sheet = sheet
         let current = mix.profiles.first { $0.id == mix.profile }?.name ?? ""
+        _before = State(initialValue: current)
         _name = State(initialValue: sheet == .newProfile ? "" : sheet == .renameProfile ? current : current + " copy")
     }
 
@@ -103,9 +111,13 @@ struct ProfileSheet: View {
         switch sheet {
         case .newProfile: perform(.createProfile(name: name.trimmed))
         case .duplicateProfile: perform(.duplicateProfile(name: name.trimmed))
-        default: perform(.renameProfile(name: name.trimmed))
+        default: if let name = name.unless(before) { perform(.renameProfile(name: name)) }
         }
     }
+}
+
+private struct Original {
+    let name, symbol: String
 }
 
 struct InputEditor: View {
@@ -113,6 +125,8 @@ struct InputEditor: View {
     let source: RemoteSource
     @Environment(MixerStore.self) private var store
     @Environment(\.perform) private var perform
+    /// What the sheet showed at first.
+    @State private var before: Original
     @State private var name: String
     @State private var symbol: String
     /// Nil until the user picks some here. Saving other changes must not choose for them.
@@ -121,6 +135,7 @@ struct InputEditor: View {
     init(mix: RemoteMix, source: RemoteSource) {
         self.mix = mix
         self.source = source
+        _before = State(initialValue: Original(name: source.name, symbol: source.symbol))
         _name = State(initialValue: source.name)
         _symbol = State(initialValue: source.symbol)
     }
@@ -129,7 +144,7 @@ struct InputEditor: View {
         let taken = mix.sources.filter { $0.id != source.id }.map(\.name)
         let channels = store.options.channels[source.id]
         Editor(title: "Edit input", action: "Save", isValid: name.isFree(in: taken)) {
-            perform(.editInput(source: source.id, name: name.trimmed, symbol: symbol,
+            perform(.editInput(source: source.id, name: name.unless(before.name), symbol: symbol.unless(before.symbol),
                                channels: picked.map { .init(channels: $0, names: channels?.names ?? []) }))
         } content: {
             Section {
@@ -149,12 +164,15 @@ struct OutputEditor: View {
     let output: RemoteOutput
     @Environment(MixerStore.self) private var store
     @Environment(\.perform) private var perform
+    /// What the sheet showed at first.
+    @State private var before: Original
     @State private var name: String
     @State private var symbol: String
 
     init(mix: RemoteMix, output: RemoteOutput) {
         self.mix = mix
         self.output = output
+        _before = State(initialValue: Original(name: output.name, symbol: output.symbol))
         _name = State(initialValue: output.name)
         _symbol = State(initialValue: output.symbol)
     }
@@ -162,7 +180,8 @@ struct OutputEditor: View {
     var body: some View {
         let taken = mix.outputs.filter { $0.id != output.id }.map(\.name)
         Editor(title: "Edit physical output", action: "Save", isValid: name.isFree(in: taken)) {
-            perform(.editPhysicalOutput(output.id, name: name.trimmed, symbol: symbol))
+            perform(.editPhysicalOutput(output.id, name: name.unless(before.name),
+                                        symbol: symbol.unless(before.symbol)))
         } content: {
             Section {
                 NameField(name: $name, taken: taken)
@@ -182,6 +201,7 @@ struct MicrophoneEditor: View {
     @State private var name = ""
     @State private var excluded: Set<String> = []
     @State private var before: Set<String> = []
+    @State private var oldName = ""
     /// Another profile's microphone to use, or nil for a new one.
     @State private var shared: String?
 
@@ -192,7 +212,7 @@ struct MicrophoneEditor: View {
                action: output == nil ? "Add output" : "Save", isValid: name.isFree(in: taken)) {
             if let output {
                 // Compared with what this sheet showed at first, not with what the Mac may have now.
-                perform(.editVirtualOutput(output.id, name: name.trimmed, exclude: excluded.subtracting(before),
+                perform(.editVirtualOutput(output.id, name: name.unless(oldName), exclude: excluded.subtracting(before),
                                            include: before.subtracting(excluded)))
             } else {
                 perform(.addVirtualOutput(name: name.trimmed, shared: shared, excluded: excluded))
@@ -225,6 +245,7 @@ struct MicrophoneEditor: View {
             }
         }
         .onAppear {
+            oldName = output?.name ?? ""
             name = output?.name ?? options.suggestedMicrophoneName
             // Including any whose source has left the mixer.
             before = output?.excluded ?? []

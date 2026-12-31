@@ -1,4 +1,5 @@
 import AppKit
+import MixerRemote
 import SwiftUI
 
 enum LevelKey: Hashable {
@@ -67,6 +68,8 @@ final class LevelSliderView: NSView {
     private weak var model: MixerModel?
     private var key: LevelKey?
     private var dragging = false
+    /// The mixer the drag began on. Once a remote has put other speakers in this output, it is over.
+    private var place: RemotePlace?
 
     init() {
         super.init(frame: .zero)
@@ -212,11 +215,13 @@ final class LevelSliderView: NSView {
     override func mouseDown(with event: NSEvent) {
         dragging = convert(event.locationInWindow, from: nil).x <= trackWidth
         guard dragging else { return }
+        place = model?.place
         window?.makeFirstResponder(self)
         mouseDragged(with: event)
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if model?.place != place { dragging = false }
         guard dragging else { return }
         let position = convert(event.locationInWindow, from: nil).x - radius
         setLevel(Int((position / travel * 100).rounded()))

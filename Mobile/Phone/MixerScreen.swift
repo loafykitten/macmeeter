@@ -30,8 +30,23 @@ private struct OpenSheet: Identifiable {
     }
 }
 
+/// Opens a sheet over the mixer. Not a closure, for the same reason as `Perform`.
+struct ShowSheet: Equatable {
+    fileprivate var store: MixerStore?
+    fileprivate var opened = Binding<OpenSheet?>.constant(nil)
+
+    func callAsFunction(_ sheet: MixerSheet) {
+        opened.wrappedValue = store?.mix.map { OpenSheet(sheet: sheet, place: $0.place) }
+    }
+
+    /// Each window has its own, so the store says enough.
+    static func == (one: Self, other: Self) -> Bool {
+        one.store === other.store
+    }
+}
+
 extension EnvironmentValues {
-    @Entry var showSheet: (MixerSheet) -> Void = { _ in }
+    @Entry var showSheet = ShowSheet()
 }
 
 struct MixerScreen: View {
@@ -67,8 +82,7 @@ struct MixerScreen: View {
         .sheet(item: $opened) { opened in
             SheetView(sheet: opened.sheet)
                 .environment(store).environment(\.meters, session.meters)
-                // For the mixer it was opened on, however long it stays.
-                .environment(\.perform) { store.perform($0, in: opened.place) }
+                .acting(in: opened.place, of: store)
         }
         .onChange(of: store.mix?.place) { opened = nil }
         .alert(
@@ -105,8 +119,8 @@ struct MixerScreen: View {
         }
     }
 
-    private func show(_ sheet: MixerSheet) {
-        opened = store.mix.map { OpenSheet(sheet: sheet, place: $0.place) }
+    private var show: ShowSheet {
+        ShowSheet(store: store, opened: $opened)
     }
 
     private func mixer(_ mix: RemoteMix) -> some View {
@@ -171,7 +185,7 @@ private struct BarLabel: View {
 
 private struct ProfileMenu: View {
     let mix: RemoteMix
-    let show: (MixerSheet) -> Void
+    let show: ShowSheet
     @Environment(\.perform) private var perform
     @State private var isDeleting = false
 
@@ -231,7 +245,7 @@ private struct MoreMenu: View {
     let session: AppModel.Session
     let isConnected: Bool
     @Binding var keepsScreenOn: Bool
-    let show: (MixerSheet) -> Void
+    let show: ShowSheet
     @Environment(AppModel.self) private var model
     @AppStorage("appearance") private var appearance = Appearance.dark
 

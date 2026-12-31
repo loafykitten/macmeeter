@@ -35,6 +35,7 @@ private extension RemoteSource {
             name: state.name,
             detail: state.subtitle,
             symbol: source.tile(inputIcon: state.inputIcon).symbol,
+            channels: mix.pickedChannels(of: source),
             isMuted: state.muted,
             status: state.unavailableReason ?? state.note?.label,
             isAvailable: state.unavailableReason == nil,
@@ -85,6 +86,14 @@ private extension Bus {
         case .virtualMic: .amber
         case .virtual: .pink
         }
+    }
+}
+
+private extension Mix {
+    /// What an input hears. Nil if that is nothing, or if it isn't an input.
+    func pickedChannels(of source: Source) -> RemoteChannelChoice? {
+        guard let channels = usableChannels(source), let names = self.channels[source]?.pickedFrom else { return nil }
+        return RemoteChannelChoice(channels: channels.indices, names: names)
     }
 }
 
@@ -148,6 +157,7 @@ private enum Refusal {
     static let unavailable = "That isn’t available any more."
     static let channels = "This device’s channels have just changed. Check your choice."
     static let disconnected = "That output isn’t connected."
+    static let nowhere = "Your Mac has no output to play it on. Connect one first."
 }
 
 /// Why something wasn't done, in words for the user.
@@ -164,7 +174,9 @@ extension MixerModel {
     var place: RemotePlace {
         let mix = profiles.mix
         let devices = mix.buses.map { ($0.key, mix.busMix($0).device?.id) }
-        return RemotePlace(profile: profiles.selected, devices: Dictionary(uniqueKeysWithValues: devices))
+        let inputs = mix.sources.map { ($0.rawValue, mix.pickedChannels(of: $0)) }
+        return RemotePlace(profile: profiles.selected, devices: Dictionary(uniqueKeysWithValues: devices),
+                           inputs: Dictionary(uniqueKeysWithValues: inputs))
     }
 
     /// Do what a remote asks. Returns why not, in words for the user, if it can't be done.
@@ -233,8 +245,12 @@ extension MixerModel {
     private func performOnParts(_ command: RemoteCommand) throws -> Bool {
         let mix = profiles.mix
         switch command {
-        case .addDesktop: profiles.mix.addDesktop()
-        case let .addApp(bundleID): try profiles.mix.add(available(addableApps.first { $0.bundleID == bundleID }))
+        case .addDesktop:
+            try checkFirstOutput()
+            profiles.mix.addDesktop()
+        case let .addApp(bundleID):
+            try checkFirstOutput()
+            try profiles.mix.add(available(addableApps.first { $0.bundleID == bundleID }))
         case let .addInput(id): try profiles.mix.addInput(available(mix.availableInputs.first { $0.id == id }))
         case let .addPhysicalOutput(id):
             try profiles.mix.addPhysical(available(mix.availableOutputs.first { $0.id == id }))
@@ -251,6 +267,11 @@ extension MixerModel {
         return true
     }
 
+    /// New apps start there at 100%. If it has no device, whichever came next would play them.
+    private func checkFirstOutput() throws {
+        guard profiles.mix.busMix(profiles.mix.primary).device != nil else { throw Refused(Refusal.nowhere) }
+    }
+
     /// Everything the window does in a sheet.
     private func performInSheet(_ command: RemoteCommand) throws {
         switch command {
@@ -258,17 +279,7 @@ extension MixerModel {
         case let .duplicateProfile(name): try save(.duplicate) { $0.name = name }
         case let .renameProfile(name): try save(.rename) { $0.name = name }
         case let .editInput(id, name, symbol, choice): try editInput(id, name, symbol, choice)
-        case let .editPhysicalOutput(output, name, symbol):
-            try save(.output(existing(output: output))) { draft in
-                draft.name = name
-                if let icon = DeviceIcon(rawValue: symbol) { draft.icon = icon }
-            }
-        case let .editVirtualOutput(output, name, exclude, include):
-            try save(.virtual(existing(output: output))) { draft in
-                draft.name = name
-                draft.exclusions.formUnion(exclude.map(Source.init))
-                draft.exclusions.subtract(include.map(Source.init))
-            }
+        case .editPhysicalOutput, .editVirtualOutput: try editOutput(command)
         case let .addVirtualOutput(name, shared, excluded):
             let endpoint = profiles.reusableEndpoints.first { $0.id == shared }
             guard shared == nil || endpoint != nil else { throw Refused(Refusal.unavailable) }
@@ -281,15 +292,30 @@ extension MixerModel {
         }
     }
 
-    private func editInput(_ id: String, _ name: String, _ symbol: String, _ choice: RemoteChannelChoice?) throws {
+    private func editOutput(_ command: RemoteCommand) throws {
+        if case let .editPhysicalOutput(output, name, symbol) = command {
+            try save(.output(existing(output: output))) { draft in
+                if let name { draft.name = name }
+                if let icon = symbol.flatMap(DeviceIcon.init) { draft.icon = icon }
+            }
+        } else if case let .editVirtualOutput(output, name, exclude, include) = command {
+            try save(.virtual(existing(output: output))) { draft in
+                if let name { draft.name = name }
+                draft.exclusions.formUnion(exclude.map(Source.init))
+                draft.exclusions.subtract(include.map(Source.init))
+            }
+        }
+    }
+
+    private func editInput(_ id: String, _ name: String?, _ symbol: String?, _ choice: RemoteChannelChoice?) throws {
         let source = try existing(source: id)
         // It may have moved its channels, which nothing else announces.
         refreshDevices()
         let names = Draft(.input(source), of: profiles).channelNames
         if let choice, choice.names != names { throw Refused(Refusal.channels) }
         try save(.input(source)) { draft in
-            draft.name = name
-            if let icon = DeviceIcon(rawValue: symbol) { draft.icon = icon }
+            if let name { draft.name = name }
+            if let icon = symbol.flatMap(DeviceIcon.init) { draft.icon = icon }
             if let channels = choice.flatMap({ InputChannels($0.channels) }), names.names(of: channels) != nil {
                 draft.inputChannels = channels
             }

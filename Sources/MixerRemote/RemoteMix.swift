@@ -66,6 +66,8 @@ public struct RemoteSource: Codable, Equatable, Identifiable, Sendable {
     public var detail: String?
     /// An SF Symbol. The Mac sends the icons of real apps separately.
     public var symbol: String
+    /// Which of its device's channels an input is. Nil for others, or until the user has picked some.
+    public var channels: RemoteChannelChoice?
     public var isMuted: Bool
     /// Why it can't be heard, such as "Not running", or why there is no level to show, such as "Waiting for sound".
     public var status: String?
@@ -74,13 +76,15 @@ public struct RemoteSource: Codable, Equatable, Identifiable, Sendable {
     /// By output. One that is missing has never been set.
     public var sends: [String: RemoteSend]
 
-    public init(id: String, kind: Kind, name: String, detail: String? = nil, symbol: String, isMuted: Bool = false,
+    public init(id: String, kind: Kind, name: String, detail: String? = nil, symbol: String,
+                channels: RemoteChannelChoice? = nil, isMuted: Bool = false,
                 status: String? = nil, isAvailable: Bool = true, sends: [String: RemoteSend] = [:]) {
         self.id = id
         self.kind = kind
         self.name = name
         self.detail = detail
         self.symbol = symbol
+        self.channels = channels
         self.isMuted = isMuted
         self.status = status
         self.isAvailable = isAvailable

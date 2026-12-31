@@ -1,6 +1,7 @@
 import AppKit
 @testable import MacMeeter
 import MixerEngine
+import MixerRemote
 import SwiftUI
 import Testing
 
@@ -55,15 +56,29 @@ private struct SliderRig {
         model.profiles.mix.send(.music, .personal).level
     }
 
-    /// Click the middle of a slider's track, as AppKit does once the window is active.
-    func click(_ slider: LevelSliderView) throws {
-        let point = slider.convert(NSPoint(x: slider.bounds.midX - 24, y: slider.bounds.midY), to: nil)
-        let event = try #require(NSEvent.mouseEvent(
-            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+    private func mouse(_ type: NSEvent.EventType, _ slider: LevelSliderView, at position: CGFloat) throws -> NSEvent {
+        let point = slider.convert(NSPoint(x: position, y: slider.bounds.midY), to: nil)
+        return try #require(NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
             context: nil, eventNumber: 0, clickCount: 1, pressure: 1
         ))
+    }
+
+    /// Click the middle of a slider's track, as AppKit does once the window is active.
+    func click(_ slider: LevelSliderView) throws {
+        let event = try mouse(.leftMouseDown, slider, at: slider.bounds.midX - 24)
         slider.mouseDown(with: event)
         slider.mouseUp(with: event)
+    }
+
+    /// Press at the start of a slider's track.
+    func press(_ slider: LevelSliderView) throws {
+        try slider.mouseDown(with: mouse(.leftMouseDown, slider, at: 1))
+    }
+
+    /// Move the mouse there while it is down, from 0 to 1.
+    func drag(_ slider: LevelSliderView, to position: CGFloat) throws {
+        try slider.mouseDragged(with: mouse(.leftMouseDragged, slider, at: (slider.bounds.width - 47) * position))
     }
 
     func press(_ key: Int, _ code: UInt16, shift: Bool = false) throws {
@@ -228,4 +243,25 @@ private final class Flag: @unchecked Sendable {
     bar.show(level: 2, elapsed: 0.033, now: 200)
     bar.follow(store, key: nil)
     #expect(!bar.isClipped)
+}
+
+/// A remote puts other speakers in the output while someone drags its slider. Their loudness is nobody's wish yet.
+@MainActor
+@Test func dragsEndWhenTheOutputBecomesAnother() async throws {
+    let rig = try await SliderRig()
+    defer { rig.close() }
+    let slider = try #require(rig.slider("Music to Microphone"))
+    try rig.press(slider)
+    try rig.drag(slider, to: 0.2)
+    let level = rig.level
+    #expect((15 ... 25).contains(level))
+    #expect(rig.model.perform(.setDevice(output: "personal", device: Device.display.id), in: rig.model.place) == nil)
+    try await Task.sleep(for: .milliseconds(200))
+    for position in [0.9, 1] {
+        try rig.drag(slider, to: position)
+    }
+    #expect(rig.level == level)
+    try rig.press(slider)
+    try rig.drag(slider, to: 0.5)
+    #expect(rig.level != level)
 }

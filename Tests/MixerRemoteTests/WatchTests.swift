@@ -4,7 +4,7 @@ import Testing
 
 private let level = RemoteLevel.output("personal")
 
-/// A phone with a mixer of its own, and the watch that asks it. `answers` can be held back, as Bluetooth does.
+/// A phone with a mixer of its own, and the watch that asks it.
 @MainActor
 private final class Pair {
     let phone = MixerStore(demo: .busyDemo)
@@ -12,7 +12,9 @@ private final class Pair {
     private(set) var watch: WatchConversation!
     var status = WatchUpdate.Status.connected(mac: "Mac")
     var isReachable = true
-    var isHeld = false
+    private var isHeld = false
+    /// Whether a question is on its way that `hold` keeps there.
+    private var isAsking = false
     private(set) var requests: [WatchRequest] = []
     private(set) var updates: [WatchUpdate] = []
 
@@ -21,8 +23,10 @@ private final class Pair {
         // The last question can outlive the test.
         watch = WatchConversation { [weak self] request in
             while self?.isHeld == true {
-                await Task.yield()
+                self?.isAsking = true
+                try? await Task.sleep(for: .milliseconds(1))
             }
+            self?.isAsking = false
             guard let self, self.isReachable else { return nil }
             self.requests.append(request)
             if request.isLast {
@@ -37,6 +41,17 @@ private final class Pair {
 
     var place: RemotePlace {
         RemoteMix.busyDemo.place
+    }
+
+    /// Keep the next question on its way, as Bluetooth does, and wait until the watch has asked it.
+    func hold() async throws {
+        isHeld = true
+        watch.hurry()
+        try await until { isAsking }
+    }
+
+    func release() {
+        isHeld = false
     }
 
     func until(_ condition: () -> Bool) async throws {
@@ -78,17 +93,63 @@ private final class Pair {
     pair.watch.start()
     defer { pair.watch.stop() }
     try await pair.until { pair.watch.isConnected }
-    pair.isHeld = true
+    try await pair.hold()
     // A turn of the crown while an answer is on its way.
     for value in 20 ... 40 {
         pair.watch.store.perform(.setLevel(level, value), in: pair.place)
     }
     pair.watch.store.perform(.setOutputMuted("personal", true), in: pair.place)
     #expect(pair.watch.store.level(level).value == 40)
-    pair.isHeld = false
+    pair.release()
     try await pair.until { pair.phone.mix?.output("personal")?.isMuted == true && !pair.watch.store.isWaiting }
     #expect(pair.phone.level(level).value == 40)
     #expect(pair.requests.flatMap { $0.messages }.count == 2)
+}
+
+/// The watch turns an output down, unmutes it and turns it down a little less, all before the phone hears of any.
+@MainActor
+@Test func watchKeepsTheOrderOfWhatMatters() async throws {
+    let pair = Pair()
+    pair.phone.perform(.setOutputMuted("personal", true), in: pair.place)
+    pair.watch.start()
+    defer { pair.watch.stop() }
+    try await pair.until { pair.watch.isConnected }
+    try await pair.hold()
+    let wishes: [RemoteCommand] = [
+        .setLevel(level, 9), .setLevel(.output("room"), 20), .setLevel(level, 10), .setOutputMuted("personal", false),
+        .setLevel(level, 11), .setLevel(.output("room"), 21), .setLevel(level, 12)
+    ]
+    for wish in wishes {
+        pair.watch.store.perform(wish, in: pair.place)
+    }
+    pair.release()
+    try await pair.until { pair.phone.level(level).value == 12 }
+    let heard: [RemoteCommand] = pair.requests.flatMap(\.messages).compactMap { message in
+        guard case let .command(command, _, _) = message else { return nil }
+        return command
+    }
+    #expect(heard == [wishes[1], wishes[2], wishes[3], wishes[5], wishes[6]])
+}
+
+/// A view can still act while it leaves the screen. By the next time, nobody remembers asking.
+@MainActor
+@Test func watchIgnoresWhatIsAskedWhileItIsAway() async throws {
+    let pair = Pair()
+    pair.phone.perform(.setOutputMuted("personal", true), in: pair.place)
+    pair.watch.store.wantIcon("demo.music")
+    pair.watch.store.perform(.setOutputMuted("personal", false), in: pair.place)
+    pair.watch.start()
+    try await pair.until { pair.watch.isConnected }
+    pair.watch.stop()
+    pair.watch.store.perform(.setOutputMuted("personal", false), in: pair.place)
+    #expect(!pair.watch.store.isWaiting && !pair.watch.store.isLive)
+    pair.watch.start()
+    defer { pair.watch.stop() }
+    try await pair.until { pair.watch.isConnected && pair.requests.count { $0.messages.isEmpty } > 3 }
+    #expect(pair.phone.mix?.output("personal")?.isMuted == true)
+    // Icons are no surprise.
+    #expect(pair.requests.flatMap(\.messages).allSatisfy { $0 == .icon(bundleID: "demo.music") })
+    #expect(!pair.requests.flatMap(\.messages).isEmpty)
 }
 
 /// The screen goes dark before a mute has been passed on.
@@ -97,13 +158,13 @@ private final class Pair {
     let pair = Pair()
     pair.watch.start()
     try await pair.until { pair.watch.isConnected }
-    pair.isHeld = true
+    try await pair.hold()
     pair.watch.store.perform(.setOutputMuted("personal", true), in: pair.place)
     #expect(pair.watch.store.mix?.output("personal")?.isMuted == true)
     pair.watch.stop()
     #expect(!pair.watch.isConnected)
     #expect(pair.watch.store.mix?.output("personal")?.isMuted == false)
-    pair.isHeld = false
+    pair.release()
     pair.watch.start()
     defer { pair.watch.stop() }
     try await pair.until { pair.watch.isConnected }

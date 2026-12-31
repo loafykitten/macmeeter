@@ -1,3 +1,4 @@
+import MixerRemote
 import SwiftUI
 
 struct MixerView: View {
@@ -36,7 +37,8 @@ private enum Appearance: String, CaseIterable {
 private struct Monitor {
     let source: Source
     let bus: Bus
-    let device: Device?
+    /// A remote can choose other speakers or another microphone meanwhile, and nobody agreed to those.
+    let place: RemotePlace
 }
 
 private struct MixerPanel: View {
@@ -52,6 +54,8 @@ private struct MixerPanel: View {
     @State private var monitor: Monitor?
     @State private var showMicWarning = false
     @State private var choosingApp = false
+    /// The mixer it is chosen for.
+    @State private var choosingFor: RemotePlace?
     @State private var showingRemote = false
     @AppStorage("appearance") private var appearance = Appearance.dark
 
@@ -129,8 +133,7 @@ private struct MixerPanel: View {
         }
         .confirmationDialog(monitoringQuestion, isPresented: $showMicWarning, titleVisibility: .visible) {
             Button("Enable monitoring") {
-                // A remote can choose another device meanwhile, and nobody agreed to that one.
-                if let monitor, mix.busMix(monitor.bus).device == monitor.device {
+                if let monitor, model.place == monitor.place {
                     mix.setEnabled(true, monitor.source, monitor.bus)
                 }
             }
@@ -139,7 +142,7 @@ private struct MixerPanel: View {
             Text("Speakers can cause feedback. With hardware monitoring, you may hear yourself twice.")
         }
         .fileImporter(isPresented: $choosingApp, allowedContentTypes: [.application]) { result in
-            if case let .success(url) = result { model.addApp(at: url) }
+            if case let .success(url) = result { add(to: choosingFor) { model.addApp(at: url) } }
         }
         .fileDialogDefaultDirectory(URL(filePath: "/Applications"))
     }
@@ -261,14 +264,16 @@ private extension MixerPanel {
         editor = .virtual(.virtual(UUID().uuidString))
     }
 
-    func setUpDriver() {
-        DriverInstaller.install()
+    /// New apps start on the first output. While someone is choosing one, a remote can put other speakers there.
+    func add(to place: RemotePlace?, _ add: () -> Void) {
+        if model.place == place { add() }
     }
 
     @ViewBuilder
     var sourceChoices: some View {
+        let place = model.place
         if !mix.hasDesktop {
-            Button { mix.addDesktop() } label: {
+            Button { add(to: place) { mix.addDesktop() } } label: {
                 Text("Desktop audio")
                 Text("Every app you don’t add by itself")
             }
@@ -276,9 +281,14 @@ private extension MixerPanel {
         }
         Section("Apps · \(mix.busMix(mix.primary).name) only") {
             ForEach(model.addableApps) { app in
-                Button(app.name) { mix.add(app) }
+                Button(app.name) { add(to: place) { mix.add(app) } }
             }
-            if !model.isDemo { Button("Choose another app…") { choosingApp = true } }
+            if !model.isDemo {
+                Button("Choose another app…") {
+                    choosingFor = place
+                    choosingApp = true
+                }
+            }
         }
         Section("Inputs") {
             ForEach(mix.availableInputs) { device in
@@ -323,7 +333,7 @@ private extension MixerPanel {
     /// Hearing an input through a physical output can feed back, so ask first.
     func enable(_ source: Source, _ bus: Bus) {
         if source.isInput, !bus.isVirtual {
-            monitor = Monitor(source: source, bus: bus, device: mix.busMix(bus).device)
+            monitor = Monitor(source: source, bus: bus, place: model.place)
             showMicWarning = true
         } else {
             mix.setEnabled(true, source, bus)

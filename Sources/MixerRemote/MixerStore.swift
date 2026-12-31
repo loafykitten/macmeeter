@@ -35,7 +35,11 @@ public final class MixerStore {
     public var refusal: String?
 
     /// Sends a message to the Mac. Nil while there is no connection, and then nothing can be changed.
-    @ObservationIgnored public var send: ((RemoteMessage) -> Void)?
+    @ObservationIgnored public var send: ((RemoteMessage) -> Void)? {
+        // The last connection may have been lost before these came.
+        didSet { if oldValue == nil { wantedIcons.forEach(wantIcon) } }
+    }
+
     /// In a demo there is no Mac, and what the user asks for just happens.
     @ObservationIgnored private let isDemo: Bool
     /// Called whenever levels arrive, with whose they are.
@@ -48,6 +52,9 @@ public final class MixerStore {
     @ObservationIgnored private var shown: RemoteMix?
     @ObservationIgnored private var levels: [RemoteLevel: Level] = [:]
     @ObservationIgnored private var lastNumber = 0
+    /// Icons that a view has asked for, until they are here.
+    @ObservationIgnored private var wantedIcons: Set<String> = []
+    /// Those the Mac has been asked for over this connection.
     @ObservationIgnored private var askedForIcons: Set<String> = []
     /// How many sliders have a finger on them.
     @ObservationIgnored private var holds = 0
@@ -163,7 +170,9 @@ public final class MixerStore {
             }
             settle(acknowledged)
         case let .options(new): if new != options { options = new }
-        case let .icon(bundleID, data): icons[bundleID] = data ?? Data()
+        case let .icon(bundleID, data):
+            icons[bundleID] = data ?? Data()
+            wantedIcons.remove(bundleID)
         case let .refused(reason): refusal = reason
         }
     }
@@ -188,7 +197,9 @@ public final class MixerStore {
 
     /// Ask for an app's icon, once per connection.
     public func wantIcon(_ bundleID: String) {
-        guard let send, icons[bundleID] == nil, askedForIcons.insert(bundleID).inserted else { return }
+        guard icons[bundleID] == nil else { return }
+        wantedIcons.insert(bundleID)
+        guard let send, askedForIcons.insert(bundleID).inserted else { return }
         send(.icon(bundleID: bundleID))
     }
 }

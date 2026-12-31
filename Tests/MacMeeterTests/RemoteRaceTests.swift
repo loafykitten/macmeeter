@@ -103,6 +103,30 @@ private let capture = Source.input(.capture)
     #expect(rig.now(.startSend(source: microphone.rawValue, output: "personal")) == nil)
 }
 
+/// An interface has several microphones, and the mixer shows them all as one input.
+@MainActor
+@Test func lateAnswersNeverOpenAnotherMicrophone() throws {
+    var hardware = Hardware.fixture
+    hardware.channelNames[Device.capture.id] = ["Vocal", "Room"]
+    var profiles = Profiles(hardware: hardware)
+    profiles.mix.addInput(.capture)
+    let rig = try Rig(profiles)
+    defer { rig.close() }
+    let seen = rig.seen.place
+    #expect(seen == rig.model.place)
+    rig.model.profiles.mix.setInputChannels(.mono(1), of: capture)
+    #expect(rig.seen.place == rig.model.place)
+    #expect(rig.model.perform(.startSend(source: capture.rawValue, output: "personal"), in: seen) != nil)
+    #expect(rig.model.profiles.mix.gain(capture, .personal) == 0)
+    // The same number, on an interface that now has another microphone there.
+    let second = rig.seen.place
+    hardware.channelNames[Device.capture.id] = ["Loopback", "Vocal", "Room"]
+    rig.connect(hardware)
+    rig.model.profiles.mix.setInputChannels(.mono(1), of: capture)
+    #expect(rig.model.perform(.startSend(source: capture.rawValue, output: "personal"), in: second) != nil)
+    #expect(rig.now(.startSend(source: capture.rawValue, output: "personal")) == nil)
+}
+
 @MainActor
 @Test func newAppsNeverStartOnAnotherOutput() throws {
     let rig = try Rig()
@@ -123,6 +147,10 @@ private let capture = Source.input(.capture)
     defer { rig.close() }
     let input = Source.input(.interface)
     #expect(rig.now(.startSend(source: input.rawValue, output: "personal")) != nil)
+    // Nor does a new app start there.
+    #expect(rig.now(.addDesktop) != nil)
+    #expect(rig.now(.addApp(bundleID: AppInfo.gameApp.bundleID)) != nil)
+    #expect(rig.model.profiles.mix.sources == [input])
     var hardware = nothing
     hardware.outputs = [.speakers]
     rig.connect(hardware)
@@ -175,6 +203,42 @@ private let capture = Source.input(.capture)
     #expect(rig.now(.editVirtualOutput(bus.key, name: "Calls", exclude: [Source.chat.rawValue], include: [])) == nil)
     #expect(rig.model.profiles.mix.busMix(bus).name == "Calls")
     #expect(rig.model.profiles.mix.busMix(bus).exclusions == [.music, .chat])
+}
+
+/// Someone renames things while a sheet shows their old names. Saving something else there must not bring those back.
+@MainActor
+@Test func sheetsLeaveNamesAndIconsNobodyTouched() throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    let microphone = Bus.virtualMic
+    var drafts = [Editor.virtual(microphone), .input(capture), .output(.personal)].map {
+        Draft($0, of: rig.model.profiles)
+    }
+    #expect(rig.now(.editVirtualOutput(microphone.key, name: "Private", exclude: [], include: [])) == nil)
+    #expect(rig.now(.editInput(source: capture.rawValue, name: "Guest", symbol: "music.note", channels: nil)) == nil)
+    #expect(rig.now(.editPhysicalOutput("personal", name: "Cans", symbol: "waveform")) == nil)
+    drafts[0].exclusions = [.music]
+    drafts[1].inputChannels = .mono(1)
+    drafts[2].icon = .cable
+    for index in drafts.indices {
+        #expect(drafts[index].isValid)
+        #expect(drafts[index].save(to: &rig.model.profiles) == .saved(new: nil))
+    }
+    let mix = rig.model.profiles.mix
+    #expect(mix.busMix(microphone).name == "Private" && mix.busMix(microphone).exclusions == [.music])
+    #expect(mix.name(capture) == "Guest" && mix.channels[capture]?.icon?.rawValue == "music.note")
+    #expect(mix.usableChannels(capture) == .mono(1))
+    #expect(mix.busMix(.personal).name == "Cans" && mix.busMix(.personal).icon == .cable)
+
+    // The same from a remote, which says so by leaving them out.
+    let exclude: Set = [Source.chat.rawValue]
+    #expect(rig.now(.editVirtualOutput(microphone.key, name: nil, exclude: exclude, include: [])) == nil)
+    #expect(rig.now(.editInput(source: capture.rawValue, name: nil, symbol: "waveform", channels: nil)) == nil)
+    #expect(rig.now(.editPhysicalOutput("personal", name: "Headphones", symbol: nil)) == nil)
+    let after = rig.model.profiles.mix
+    #expect(after.busMix(microphone).name == "Private" && after.busMix(microphone).exclusions == [.music, .chat])
+    #expect(after.name(capture) == "Guest" && after.channels[capture]?.icon?.rawValue == "waveform")
+    #expect(after.busMix(.personal).name == "Headphones" && after.busMix(.personal).icon == .cable)
 }
 
 /// A sheet is open on the Mac while a remote excludes something. Its first try is refused for another reason.
