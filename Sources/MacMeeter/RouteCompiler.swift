@@ -18,10 +18,10 @@ extension Mix {
                     bundleID: bundleID, everyCopy: channel?.everyCopy == true
                 )))
                 if let channel { routable.append((source, channel)) }
-            } else if let channel, let device = channel.device, let selection = channel.inputChannels {
+            } else if let channel, let device = channel.device, let selection = usableChannels(source) {
                 planSources.append(RoutePlan.Source(
                     id: source.rawValue,
-                    kind: .input(uid: device.id, channels: selection)
+                    kind: .input(uid: device.id, channels: selection, allowsLoopback: channel.allowsLoopback == true)
                 ))
                 routable.append((source, channel))
             }
@@ -63,16 +63,10 @@ extension Mix {
         return RoutePlan(sources: planSources, outputs: planOutputs)
     }
 
-    /// An input can't be used until it is clear which channels to take. Taking the wrong ones could send out the Mac's
-    /// own sound.
-    func canRoute(_ source: Source) -> Bool {
-        !source.isInput || channels[source]?.inputChannels != nil
-    }
-
     /// Whether any input is being sent somewhere, which needs microphone access.
     var usesMicrophone: Bool {
         sources.contains { source in
-            source.isInput && canRoute(source) && buses.contains { send(source, $0).enabled }
+            source.isInput && usableChannels(source) != nil && buses.contains { send(source, $0).enabled }
         }
     }
 }

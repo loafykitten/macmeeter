@@ -69,7 +69,7 @@ func skipsClicksAndWrongLevelsFail(gains: [Double]) {
 @MainActor
 @Test func countsEverythingAListenerCouldNotice() {
     /// A healthy output after `step` looks.
-    func healthy(_ step: UInt64, output: Int = 1, route: Int = 1) -> OutputStatistics {
+    func healthy(_ step: UInt64, output: Int = 1, route: Int = 1, skipped: UInt64 = 0) -> OutputStatistics {
         var send = mm_send_stats()
         send.running = true
         send.starts = 1
@@ -77,6 +77,7 @@ func skipsClicksAndWrongLevelsFail(gains: [Double]) {
         capture.frames = 24000 * step
         var mixer = mm_output_stats()
         mixer.callbacks = 94 * step
+        mixer.gaps = skipped
         mixer.busy_ticks = 1000 * step
         return OutputStatistics(
             id: output,
@@ -103,6 +104,8 @@ func skipsClicksAndWrongLevelsFail(gains: [Double]) {
     // A block the input skipped, which the mixer fills with silence and plays straight through.
     #expect(interruptions([healthy(1), changed(healthy(2)) { $1.gaps = 1 }]) == 1)
     #expect(interruptions([healthy(1), changed(healthy(2)) { send, _ in send.dropouts = 1 }]) == 1)
+    // A callback the output skipped. Everything else carries on as if nothing had happened.
+    #expect(interruptions([healthy(1), healthy(2, skipped: 1), healthy(3, skipped: 1)]) == 1)
     #expect(interruptions([healthy(1), changed(healthy(2)) { send, _ in send.starts = 2 }]) == 1)
     #expect(interruptions([healthy(1), changed(healthy(2)) { send, _ in send.running = false }]) == 1)
     // Nothing moved at all.
@@ -112,4 +115,30 @@ func skipsClicksAndWrongLevelsFail(gains: [Double]) {
     [healthy(8), healthy(9), healthy(1, output: 2, route: 2), healthy(2, output: 2, route: 2)]
         .forEach { watch.observe($0) }
     #expect(watch.frames == 48000 && watch.callbacks == 188 && watch.interruptions == 1)
+}
+
+@MainActor
+@Test func loopbackHearsEachSideByItself() {
+    let count = 48000 * 2
+    func side(_ gains: [Double]) -> [Float] {
+        (0 ..< count).map { frame in
+            // Someone else's music, well away from the tones.
+            let other = 0.2 * sin(2 * .pi * 440 * Double(frame) / 48000)
+            return Float(zip(tones, gains).reduce(other) {
+                $0 + $1.1 * level * sin(2 * .pi * $1.0 * Double(frame) / 48000 + 0.3)
+            })
+        }
+    }
+    let left = side([1, 0, 0.5]), right = side([1, 1, 0.5])
+    var totals = ToneTotals(tones, rate: 48000)
+    // In pieces, as it arrives.
+    for start in stride(from: 0, to: count, by: 4800) {
+        totals.add(Array(left[start ..< start + 4800]), Array(right[start ..< start + 4800]))
+    }
+    func close(_ measured: [Double], _ gains: [Double]) -> Bool {
+        zip(measured, gains).allSatisfy { abs($0 - $1 * level) < level * 0.1 + totals.noise }
+    }
+    #expect(totals.count == count && totals.noise < level * 0.1)
+    #expect(close(totals.tones.left, [1, 0, 0.5]) && close(totals.tones.right, [1, 1, 0.5]))
+    #expect(!close(totals.tones.right, [1, 0, 0.5]))
 }

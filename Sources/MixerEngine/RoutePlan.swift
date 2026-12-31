@@ -8,7 +8,8 @@ package struct RoutePlan: Equatable {
     package enum Kind: Equatable {
         /// `everyCopy` allows for several installed copies of one app being open at once.
         case app(bundleID: String, everyCopy: Bool)
-        case input(uid: String, channels: InputChannels)
+        /// `allowsLoopback` is for a channel the user picked knowing that it carries the Mac's own sound.
+        case input(uid: String, channels: InputChannels, allowsLoopback: Bool = false)
     }
 
     package struct Source: Equatable {

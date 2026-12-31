@@ -117,6 +117,8 @@ OSStatus mm_output_ioproc(AudioObjectID device, const AudioTimeStamp *_Nonnull n
 
 typedef struct {
     uint64_t callbacks;
+    /// Times the device skipped ahead, stopped or started over between callbacks.
+    uint64_t gaps;
     /// Callbacks where the mix went over full scale and had to be limited.
     uint64_t overloads;
     /// Host ticks spent mixing, in total and in the slowest callback.

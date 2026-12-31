@@ -74,8 +74,8 @@ final class DeviceSession {
         do {
             try use(inputs, scope: kAudioObjectPropertyScopeInput)
             try use(outputs, scope: kAudioObjectPropertyScopeOutput)
-            watch(device, onChange)
-            if let other { watch(other, onChange) }
+            watch(device, channelNames: inputs?.contains(true) == true, onChange)
+            if let other { watch(other, channelNames: false, onChange) }
             try check(AudioDeviceStart(device.id, procedure))
         } catch {
             stop()
@@ -120,19 +120,28 @@ final class DeviceSession {
         try check(AudioObjectSetPropertyData(device.id, &address, 0, nil, UInt32(size), memory))
     }
 
-    private func watch(_ device: AudioHardwareDevice, _ onChange: @escaping () -> Void) {
-        func shape() -> [Double] {
-            let rate = (try? device.nominalSampleRate) ?? 0
-            let inputs = ((try? device.inputStreamConfiguration) ?? []).map { Double($0.mNumberChannels) }
-            let outputs = ((try? device.outputStreamConfiguration) ?? []).map { Double($0.mNumberChannels) }
-            return [rate, (try? device.isAlive) == true ? 1 : 0] + inputs + [-1] + outputs
+    /// `channelNames` matter to a microphone, because they tell whether it has become the Mac's own sound.
+    private func watch(_ device: AudioHardwareDevice, channelNames: Bool, _ onChange: @escaping () -> Void) {
+        struct Shape: Equatable {
+            let rate: Double
+            let isAlive: Bool
+            let inputs, outputs: [UInt32]
+            let names: [String]
+        }
+        func shape() -> Shape {
+            Shape(rate: (try? device.nominalSampleRate) ?? 0, isAlive: (try? device.isAlive) == true,
+                  inputs: ((try? device.inputStreamConfiguration) ?? []).map(\.mNumberChannels),
+                  outputs: ((try? device.outputStreamConfiguration) ?? []).map(\.mNumberChannels),
+                  names: channelNames ? device.inputChannelNames : [])
         }
         let opened = shape()
         let changes = [
             PropertyAddress(kAudioDevicePropertyDeviceIsAlive),
             PropertyAddress(kAudioDevicePropertyNominalSampleRate),
             PropertyAddress(kAudioDevicePropertyStreamConfiguration, scope: kAudioObjectPropertyScopeInput),
-            PropertyAddress(kAudioDevicePropertyStreamConfiguration, scope: kAudioObjectPropertyScopeOutput)
+            PropertyAddress(kAudioDevicePropertyStreamConfiguration, scope: kAudioObjectPropertyScopeOutput),
+            PropertyAddress(kAudioObjectPropertyElementName, scope: kAudioObjectPropertyScopeInput,
+                            element: kAudioObjectPropertyElementWildcard)
         ].compactMap { address in
             PropertyWatch(device.id, address, queue: queue) { [weak self] in
                 if self?.isHealthy == true, shape() != opened { self?.markChanged(onChange) }

@@ -65,6 +65,10 @@ final class MeterBar: NSView {
     private var shown = 0.0
     private var clippedUntil = 0.0
 
+    var isClipped: Bool {
+        !clip.isHidden
+    }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -124,6 +128,7 @@ final class MeterBar: NSView {
         stopFollowing()
         self.store = store
         self.key = key
+        clippedUntil = 0
         show(level: 0, elapsed: .infinity, now: 0)
         if let key { store.add(self, for: key) }
     }

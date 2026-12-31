@@ -36,6 +36,12 @@ final class Capture {
             heardAt = now
         }
     }
+
+    /// Sound that has arrived so far no longer proves anything.
+    func forgetSound() {
+        signals = mm_capture_get_stats(unit.capture).signal_callbacks
+        heardAt = nil
+    }
 }
 
 /// What has happened to one group of processes, handed on each time their tap is replaced. An app can have several

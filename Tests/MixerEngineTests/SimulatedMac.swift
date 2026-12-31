@@ -17,6 +17,8 @@ final class SimulatedMac: AudioBackend {
         var rate = 48000.0
         var drift = 0.0
         var channels = 1
+        /// Channels that carry the Mac's own sound.
+        var loopback: Set<Int> = []
         var signal: (Double, Int) -> Float
     }
 
@@ -108,8 +110,10 @@ final class SimulatedMac: AudioBackend {
         if let player = players.removeValue(forKey: destination) { simulation.remove(player) }
     }
 
-    func openInput(uid: String, channels: InputChannels) throws -> CaptureUnit {
+    func openInput(uid: String, channels: InputChannels, allowsLoopback: Bool) throws -> CaptureUnit {
         guard let device = inputDevices[uid] else { throw AudioFailure("gone") }
+        guard allowsLoopback || device.loopback.isDisjoint(with: [channels.left, channels.right])
+        else { throw AudioFailure("loopback") }
         guard !failing.contains(uid) else { throw AudioFailure("The input would not open.") }
         log.append("open input \(uid)")
         openInputs.insert(uid)

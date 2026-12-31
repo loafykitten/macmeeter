@@ -73,6 +73,7 @@ struct EditSheet: View {
         var exclusions = Set<Source>()
         var icon = DeviceIcon.microphone
         var inputChannels: InputChannels?
+        var reused: Endpoint?
         switch editor {
         case .rename: name = original.current.name
         case .duplicate: name = original.current.name + " copy"
@@ -80,13 +81,15 @@ struct EditSheet: View {
         case let .input(source):
             name = mix.name(source)
             icon = mix.channels[source]?.icon ?? .microphone
-            inputChannels = mix.channels[source]?.inputChannels
+            inputChannels = mix.usableChannels(source)
         case let .output(bus):
             let output = mix.busMix(bus)
             name = output.name
             icon = output.icon ?? bus.defaultIcon
         case let .virtual(bus):
-            name = mix.outputs[bus]?.name ?? mix.suggestedVirtualName
+            // With no room for a new one, start with one that can be shared.
+            if mix.outputs[bus] == nil, !original.canAddEndpoint { reused = original.reusableEndpoints.first }
+            name = mix.outputs[bus]?.name ?? reused?.name ?? mix.suggestedVirtualName
             exclusions = mix.outputs[bus]?.exclusions ?? []
         }
         _original = State(initialValue: original)
@@ -94,6 +97,7 @@ struct EditSheet: View {
         _exclusions = State(initialValue: exclusions)
         _icon = State(initialValue: icon)
         _inputChannels = State(initialValue: inputChannels)
+        _reused = State(initialValue: reused)
     }
 
     private var mix: Mix {
@@ -182,7 +186,7 @@ struct EditSheet: View {
                         .disabled(name.trimmed == device.name)
                 }
             }
-            if case .input = editor, channelNames.count > 1 || channelNames.contains(where: Hardware.isLoopback) {
+            if case .input = editor, channelNames.count > 1 || !channelNames.loopbackChannels.isEmpty {
                 ChannelPicker(names: channelNames, selection: $inputChannels)
             }
             IconPicker(selection: $icon)
@@ -202,7 +206,7 @@ struct EditSheet: View {
     private var endpointPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
             Picker("Microphone", selection: $reused) {
-                Text("New microphone").tag(Endpoint?.none)
+                if original.canAddEndpoint { Text("New microphone").tag(Endpoint?.none) }
                 ForEach(original.reusableEndpoints, id: \.self) { Text($0.name).tag(Optional($0)) }
             }
             Text("Share one with another profile, and apps that use it won’t need setting up again.")
@@ -296,9 +300,8 @@ private struct ChannelPicker: View {
 
     /// Before anything is chosen, warn if every channel is one.
     private var usesLoopback: Bool {
-        guard let selection else { return names.allSatisfy(Hardware.isLoopback) }
-        return [selection.left, selection.right]
-            .contains { names.indices.contains($0) && Hardware.isLoopback(names[$0]) }
+        guard let selection else { return names.loopbackChannels.count == names.count }
+        return names.carryLoopback(selection)
     }
 
     private func label(_ channel: Int) -> String {

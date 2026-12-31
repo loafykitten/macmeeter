@@ -94,6 +94,49 @@ func resumedSourceNeverReplaysWhatCameBefore(clock: String, pause: Double) {
     }
 }
 
+/// A device can be suspended for a while and then carry on. What it was about to play belongs to a mix that may be
+/// gone.
+@Test(arguments: ["stopped", "kept counting", "started over"], [0.1, 0.4, 5])
+func resumedOutputPlaysNothingFromBefore(clock: String, pause: Double) {
+    for change in ["send removed", "send muted", "output muted"] {
+        let simulation = Simulation()
+        // Loud enough for the limiter to be working too.
+        let source = SimulatedSource(rate: 48000, signal: { _, _ in 1.5 })
+        let output = SimulatedOutput(rate: 48000)
+        let send = output.connect(source)
+        simulation.add(source)
+        simulation.add(output)
+        simulation.run(1)
+        #expect(output.left.last ?? 0 > 0.9)
+        output.forget()
+        simulation.remove(output)
+        switch change {
+        case "send removed": output.disconnect(send)
+        case "send muted": mm_send_set_gain(send, 0)
+        default: mm_output_set_gain(output.output, 0)
+        }
+        simulation.run(pause)
+        if clock == "kept counting" { output.skip(Int(pause * 48000)) }
+        if clock == "started over" { output.resetClock() }
+        simulation.add(output)
+        simulation.run(0.5)
+        #expect(output.left.count > 4096)
+        #expect(output.left.allSatisfy { $0 == 0 }, "\(change), \(clock), \(pause) s")
+        #expect(!mm_output_get_stats(output.output).is_limiting)
+    }
+}
+
+@Test func skippedOutputCallbacksAreCounted() {
+    let simulation = Simulation()
+    let output = SimulatedOutput(rate: 48000, block: 64)
+    simulation.add(output)
+    simulation.run(1)
+    #expect(mm_output_get_stats(output.output).gaps == 0)
+    output.skip(64)
+    simulation.run(1)
+    #expect(mm_output_get_stats(output.output).gaps == 1)
+}
+
 /// Run with `--sanitize=thread`. Frames say where they belong, so a read that mixes old and new gives itself away.
 @Test func readersNeverSeeHistoryChange() async throws {
     let capture = try #require(mm_capture_create(48000, mm_channel(buffer: 0, offset: 0, stride: 2),

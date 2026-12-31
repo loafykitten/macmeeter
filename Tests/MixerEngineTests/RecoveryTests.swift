@@ -142,114 +142,61 @@ import Testing
     #expect(rig.mac.log.count == 3)
 }
 
-@Test func eachAppPlaysAsUsualUntilItHasBeenHeard() {
+/// What was heard before permission went away proves nothing about what a new tap will hear.
+/// The helper is gone, so the failure to capture it no longer matters.
+@Test func failureIsForgottenOnceNothingNeedsOpening() {
     let rig = Rig()
     rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
-    rig.run(2)
-    // Capture works for one app. That says nothing about the next one's tap.
-    rig.mac.tapsAreStuck = true
-    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])]))
-    for _ in 0 ..< 200 {
-        rig.run(0.1)
-        #expect(rig.mac.playsDirectly(20))
-    }
-    #expect(rig.engine.status.sources["chat"] == .waiting)
-    // When it can be heard after all, it is taken over.
-    rig.mac.tapsAreStuck = false
     rig.run(3)
-    #expect(!rig.mac.playsDirectly(20) && rig.engine.status.sources["chat"] == .running)
-    #expect(rig.hears(desk, 1500, at: 0.5))
-}
-
-@Test func losingPermissionReleasesAppsEvenIfNoTapWillOpen() {
-    let rig = Rig()
-    rig.mac.captureAllowed = true
-    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])]))
-    rig.run(3)
-    #expect(!rig.mac.playsDirectly(10) && !rig.mac.playsDirectly(20))
-    rig.mac.captureAllowed = false
-    rig.mac.captureWorks = false
     rig.mac.failing = ["tap"]
-    rig.run(2)
-    #expect(rig.mac.playsDirectly(10) && rig.mac.playsDirectly(20))
-}
-
-/// Two apps that have been heard and have since gone quiet.
-private func quietRig() -> Rig {
-    let rig = Rig()
-    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])]))
+    rig.mac.apps[11] = .init("music", signal: tone(700, 0.1))
     rig.run(3)
-    rig.mac.captureWorks = false
-    rig.run(60)
-    #expect(rig.engine.status.sources == ["music": .quiet, "chat": .quiet])
-    #expect(!rig.mac.playsDirectly(10) && !rig.mac.playsDirectly(20))
-    return rig
-}
-
-@Test func reconnectingOneAppLeavesOthersMuted() {
-    let rig = quietRig()
-    rig.engine.reconnect("music")
-    #expect(rig.mac.playsDirectly(10) && rig.engine.status.sources["music"] == .waiting)
-    #expect(!rig.mac.playsDirectly(20))
-    rig.mac.captureWorks = true
-    rig.run(3)
-    #expect(!rig.mac.playsDirectly(10) && rig.hears(desk, 1000, at: 0.5))
-}
-
-/// Waking the Mac, answering a prompt and pressing Try again all come through here.
-@Test func tryingEverythingAgainReleasesNobody() {
-    let rig = quietRig()
-    rig.mac.forget()
-    rig.engine.retry()
-    for _ in 0 ..< 100 {
-        rig.run(0.1)
-        #expect(!rig.mac.playsDirectly(10) && !rig.mac.playsDirectly(20))
+    guard case .failed = rig.engine.status.sources["music"] else {
+        Issue.record("The helper should have failed to open.")
+        return
     }
-    // They did get new taps.
-    #expect(rig.mac.log.contains("tap [10] muting: true") && rig.mac.log.contains("tap [20] muting: true"))
-}
-
-@Test func failedReconnectStillLetsTheAppPlay() {
-    let rig = quietRig()
-    rig.mac.failing = ["tap"]
-    rig.engine.reconnect("music")
-    #expect(rig.mac.playsDirectly(10))
-    // Nothing is proven for this app any more, but the other is still muted when permission turns out to be gone.
-    rig.mac.captureAllowed = false
-    rig.run(2)
-    #expect(rig.mac.playsDirectly(10) && rig.mac.playsDirectly(20))
-}
-
-@Test func reconnectReplacesATapThatNeverWorked() {
-    let rig = Rig()
-    rig.mac.captureAllowed = true
-    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
-    // This tap is broken for good. A new one would work.
-    rig.mac.stopHearing()
-    rig.run(30)
-    #expect(rig.engine.status.sources["music"] == .waiting && rig.mac.playsDirectly(10))
-    rig.engine.reconnect("music")
+    rig.mac.apps[11] = nil
     rig.run(3)
     #expect(rig.engine.status.sources["music"] == .running && rig.hears(desk, 1000, at: 0.5))
 }
 
-@Test func losingPermissionLetsEveryAppPlay() {
+/// The interface was reconfigured while open, and its first channel now carries the Mac's own sound.
+@Test func inputIsNotReopenedOnceItsChannelIsLoopback() throws {
     let rig = Rig()
-    rig.mac.captureAllowed = true
-    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.engine.apply(RoutePlan(sources: [input("mic")], outputs: [output(stream, ["mic": 1])]))
     rig.run(3)
-    #expect(!rig.mac.playsDirectly(10))
-    rig.mac.captureAllowed = false
-    rig.mac.captureWorks = false
-    rig.run(2)
-    #expect(rig.mac.log.last == "tap [10] muting: false")
-    #expect(rig.mac.playsDirectly(10) && rig.engine.status.sources["music"] == .noSignal)
-    rig.mac.captureAllowed = true
-    rig.mac.captureWorks = true
+    #expect(rig.hears(stream, 400, at: 0.5))
+    rig.mac.inputDevices["mic"]?.loopback = [0]
+    rig.mac.inputDevices["mic"]?.signal = tone(900, 0.5)
+    rig.mac.freezeInputs()
+    rig.mac.forget()
+    rig.run(30)
+    #expect(rig.mac.openInputs.isEmpty)
+    let player = try #require(rig.mac.players[stream])
+    #expect(measure(player.left, frequency: 900, rate: player.actualRate).amplitude < 0.0001)
+    guard case .failed = rig.engine.status.sources["mic"] else {
+        Issue.record("It should say why it stopped.")
+        return
+    }
+    let approved = RoutePlan.Source(id: "mic", kind: .input(uid: "mic", channels: .mono(0), allowsLoopback: true))
+    rig.engine.apply(RoutePlan(sources: [approved], outputs: [output(stream, ["mic": 1])]))
     rig.run(3)
-    #expect(!rig.mac.playsDirectly(10) && rig.hears(desk, 1000, at: 0.5))
+    #expect(rig.hears(stream, 900, at: 0.5))
 }
 
+/// Picking another channel, or approving this one, shouldn't have to wait out the last failure.
+@Test func choosingAnotherChannelTriesAtOnce() {
+    let rig = Rig()
+    rig.mac.failing = ["line"]
+    rig.engine.apply(RoutePlan(sources: [input("line", .mono(0))], outputs: [output(desk, ["line": 1])]))
+    rig.run(60)
+    rig.mac.failing = []
+    rig.engine.apply(RoutePlan(sources: [input("line", .mono(5))], outputs: [output(desk, ["line": 1])]))
+    #expect(rig.engine.status.sources["line"] == .running)
+}
+
+/// Two apps that have been heard and have since gone quiet.
+/// Waking the Mac, answering a prompt and pressing Try again all come through here.
 /// Both mixes are silent, one because the source is muted and the other because the output is.
 @Test func swappingWhichMuteIsOnNeverLetsSoundThrough() throws {
     let rig = Rig()

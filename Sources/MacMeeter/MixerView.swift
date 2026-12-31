@@ -203,7 +203,7 @@ private extension MixerPanel {
             .frame(width: sizes.source, alignment: .leading)
             VStack(spacing: 0) {
                 OutputGroups(mix: $mix, physicalOffset: $physicalOffset, virtualOffset: $virtualOffset,
-                             sizes: sizes, canAddVirtual: profiles.canAddEndpoint, addVirtual: addOutput)
+                             sizes: sizes, canAddVirtual: profiles.canAddVirtual, addVirtual: addOutput)
                 BusColumns(sizes: sizes) { bus in
                     OutputView(
                         state: OutputState(bus: bus, mix: mix, animate: animate, compact: sizes.compact,
@@ -214,7 +214,7 @@ private extension MixerPanel {
                     }
                     .equatable()
                 } empty: {
-                    Button("Add virtual output", action: addOutput).disabled(!profiles.canAddEndpoint)
+                    Button("Add virtual output", action: addOutput).disabled(!profiles.canAddVirtual)
                 }
             }
         }

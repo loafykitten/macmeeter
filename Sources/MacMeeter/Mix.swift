@@ -118,8 +118,20 @@ struct Mix: Codable, Equatable {
     }
 
     mutating func setInputChannels(_ selection: InputChannels, of source: Source) {
-        guard source.isInput else { return }
+        guard source.isInput, let device = channels[source]?.device else { return }
         channels[source]?.inputChannels = selection
+        channels[source]?.allowsLoopback = hardware.channelNames[device.id]?
+            .carryLoopback(selection) == true ? true : nil
+    }
+
+    /// The channels to take from an input, or nil until the user chooses. Taking the wrong ones could send out the
+    /// Mac's
+    /// own sound. An interface can change which channels carry that, so check every time.
+    func usableChannels(_ source: Source) -> InputChannels? {
+        guard let channel = channels[source], let device = channel.device, let selection = channel.inputChannels,
+              channel.allowsLoopback == true ||
+              hardware.channelNames[device.id]?.carryLoopback(selection) != true else { return nil }
+        return selection
     }
 
     mutating func allowEveryCopy(of source: Source) {
@@ -227,7 +239,7 @@ struct Mix: Codable, Equatable {
         if source.isInput {
             guard let device = channels[source]?.device, device.id != session.missingOutput?.id,
                   hardware.inputs.contains(where: { $0.id == device.id }) else { return "Disconnected" }
-            if channels[source]?.inputChannels == nil { return "Choose a channel" }
+            if usableChannels(source) == nil { return "Choose a channel" }
             if !session.microphoneAllowed { return "No microphone access" }
         } else {
             if session.stopped.contains(source) { return "Not running" }
@@ -313,9 +325,9 @@ extension Mix {
         // plainly still a real input. Otherwise start from the usual one, or ask.
         let names = hardware.channelNames[device.id] ?? []
         let isStillGood = channel.inputChannels.map { selection in
-            [selection.left, selection.right]
-                .allSatisfy { names.indices.contains($0) && !Hardware.isLoopback(names[$0]) }
+            [selection.left, selection.right].allSatisfy(names.indices.contains) && !names.carryLoopback(selection)
         }
+        channel.allowsLoopback = nil
         if isStillGood != true { channel.inputChannels = hardware.usualChannels(of: device) }
         channels[new] = channel
         order = order.map { $0 == source ? new : $0 }

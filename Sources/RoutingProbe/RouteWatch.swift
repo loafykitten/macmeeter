@@ -34,7 +34,7 @@ struct RouteWatch {
         }
         let isStill = new.mixer.callbacks == last.mixer.callbacks || route.capture.frames == old.capture.frames
         if isStill || route.send.starts != old.send.starts || route.send.dropouts != old.send.dropouts
-            || route.capture.gaps != old.capture.gaps { interruptions += 1 }
+            || route.capture.gaps != old.capture.gaps || new.mixer.gaps != last.mixer.gaps { interruptions += 1 }
         frames += route.capture.frames - old.capture.frames
         callbacks += new.mixer.callbacks - last.mixer.callbacks
         busyTicks += new.mixer.busy_ticks - last.mixer.busy_ticks

@@ -30,16 +30,17 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 ## Rules that keep it safe
 
 - **Each app is heard before it is muted.** macOS delivers silence, not an error, when capture is denied or a tap doesn't work. So an app's taps only listen at first, and it plays as usual. Once it has been heard, it is muted and its sends open. It stays trusted through relaunches, new helpers and audio server restarts.
-- **Losing permission lets every app go at once**, whether or not another tap can be opened. macOS has no public way to ask. If the private one stops working, a lost permission looks like a pause. **Reconnect** in a quiet app's menu lets that one app play as usual until it is heard again.
+- **Losing permission lets every app go at once**, whether or not another tap can be opened. macOS has no public way to ask. Nothing heard before counts as proof afterwards. If the private one stops working, a lost permission looks like a pause. **Reconnect** in a quiet app's menu lets that one app play as usual until it is heard again.
 - **Apps are muted only while MacMeeter reads them** (`mutedWhenTapped`). A crash or force quit gives them their sound back.
 - **Nothing is rerouted.** If an output goes away, its mix is silent until it returns. It is never sent to another speaker.
 - **Taking away comes first.** A new plan turns down whatever it allows less of before it opens anything.
 - **One gain per route.** A route ramps the product of its send and its output. Ramping them separately would let sound through while one mute replaces the other.
 - **Microphones open last**, only after an output that wants them is open, and close with the last one.
+- **A microphone never turns into the Mac's own sound.** An interface's own app can switch loopback on, which moves its channels along. Only channel names show it, so they are checked every time an input opens, and a change closes it. Loopback is used only if the user picked that channel.
 - **A bad plan is refused whole**, and the previous mix keeps playing.
 - **A new tap opens before the old one closes**, so an app is never heard twice or let go in between.
 - **A failed question isn't an answer.** If macOS can't list processes, nothing is taken to have quit. If it can't describe a device's inputs, the device isn't opened.
-- **Old sound is never replayed.** A send never goes back past what it has played, and one that ran dry skips to what comes after the pause. A reader that was held up drops the block if the history changed underneath it.
+- **Old sound is never replayed.** A send never goes back past what it has played, and one that ran dry skips to what comes after the pause. A reader that was held up drops the block if the history changed underneath it. An output that stopped for a while starts again from silence, without what it was about to play.
 - **The driver never calls the audio server from inside a property setter.** Doing so can hang all audio on the Mac. See [BlackHole issue 910](https://github.com/ExistentialAudio/BlackHole/issues/910).
 
 ## Things macOS does that shaped this
@@ -53,6 +54,8 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 | A tap may never run without an output device beside it. | Each tap is clocked by the built-in speakers, which can't be unplugged. Macs without them use the default output, then any other. |
 | macOS 26 taps can go silent after some minutes. | An app that was heard, still says it is playing, and is silent for 8 seconds gets a new tap. After three tries it is shown as quiet, because a pause looks the same. **Reconnect** in its menu starts over. |
 | Open devices keep a Mac awake. | MacMeeter opts out, and opens an output only when something can use it. |
+| A listener block can't be removed from Swift, though the call reports success. | [PropertyWatch](../Sources/MixerEngine/PropertyWatch.swift) uses the C callback instead. |
+| Core Audio calls listeners from the thread that announces new taps. | Listeners never wait. One that did would stop taps from opening. |
 | Listeners don't survive the audio server restarting, and process numbers are reused. | Listeners are added again, processes are looked up afresh, and everything is reopened. |
 
 Two private functions are used, each with a fallback if it disappears: one names the app responsible for a helper process, the other reads whether capture is allowed.
@@ -83,7 +86,7 @@ Everything here runs in `swift test` without opening an audio device.
 | Loud mix, 2.8 times over full scale | Limited to full scale, with the clip light on |
 | Swapping mutes, revoking a send, changing latency | No sample gets through, and no app is released |
 | Losing permission while no new tap will open | Every app plays as usual |
-| Pauses from 5 ms to 1 s, with the source's clock stopped, running or reset | Nothing old is heard again |
+| Pauses from 5 ms to 5 s in a source or an output, with its clock stopped, running or reset | Nothing old is heard again |
 | Readers at the very edge of the history while it is rewritten | Whole or dropped, never mixed. No data races under the thread sanitizer. |
 | Driver with 32 endpoints, several readers and users, bad input, endpoints replaced and feeds handed over during playback | No leaks between endpoints, feeds or users |
 

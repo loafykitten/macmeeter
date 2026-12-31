@@ -75,27 +75,6 @@ final class LiveTest {
         await checkLoopback(title, expected(on: standard, nil))
     }
 
-    /// What the default output really plays, with other apps' sound averaged out.
-    private func checkLoopback(_ title: String, _ wanted: [Double]) async {
-        guard usesLoopback, let channels = Loopback.channels(of: standard) else { return }
-        let name = "\(title), as really played"
-        guard let loopback = try? Loopback(backend: backend, uid: standard, channels: channels,
-                                           frequencies: tones.map(\.frequency)) else {
-            report.check(name, false, "the loopback didn’t open")
-            return
-        }
-        defer { loopback.close() }
-        await pause(1)
-        // Other apps may be playing. Wait for a moment quiet enough to tell, but not for ever.
-        for _ in 0 ..< 8 {
-            guard let (measured, noise) = await loopback.levels(seconds: 8), noise < level * 0.1 else { continue }
-            let passed = zip(measured, wanted).allSatisfy { abs($0 - $1) < level * 0.1 + noise }
-            report.check(name, passed, describe(measured) + ", other sound \(decibels(noise))")
-            return
-        }
-        report.skip(name, "other apps were too loud to tell")
-    }
-
     private func checkLevels(_ engine: LiveEngine) async throws {
         try listenToMix(by: getpid())
         await pause(2)
@@ -308,4 +287,35 @@ func cpuSeconds() -> Double {
     getrusage(RUSAGE_SELF, &usage)
     let microseconds = usage.ru_utime.tv_usec + usage.ru_stime.tv_usec
     return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(microseconds) / 1e6
+}
+
+private extension LiveTest {
+    /// What the default output really plays, with other apps' sound averaged out.
+    func checkLoopback(_ title: String, _ wanted: [Double]) async {
+        guard usesLoopback else { return }
+        let name = "\(title), as really played"
+        guard let channels = Loopback.channels(of: standard) else {
+            report.skip(name, "the default output doesn’t offer loopback")
+            return
+        }
+        guard let loopback = try? Loopback(backend: backend, uid: standard, channels: channels,
+                                           frequencies: tones.map(\.frequency)) else {
+            report.check(name, false, "the loopback didn’t open")
+            return
+        }
+        defer { loopback.close() }
+        await pause(1)
+        // Other apps may be playing. Wait for a moment quiet enough to tell, but not for ever.
+        for _ in 0 ..< 8 {
+            guard let heard = await loopback.listen(seconds: 8), heard.noise < level * 0.1 else { continue }
+            let sides = [heard.tones.left, heard.tones.right]
+            let passed = sides.allSatisfy { side in
+                zip(side, wanted).allSatisfy { abs($0 - $1) < level * 0.1 + heard.noise }
+            }
+            report.check(name, passed, "left \(describe(sides[0])); right \(describe(sides[1])); "
+                + "other sound \(decibels(heard.noise))")
+            return
+        }
+        report.skip(name, "other apps were too loud to tell")
+    }
 }

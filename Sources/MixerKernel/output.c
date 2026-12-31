@@ -7,6 +7,7 @@
 
 #define RAMP_SECONDS 0.010
 #define RELEASE_SECONDS 0.150
+#define STOPPED_SECONDS 0.040  // away longer than this, start again from silence
 
 // MARK: Limiter
 
@@ -99,6 +100,8 @@ struct mm_output {
 
     // Audio thread only.
     _Alignas(128) float gain;
+    double next_sample_time;
+    uint64_t last_callback;
     float mix[2][MM_MAX_BLOCK];
     mm_scratch scratch;
     mm_limiter limiter;
@@ -108,6 +111,7 @@ struct mm_output {
     _Atomic float current_gain;
     _Atomic float peak;
     _Atomic uint64_t callbacks;
+    _Atomic uint64_t gaps;
     _Atomic uint64_t overloads;
     _Atomic uint64_t busy_ticks;
     _Atomic uint64_t slowest_ticks;
@@ -170,6 +174,24 @@ static float *place(AudioBufferList *list, mm_channel channel, uint32_t *frames)
     return (float *)buffer->mData + channel.offset;
 }
 
+/// Notice when the device skipped or stopped. After a stop, forget what was still waiting to be played: the mix it came
+/// from may be gone.
+static void follow_device(mm_output *output, const AudioTimeStamp *time, uint32_t frames, uint64_t now,
+                          double ticks_per_frame) {
+    bool is_first = output->last_callback == 0;
+    double idle = (double)(int64_t)(now - output->last_callback) / ticks_per_frame;
+    output->last_callback = now;
+    if (time->mFlags & kAudioTimeStampSampleTimeValid) {
+        if (!is_first && fabs(time->mSampleTime - output->next_sample_time) >= 1) mm_count(&output->gaps, 1);
+        output->next_sample_time = time->mSampleTime + frames;
+    }
+    if (is_first || idle <= frames + STOPPED_SECONDS * output->rate) return;
+    mm_limiter_init(&output->limiter, output->rate);
+    // Nothing is playing, so there is nothing to fade down from.
+    float target = atomic_load_explicit(&output->target, memory_order_relaxed);
+    if (output->gain > target) output->gain = target;
+}
+
 void mm_output_process(mm_output *output, AudioBufferList *data, const AudioTimeStamp *time, uint64_t now) {
     uint64_t began = mach_absolute_time();
     for (uint32_t i = 0; i < data->mNumberBuffers; i++) {
@@ -185,6 +207,7 @@ void mm_output_process(mm_output *output, AudioBufferList *data, const AudioTime
 
     uint64_t host_time = (time->mFlags & kAudioTimeStampHostTimeValid) ? time->mHostTime : now;
     double ticks_per_frame = mm_host_ticks_per_second() / output->rate;
+    follow_device(output, time, frames, now, ticks_per_frame);
     double ahead = (double)(int64_t)(host_time - now) / mm_host_ticks_per_second() + frames / output->rate;
     float target = atomic_load_explicit(&output->target, memory_order_relaxed);
     float step = (float)(1 / (RAMP_SECONDS * output->rate));
@@ -264,6 +287,7 @@ OSStatus mm_output_ioproc(AudioObjectID device, const AudioTimeStamp *now, const
 mm_output_stats mm_output_get_stats(const mm_output *output) {
     return (mm_output_stats){
         .callbacks = atomic_load_explicit(&output->callbacks, memory_order_relaxed),
+        .gaps = atomic_load_explicit(&output->gaps, memory_order_relaxed),
         .overloads = atomic_load_explicit(&output->overloads, memory_order_relaxed),
         .busy_ticks = atomic_load_explicit(&output->busy_ticks, memory_order_relaxed),
         .slowest_ticks = atomic_load_explicit(&output->slowest_ticks, memory_order_relaxed),

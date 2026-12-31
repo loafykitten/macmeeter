@@ -67,7 +67,12 @@ struct Profiles: Equatable {
 
     mutating func create(_ name: String, copyCurrent: Bool) {
         guard accepts(name) else { return }
-        let newMix = copyCurrent ? mix : Mix(hardware: mix.hardware)
+        var newMix = copyCurrent ? mix : Mix(hardware: mix.hardware)
+        // One microphone too many would push out another that an app may be recording from.
+        if !canAddEndpoint {
+            let known = endpoints.map { Bus.virtual($0.id) }
+            newMix.virtualBuses.filter { !known.contains($0) }.forEach { newMix.removeOutput($0) }
+        }
         let profile = Profile(name.trimmed, mix: newMix)
         items.append(profile)
         select(profile.id)
@@ -111,6 +116,11 @@ extension Profiles {
 
     var canAddEndpoint: Bool {
         endpoints.count < VirtualAudio.limit
+    }
+
+    /// Whether this mix can have another, new or shared.
+    var canAddVirtual: Bool {
+        canAddEndpoint || !reusableEndpoints.isEmpty
     }
 
     /// Microphones other profiles use and this one doesn't. Reusing one means apps needn't be set up again.

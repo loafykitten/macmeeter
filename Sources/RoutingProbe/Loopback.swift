@@ -5,81 +5,93 @@ import MixerKernel
 
 /// Measures what an interface really plays, for those that offer it back as input channels.
 ///
-/// A tap hears an app before muting takes effect, so only this can show that an app is off its own output. It also
-/// carries everything else playing there. So nothing is kept but two running totals for each test tone, and for a few
-/// pitches beside it, which say how loud each is and nothing about the rest.
+/// A tap hears an app before muting takes effect, so only this can show that an app is off its own output.
 final class Loopback {
-    /// How far to either side to look for other sound, in Hz. The tones themselves don't reach that far.
-    private static let sides = [-11.0, -5, 5, 11]
-
     private let unit: CaptureUnit
-    private let steps: [Double]
-    private var sums: [(sine: Double, cosine: Double)]
-    private var position: UInt64 = 0
-    private var count = 0
+    private let frequencies: [Double]
 
     /// The first two channels of a device that it names as loopback, or nil.
     static func channels(of uid: String) -> InputChannels? {
         guard let device = try? AudioHardwareSystem.shared.device(forUID: uid) else { return nil }
-        let total = ((try? device.inputStreamConfiguration) ?? []).reduce(0) { $0 + Int($1.mNumberChannels) }
-        let matches = (0 ..< total).filter { channel in
-            var address = PropertyAddress(kAudioObjectPropertyElementName, scope: kAudioObjectPropertyScopeInput,
-                                          element: AudioObjectPropertyElement(channel + 1))
-            var name: Unmanaged<CFString>?
-            var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-            guard AudioObjectGetPropertyData(device.id, &address, 0, nil, &size, &name) == noErr,
-                  let name = name?.takeRetainedValue() as String? else { return false }
-            return name.localizedCaseInsensitiveContains("loopback")
-        }
+        let matches = device.inputChannelNames.loopbackChannels
         guard let first = matches.first else { return nil }
         return matches.count > 1 ? .stereo(first, matches[1]) : .mono(first)
     }
 
     init(backend: CoreAudioBackend, uid: String, channels: InputChannels, frequencies: [Double]) throws {
-        unit = try backend.openInput(uid: uid, channels: channels)
-        let rate = mm_capture_sample_rate(unit.capture)
-        steps = frequencies.flatMap { tone in ([0] + Self.sides).map { 2 * .pi * (tone + $0) / rate } }
-        sums = steps.map { _ in (0, 0) }
+        unit = try backend.openInput(uid: uid, channels: channels, allowsLoopback: true)
+        self.frequencies = frequencies
     }
 
     func close() {
         unit.close()
     }
 
-    /// The level of each tone over the next `seconds`, and the loudest other sound beside any of them. Other sound
-    /// averages out the longer this runs.
-    func levels(seconds: Double) async -> (tones: [Double], noise: Double)? {
-        sums = steps.map { _ in (0, 0) }
-        count = 0
-        position = mm_capture_get_stats(unit.capture).frames
-        let gaps = mm_capture_get_stats(unit.capture).gaps
+    /// What played over the next `seconds`, or nil if some of it was missed.
+    func listen(seconds: Double) async -> ToneTotals? {
+        var totals = ToneTotals(frequencies, rate: mm_capture_sample_rate(unit.capture))
+        let start = mm_capture_get_stats(unit.capture)
         let end = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < end {
             await pause(0.1)
-            guard addNew() else { return nil }
+            let position = start.frames + UInt64(totals.count)
+            let frames = Int(mm_capture_get_stats(unit.capture).frames - position)
+            guard frames > 0 else { continue }
+            var left = [Float](repeating: 0, count: frames)
+            var right = left
+            guard mm_capture_read(unit.capture, position, &left, &right, UInt32(frames)) else { return nil }
+            totals.add(left, right)
         }
-        guard count > 0, mm_capture_get_stats(unit.capture).gaps == gaps else { return nil }
-        let levels = sums.map { 2 * hypot($0.sine, $0.cosine) / Double(count) }
-        let group = Self.sides.count + 1
-        let tones = levels.indices.filter { $0 % group == 0 }.map { levels[$0] }
-        return (tones, levels.indices.filter { $0 % group != 0 }.map { levels[$0] }.max() ?? 0)
+        return totals.count > 0 && mm_capture_get_stats(unit.capture).gaps == start.gaps ? totals : nil
+    }
+}
+
+/// How loud each test tone is among whatever else is playing, which averages out the longer it goes on.
+///
+/// Loopback carries everyone's sound. So nothing is kept but running totals for each tone, and for a few pitches beside
+/// it, which say how loud each is and nothing about the rest. The two sides are kept apart, because a fault can be on
+/// one alone.
+struct ToneTotals {
+    /// How far to either side to look for other sound, in Hz. The tones themselves don't reach that far.
+    private static let sides = [-11.0, -5, 5, 11]
+
+    private let steps: [Double]
+    private var left: [(sine: Double, cosine: Double)]
+    private var right: [(sine: Double, cosine: Double)]
+    private(set) var count = 0
+
+    init(_ frequencies: [Double], rate: Double) {
+        steps = frequencies.flatMap { tone in ([0] + Self.sides).map { 2 * .pi * (tone + $0) / rate } }
+        left = steps.map { _ in (0, 0) }
+        right = left
     }
 
-    private func addNew() -> Bool {
-        let frames = Int(mm_capture_get_stats(unit.capture).frames - position)
-        guard frames > 0 else { return true }
-        var left = [Float](repeating: 0, count: frames)
-        var right = left
-        guard mm_capture_read(unit.capture, position, &left, &right, UInt32(frames)) else { return false }
+    mutating func add(_ newLeft: [Float], _ newRight: [Float]) {
         for (index, step) in steps.enumerated() {
-            for frame in 0 ..< frames {
+            for frame in newLeft.indices {
                 let angle = step * Double(count + frame)
-                sums[index].sine += Double(left[frame]) * sin(angle)
-                sums[index].cosine += Double(left[frame]) * cos(angle)
+                let sine = sin(angle), cosine = cos(angle)
+                left[index].sine += Double(newLeft[frame]) * sine
+                left[index].cosine += Double(newLeft[frame]) * cosine
+                right[index].sine += Double(newRight[frame]) * sine
+                right[index].cosine += Double(newRight[frame]) * cosine
             }
         }
-        position += UInt64(frames)
-        count += frames
-        return true
+        count += newLeft.count
+    }
+
+    /// The level of each tone on each side.
+    var tones: (left: [Double], right: [Double]) {
+        (levels(left, atTone: true), levels(right, atTone: true))
+    }
+
+    /// The loudest other sound beside any tone, on either side.
+    var noise: Double {
+        (levels(left, atTone: false) + levels(right, atTone: false)).max() ?? 0
+    }
+
+    private func levels(_ sums: [(sine: Double, cosine: Double)], atTone: Bool) -> [Double] {
+        sums.indices.filter { ($0 % (Self.sides.count + 1) == 0) == atTone }
+            .map { 2 * hypot(sums[$0].sine, sums[$0].cosine) / Double(max(1, count)) }
     }
 }

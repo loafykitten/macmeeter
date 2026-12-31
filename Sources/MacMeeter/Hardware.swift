@@ -20,15 +20,11 @@ struct Hardware: Equatable {
     /// sound, so those are never chosen for the user.
     func usualChannels(of device: Device) -> InputChannels? {
         guard let names = channelNames[device.id],
-              let first = names.firstIndex(where: { !Self.isLoopback($0) }) else { return nil }
-        guard names.count == 2, first == 0, !Self.isLoopback(names[1]) else { return .mono(first) }
+              let first = names.indices.first(where: { !names.loopbackChannels.contains($0) }) else { return nil }
+        guard names.count == 2, names.loopbackChannels.isEmpty else { return .mono(first) }
         let isPair = names.allSatisfy { $0.isEmpty || Int($0) != nil } ||
             (names[0].localizedCaseInsensitiveContains("left") && names[1].localizedCaseInsensitiveContains("right"))
         return isPair ? .stereo(0, 1) : .mono(0)
-    }
-
-    static func isLoopback(_ name: String) -> Bool {
-        name.localizedCaseInsensitiveContains("loopback") || name.localizedCaseInsensitiveContains("loop back")
     }
 
     static func read() throws -> Self {
@@ -47,10 +43,9 @@ struct Hardware: Equatable {
                   let name = try? device.name, !name.isEmpty else { continue }
 
             let item = Device(id: uid, name: name)
-            let inputChannels = ((try? device.inputStreamConfiguration) ?? [])
-                .reduce(0) { $0 + Int($1.mNumberChannels) }
-            if inputChannels > 0 {
-                channelNames[uid] = (1 ... inputChannels).map { channelName($0, on: device) }
+            let names = device.inputChannelNames
+            if !names.isEmpty {
+                channelNames[uid] = names
                 let wireless = transport == kAudioDeviceTransportTypeContinuityCaptureWireless
                 inputs.append((device.id == defaultInput ? 0 : wireless ? 2 : 1, item))
             }
@@ -68,15 +63,6 @@ struct Hardware: Equatable {
         return Hardware(inputs: inputs.sorted { $0.priority < $1.priority }.map(\.device),
                         outputs: outputs.sorted { $0.priority < $1.priority }.map(\.device),
                         channelNames: channelNames)
-    }
-
-    private static func channelName(_ channel: Int, on device: AudioHardwareDevice) -> String {
-        var address = PropertyAddress(kAudioObjectPropertyElementName, scope: kAudioObjectPropertyScopeInput,
-                                      element: AudioObjectPropertyElement(channel))
-        var name: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        guard AudioObjectGetPropertyData(device.id, &address, 0, nil, &size, &name) == noErr else { return "" }
-        return (name?.takeRetainedValue() as String? ?? "").trimmed
     }
 
     /// Watch device arrivals and removals without opening any audio streams.

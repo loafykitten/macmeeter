@@ -227,6 +227,9 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
     send->fraction = start - (double)send->position;
     send->correction = 0;
     send->fade = 0;
+    // It starts from silence, so there is nothing to fade down from if it was turned down meanwhile.
+    float target = atomic_load_explicit(&send->target, memory_order_relaxed);
+    if (send->gain > target) send->gain = target;
     send->running = true;
     mm_count(&send->starts, 1);
     atomic_store_explicit(&send->reported_delay, send->delay / rate, memory_order_relaxed);

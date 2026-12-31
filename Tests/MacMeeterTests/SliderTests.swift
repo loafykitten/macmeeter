@@ -118,7 +118,7 @@ private struct SliderRig {
 /// Otherwise the first arrow key after opening the window would change a volume nobody chose. With Full Keyboard Access
 /// on, starting on a control is what people expect.
 @MainActor
-@Test(.disabled(if: NSApplication.shared.isFullKeyboardAccessEnabled))
+@Test(.enabled { await MainActor.run { !NSApplication.shared.isFullKeyboardAccessEnabled } })
 func noSliderIsFocusedUntilItIsClicked() async throws {
     let rig = try await SliderRig()
     defer { rig.close() }
@@ -210,4 +210,22 @@ private final class Flag: @unchecked Sendable {
     let light = try await colors("Light"), dark = try await colors("Dark")
     #expect(light.count == 11 && dark.count == 11)
     #expect(zip(light, dark).allSatisfy { $0.level != $1.level && $0.track != $1.track && $0.text != $1.text })
+}
+
+@MainActor
+@Test func mutingDoesNotBringBackAnOldClipLight() {
+    let store = MeterStore(hub: MeterHub())
+    let bar = MeterBar(frame: NSRect(x: 0, y: 0, width: 104, height: 5))
+    bar.follow(store, key: .output(.personal))
+    bar.show(level: 2, elapsed: 0.033, now: 100)
+    #expect(bar.isClipped)
+    bar.show(level: 0.5, elapsed: 0.033, now: 102)
+    #expect(!bar.isClipped)
+    bar.follow(store, key: nil)
+    #expect(!bar.isClipped)
+    // Muted while it is lit.
+    bar.follow(store, key: .output(.personal))
+    bar.show(level: 2, elapsed: 0.033, now: 200)
+    bar.follow(store, key: nil)
+    #expect(!bar.isClipped)
 }

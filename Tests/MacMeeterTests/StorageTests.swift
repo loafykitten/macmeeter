@@ -172,6 +172,27 @@ private let previewData = Data(#"""
     #expect(library.endpoints.count == VirtualAudio.limit)
 }
 
+/// Another app may be recording from any of them.
+@Test func newProfilesNeverPushOutAMicrophone() {
+    var library = Profiles(hardware: .fixture)
+    library.mix.removeOutput(.virtualMic)
+    for index in 0 ..< VirtualAudio.limit {
+        library.mix.configureVirtual(.virtual("mic-\(index)"), name: "Mic \(index)")
+    }
+    let ids = Set(library.endpoints.map(\.id))
+    #expect(ids.count == VirtualAudio.limit && !library.canAddEndpoint)
+    library.create("Second", copyCurrent: false)
+    #expect(Set(library.endpoints.map(\.id)) == ids && library.mix.virtualBuses.isEmpty)
+    // It can still use one of the others'.
+    #expect(library.canAddVirtual && library.reusableEndpoints.count == VirtualAudio.limit)
+    // With room, or when the usual one is there already, it comes with that.
+    library.select(library.items[0].id)
+    library.mix.removeOutput(.virtual("mic-0"))
+    library.create("Third", copyCurrent: false)
+    library.create("Fourth", copyCurrent: false)
+    #expect(library.mix.virtualBuses == [.virtualMic] && library.endpoints.count == VirtualAudio.limit)
+}
+
 private extension Profiles {
     mutating func removeCurrentOutput(_ bus: Bus) {
         mix.removeOutput(bus)

@@ -81,6 +81,46 @@ private func sends(_ mix: Mix, _ bus: Bus) -> [String: Float] {
     #expect(mix.routePlan.outputs.contains { $0.sends.map(\.source) == [source.rawValue] })
 }
 
+/// An interface's own app can turn loopback on, which moves its channels along without changing the device.
+@Test func microphoneThatTurnsIntoLoopbackIsNotSent() throws {
+    let source = Source.input(.line)
+    func hardware(_ names: [String]) -> Hardware {
+        var hardware = Hardware.fixture
+        hardware.channelNames[Device.line.id] = names
+        return hardware
+    }
+    func isSent(_ mix: Mix) -> Bool {
+        mix.routePlan.outputs.contains { $0.sends.contains { $0.source == source.rawValue } }
+    }
+    let before = hardware(["Mic 1", "Mic 2"]), after = hardware(["Loopback 1", "Loopback 2", "Mic 1", "Mic 2"])
+    var mix = Mix(hardware: before)
+    mix.addInput(.line)
+    mix.setEnabled(true, source, .virtualMic)
+    #expect(isSent(mix))
+    mix.updateHardware(after)
+    #expect(!isSent(mix) && !mix.usesMicrophone && mix.usableChannels(source) == nil)
+    #expect(mix.unavailableReason(source) == "Choose a channel")
+    // Saving and reopening doesn't count as choosing.
+    var reopenedMix = try reopened(Profiles(starting: Profile("One", mix: mix))).mix
+    reopenedMix.updateHardware(after)
+    #expect(!isSent(reopenedMix))
+    // It is the same microphone again once the channels are back.
+    mix.updateHardware(before)
+    #expect(isSent(mix))
+    // Chosen on purpose, it stays, also after reopening.
+    mix.updateHardware(after)
+    mix.setInputChannels(.stereo(0, 1), of: source)
+    #expect(isSent(mix) && mix.usableChannels(source) == .stereo(0, 1))
+    reopenedMix = try reopened(Profiles(starting: Profile("One", mix: mix))).mix
+    reopenedMix.updateHardware(after)
+    #expect(isSent(reopenedMix))
+    #expect(reopenedMix.routePlan.sources.map(\.kind) == [
+        .input(uid: Device.line.id, channels: .stereo(0, 1), allowsLoopback: true)
+    ])
+    mix.setInputChannels(.mono(2), of: source)
+    #expect(mix.routePlan.sources.map(\.kind) == [.input(uid: Device.line.id, channels: .mono(2))])
+}
+
 @Test func chosenChannelsAreSavedAndUsed() throws {
     var hardware = Hardware.fixture
     hardware.channelNames[Device.line.id] = ["A", "B", "C", "D"]

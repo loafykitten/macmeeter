@@ -182,8 +182,11 @@ private extension MixerEngine {
         reconciledAt = now
         let wanted = isMixing ? plan : RoutePlan()
         restrict(to: wanted)
-        let isMuting = sources.values.contains { $0.isApp && $0.captures.contains(where: \.isLive) }
-        if isMixing, isMuting || !proven.isEmpty, backend.captureAllowed == false { releaseApps() }
+        observeCaptures(now: now)
+        let trustsAnApp = !proven.isEmpty || sources.values.contains { runtime in
+            runtime.isApp && runtime.captures.contains { $0.isLive || $0.heardAt != nil }
+        }
+        if isMixing, trustsAnApp, backend.captureAllowed == false { releaseApps() }
         let processes = isMixing ? backend.processes : []
         var byApp: [String: [AudioProcess]] = [:]
         var processApp: [AudioObjectID: String] = [:]
@@ -194,8 +197,6 @@ private extension MixerEngine {
             processApp[process.id] = process.app.bundleID
         }
         let useful = usefulDestinations(in: wanted, apps: byApp)
-        observeCaptures(now: now)
-
         close(notIn: wanted, useful: useful, processApp: processApp, now: now)
         openOutputs(useful, now: now)
         openCaptures(for: wanted, processesByApp: byApp, now: now)
@@ -235,7 +236,7 @@ private extension MixerEngine {
         for source in wanted.sources {
             let available = switch source.kind {
             case let .app(bundleID, _): apps[bundleID] != nil
-            case let .input(uid, _): backend.microphoneAllowed && backend.isConnected(input: uid)
+            case let .input(uid, _, _): backend.microphoneAllowed && backend.isConnected(input: uid)
             }
             if available { present.insert(source.id) }
         }

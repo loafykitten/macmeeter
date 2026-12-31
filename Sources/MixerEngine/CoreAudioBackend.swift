@@ -123,13 +123,18 @@ package final class CoreAudioBackend: AudioBackend {
 
     // MARK: Inputs
 
-    package func openInput(uid: String, channels: InputChannels) throws -> CaptureUnit {
+    package func openInput(uid: String, channels: InputChannels, allowsLoopback: Bool) throws -> CaptureUnit {
         let device = try device(uid)
         let layout = try device.inputStreamConfiguration.map { Int($0.mNumberChannels) }
         guard let left = Self.locate(channels.left, in: layout),
               let right = Self.locate(channels.right, in: layout)
         else {
             throw AudioFailure("The chosen channel is not on this device any more.")
+        }
+        if !allowsLoopback, device.inputChannelNames.carryLoopback(channels) {
+            throw AudioFailure(
+                "The chosen channel now carries this Mac’s own sound. Choose another, or choose it again."
+            )
         }
         try checkFormats(of: device, .input)
         device.requestBufferFrames(bufferFrames)

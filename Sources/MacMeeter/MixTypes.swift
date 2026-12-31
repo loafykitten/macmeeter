@@ -78,6 +78,8 @@ struct Channel: Codable, Equatable, DeviceLabel {
     var sends: [Bus: Send] = [:]
     /// Which of an input device's channels to use. Nil until the device has been seen.
     var inputChannels: InputChannels?
+    /// Set once the user has picked channels that carry the Mac's own sound.
+    var allowsLoopback: Bool?
     /// Set once the user has said to include every open copy of this app.
     var everyCopy: Bool?
 }

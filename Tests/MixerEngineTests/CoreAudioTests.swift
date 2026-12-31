@@ -55,7 +55,11 @@ import Testing
     #expect(!backend.isConnected(.device(uid: "MacMeeterTests.nothing")))
     #expect(!backend.isConnected(.endpoint(id: "MacMeeterTests.nothing")))
     #expect(throws: AudioFailure.self) { try backend.openOutput(.device(uid: "MacMeeterTests.nothing")) }
-    #expect(throws: AudioFailure.self) { try backend.openInput(uid: "MacMeeterTests.nothing", channels: .mono(0)) }
+    #expect(throws: AudioFailure.self) { try backend.openInput(
+        uid: "MacMeeterTests.nothing",
+        channels: .mono(0),
+        allowsLoopback: false
+    ) }
 }
 
 /// Core Audio waits for some listeners while it takes a device down. If one is on the queue that is making the next
@@ -101,13 +105,49 @@ import Testing
     #expect(slowest < 0.5)
 }
 
-@Test func cancelledWatchStaysQuiet() {
+/// Whether idle plug-ins may be unloaded. Harmless to change, because it belongs to this process alone.
+private func changeSomethingHarmless() {
+    var address = PropertyAddress(kAudioHardwarePropertyUnloadingIsAllowed)
+    var value: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    #expect(AudioObjectGetPropertyData(system, &address, 0, nil, &size, &value) == noErr)
+    value = value == 0 ? 1 : 0
+    #expect(AudioObjectSetPropertyData(system, &address, 0, nil, size, &value) == noErr)
+}
+
+@Test func cancelledWatchesStayQuietAndLetGo() async throws {
+    final class Counter: @unchecked Sendable { var count = 0 }
     let queue = DispatchQueue(label: "MacMeeterTests.watch")
-    let watch = PropertyWatch(AudioObjectID(kAudioObjectSystemObject), PropertyAddress(kAudioHardwarePropertyDevices),
-                              queue: queue) {}
-    #expect(watch != nil)
-    watch?.cancel()
+    let address = PropertyAddress(kAudioHardwarePropertyUnloadingIsAllowed)
+    func watch(_ counter: Counter) -> PropertyWatch? {
+        PropertyWatch(AudioObjectID(kAudioObjectSystemObject), address, queue: queue) { counter.count += 1 }
+    }
+    let kept = Counter()
+    var cancelled: Counter? = Counter(), dropped: Counter? = Counter()
+    weak let weakCancelled = cancelled
+    weak let weakDropped = dropped
+    let keptWatch = try #require(watch(kept))
+    let cancelledWatch = try #require(cancelled.flatMap(watch))
+    var droppedWatch = dropped.flatMap(watch)
+    #expect(droppedWatch != nil)
+    cancelledWatch.cancel()
+    droppedWatch = nil
+    #expect(cancelled?.count == 0 && dropped?.count == 0)
+    cancelled = nil
+    dropped = nil
+    #expect(weakCancelled == nil && weakDropped == nil)
+
+    changeSomethingHarmless()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(queue.sync { kept.count } == 1)
+    keptWatch.cancel()
+    changeSomethingHarmless()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(queue.sync { kept.count } == 1)
+}
+
+@Test func missingPropertyCannotBeWatched() {
     #expect(PropertyWatch(AudioObjectID(999_999), PropertyAddress(kAudioDevicePropertyDeviceIsAlive),
-                          queue: queue) {} ==
-            nil)
+                          queue: .main) {} == nil)
 }
