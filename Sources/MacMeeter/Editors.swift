@@ -116,6 +116,11 @@ struct EditSheet: View {
             exclusionMenu
             Text("Exclude a source to keep it out of this mix, even if you turn other sends on.")
                 .foregroundStyle(.secondary)
+            if draft.mix.hasDesktop, !draft.exclusions.contains(.desktop) {
+                Text("Desktop audio always leaves out an app while it records from this microphone, "
+                    + "so nobody on a call hears themselves.")
+                    .foregroundStyle(.secondary)
+            }
         case .input, .output:
             if let device = draft.device {
                 HStack {

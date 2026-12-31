@@ -176,8 +176,12 @@ private struct MixerPanel: View {
                 }
             }
             Divider()
-            Text("Only added apps follow the mixer.")
-            Text("Other apps keep their system output.")
+            if mix.hasDesktop {
+                Text("Every app follows the mixer.")
+            } else {
+                Text("Only added apps follow the mixer.")
+                Text("Other apps keep their system output.")
+            }
         } label: {
             Label("View options", systemImage: "ellipsis")
         }
@@ -242,6 +246,13 @@ private extension MixerPanel {
 
     @ViewBuilder
     var sourceChoices: some View {
+        if !mix.hasDesktop {
+            Button { mix.addDesktop() } label: {
+                Text("Desktop audio")
+                Text("Every app you don’t add by itself")
+            }
+            Divider()
+        }
         Section("Apps · \(mix.busMix(mix.primary).name) only") {
             ForEach(model.addableApps) { app in
                 Button(app.name) { mix.add(app) }
@@ -321,7 +332,7 @@ private extension MixerPanel {
         if mix.sources.isEmpty { return "Your Mac plays as usual until you add something." }
         if !mix.session.captureAllowed { return "Added apps are playing outside this mix." }
         if model.appsMayPlayOutside { return "Some added apps may be playing outside this mix." }
-        return "Added apps are heard only through this mix."
+        return (mix.hasDesktop ? "All" : "Added") + " apps are heard only through this mix."
     }
 
     func summaryLabel(_ first: Bus) -> some View {

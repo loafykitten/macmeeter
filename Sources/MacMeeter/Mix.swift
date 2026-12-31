@@ -85,9 +85,14 @@ struct Mix: Codable, Equatable {
         }
     }
 
-    /// Apps, then inputs, each in the order they were added.
+    /// Apps in the order they were added, then the desktop, which is all the others, then inputs.
     var sources: [Source] {
-        order.filter { !$0.isInput } + order.filter(\.isInput)
+        let apps = order.filter { !$0.isInput && $0 != .desktop }
+        return apps + order.filter { $0 == .desktop } + order.filter(\.isInput)
+    }
+
+    var hasDesktop: Bool {
+        channels[.desktop] != nil
     }
 
     var inputCount: Int {
@@ -114,9 +119,16 @@ struct Mix: Codable, Equatable {
     }
 
     mutating func add(_ app: AppInfo) {
-        let source = Source.app(app.bundleID)
+        add(.app(app.bundleID), name: app.name)
+    }
+
+    mutating func addDesktop() {
+        add(.desktop, name: "Desktop audio")
+    }
+
+    private mutating func add(_ source: Source, name: String) {
         guard channels[source] == nil else { return }
-        channels[source] = Channel(name: app.name, icon: nil, sends: [primary: Send(enabled: true, level: 100)])
+        channels[source] = Channel(name: name, icon: nil, sends: [primary: Send(enabled: true, level: 100)])
         order.append(source)
     }
 

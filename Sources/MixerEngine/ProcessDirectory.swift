@@ -34,10 +34,13 @@ package final class ProcessDirectory {
             let old = known[id]
             guard let pid = Self.pid(of: id) ?? old?.pid, pid > 0, pid != selfPID else { return nil }
             let entry = old.flatMap { $0.pid == pid ? $0 : nil }
-                ?? Entry(pid: pid, app: Self.app(for: pid, responsibleCache: &resolvedResponsible))
-            // Look again next time at one that couldn't be identified. It may have been starting up.
+                ?? Entry(pid: pid, app: Self.app(for: pid, responsibleCache: &resolvedResponsible)
+                    ?? Self.systemProcess(pid, id))
+            // Look again next time at one that couldn't be identified. It may have been starting up, or belong to an
+            // app
+            // that is.
             if entry.app != nil { seen[id] = entry }
-            guard let app = entry.app, app.bundleID != selfBundleID else { return nil }
+            guard let app = entry.app, app.bundleID != selfBundleID, !Self.isLeftAlone(app) else { return nil }
             return AudioProcess(id: id, app: app, isPlaying: Self.isRunningOutput(id))
         }
         known = seen
@@ -45,18 +48,18 @@ package final class ProcessDirectory {
     }
 
     private static func processObjectIDs() -> [AudioObjectID]? {
-        var address = PropertyAddress(kAudioHardwarePropertyProcessObjectList)
+        objectIDs(PropertyAddress(kAudioHardwarePropertyProcessObjectList), of: AudioObjectID(kAudioObjectSystemObject))
+    }
+
+    private static func objectIDs(_ address: AudioObjectPropertyAddress, of object: AudioObjectID) -> [AudioObjectID]? {
+        var address = address
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(
-            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size
-        ) == noErr else { return nil }
+        guard AudioObjectGetPropertyDataSize(object, &address, 0, nil, &size) == noErr else { return nil }
         let count = Int(size) / MemoryLayout<AudioObjectID>.stride
         guard count > 0 else { return [] }
         var ids = [AudioObjectID](repeating: 0, count: count)
         let status = ids.withUnsafeMutableBytes { bytes in
-            AudioObjectGetPropertyData(
-                AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, bytes.baseAddress!
-            )
+            AudioObjectGetPropertyData(object, &address, 0, nil, &size, bytes.baseAddress!)
         }
         guard status == noErr else { return nil }
         let actual = Int(size) / MemoryLayout<AudioObjectID>.stride
@@ -73,11 +76,66 @@ package final class ProcessDirectory {
     }
 
     private static func isRunningOutput(_ object: AudioObjectID) -> Bool {
-        var address = PropertyAddress(kAudioProcessPropertyIsRunningOutput)
+        flag(kAudioProcessPropertyIsRunningOutput, of: object) == true
+    }
+
+    private static func flag(_ selector: AudioObjectPropertySelector, of object: AudioObjectID) -> Bool? {
+        var address = PropertyAddress(selector)
         var value: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr else { return false }
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr else { return nil }
         return value != 0
+    }
+
+    /// Processes that are recording from a device. One that may be, because it won't say what it records from, counts.
+    static func recorders(of device: AudioHardwareDevice) -> Set<AudioObjectID> {
+        let uid = try? device.uid
+        return Set((processObjectIDs() ?? []).filter { process in
+            guard flag(kAudioProcessPropertyIsRunningInput, of: process) != false else { return false }
+            guard let inputs = objectIDs(
+                PropertyAddress(kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput),
+                of: process
+            ) else { return pid(of: process) != nil }
+            return inputs.contains { input in
+                if input == device.id { return true }
+                guard let transport = try? AudioHardwareDevice(id: input).transportType else { return true }
+                guard transport == kAudioDeviceTransportTypeAggregate else { return false }
+                guard let parts = try? AudioHardwareAggregateDevice(id: input).subdevices else { return true }
+                return parts.contains { (try? $0.uid) == uid }
+            }
+        })
+    }
+
+    private static func bundleID(of object: AudioObjectID) -> String? {
+        var address = PropertyAddress(kAudioProcessPropertyBundleID)
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr,
+              let bundleID = value?.takeRetainedValue() as String?, !bundleID.isEmpty else { return nil }
+        return bundleID
+    }
+
+    /// A process that belongs to macOS, such as whatever plays alert sounds, or to nobody else. If another one is
+    /// responsible for it, or macOS won't say, it may be part of an app that is kept out of some mix, so it stays
+    /// unknown and plays as usual.
+    private static func systemProcess(_ pid: pid_t, _ object: AudioObjectID) -> AppIdentity? {
+        guard isSystemAccount(pid) || responsiblePID(for: pid) == pid, let path = executablePath(of: pid)
+        else { return nil }
+        let name = path.split(separator: "/").last.map(String.init) ?? path
+        return AppIdentity(bundleID: bundleID(of: object) ?? name, name: name, url: nil, isApp: false)
+    }
+
+    /// macOS doesn't say who is responsible for processes of other accounts. People's own start at 500.
+    private static func isSystemAccount(_ pid: pid_t) -> Bool {
+        var info = proc_bsdshortinfo()
+        let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+        return proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size && info.pbsi_uid < 500
+    }
+
+    /// The screen reader and what speaks for it. Muting the desktop must not leave someone unable to find the button
+    /// that brings it back.
+    private static func isLeftAlone(_ app: AppIdentity) -> Bool {
+        !app.isApp && ["com.apple.VoiceOver", "com.apple.speech."].contains { app.bundleID.hasPrefix($0) }
     }
 
     /// The app itself, then the app whose bundle it runs from, and only then whoever macOS holds responsible. An app
@@ -117,9 +175,13 @@ package final class ProcessDirectory {
 
     /// The outermost app bundle that holds a process's executable.
     private static func bundleURL(of pid: pid_t) -> URL? {
+        executablePath(of: pid).flatMap(bundleURL)
+    }
+
+    private static func executablePath(of pid: pid_t) -> String? {
         withUnsafeTemporaryAllocation(of: CChar.self, capacity: 4 * Int(MAXPATHLEN)) { buffer in
             guard let path = buffer.baseAddress, proc_pidpath(pid, path, UInt32(buffer.count)) > 0 else { return nil }
-            return bundleURL(inPath: String(cString: path))
+            return String(cString: path)
         }
     }
 

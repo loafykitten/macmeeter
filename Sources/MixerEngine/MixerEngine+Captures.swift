@@ -7,7 +7,7 @@ extension MixerEngine {
         for source in wanted.sources {
             let runtime = sources[source.id] ?? SourceRuntime(id: source.id, kind: source.kind)
             // Whatever failed was for something else, so don't make this wait.
-            if runtime.kind != source.kind { runtime.retry.reset() }
+            if !runtime.kind.isSameSource(as: source.kind) { runtime.retry.reset() }
             runtime.kind = source.kind
             sources[source.id] = runtime
             if case let .app(bundleID, everyCopy) = source.kind {
@@ -108,7 +108,7 @@ extension MixerEngine {
                                             history: old?.history ?? TapHistory(), now: now))
             metersDirty = true
             // It may have muted the app, so let it be heard at once. Whatever is opened next can take a while.
-            connect(plan)
+            connect(resolved)
             // The new tap is open before the old one closes, so the app is never heard twice or let go.
             guard let old else { return true }
             remove(captures: [ObjectIdentifier(old)], outputs: [])
@@ -235,7 +235,7 @@ extension MixerEngine {
         // By app as well as by process, because the audio server reuses its numbers when it restarts.
         var result: Set<ObjectIdentifier> = []
         for (id, runtime) in sources {
-            let kindMatches = kinds[id] == runtime.kind
+            let kindMatches = kinds[id]?.isSameSource(as: runtime.kind) == true
             for capture in runtime.captures {
                 if !kindMatches {
                     result.insert(ObjectIdentifier(capture))
@@ -245,6 +245,7 @@ extension MixerEngine {
                 case let .app(bundleID, _):
                     // Some of its processes may have quit, but none may have turned into another app's.
                     Self.captureBelongs(capture.processes, to: bundleID, in: processApp)
+                case .desktop: false
                 case let .input(uid, _, _):
                     backend.isConnected(input: uid) && backend.microphoneAllowed && capture.unit.isHealthy &&
                         now - capture.advancedAt <= 3 && isNeeded(id, in: wanted, ignoring: closingOutputs)

@@ -46,6 +46,7 @@ package final class LiveEngine: @unchecked Sendable {
     private var serverRestarts = 0
     private var deviceChanges = 0
     private var isChangePending = false
+    private var isProcessChangePending = false
     private var otherDevices: Set<AudioObjectID> = []
     private let pending = Mutex<Request?>(nil)
 
@@ -62,6 +63,7 @@ package final class LiveEngine: @unchecked Sendable {
         self.onReport = onReport
         queue.async { [self] in
             backend.onChange = { [weak self] in self?.openDeviceChanged() }
+            backend.onProcessChange = { [weak self] in self?.processChanged() }
             startWatching()
             perform(checkingDriver: true) { _ in }
         }
@@ -211,7 +213,17 @@ package final class LiveEngine: @unchecked Sendable {
         queue.async { [self] in
             isChangePending = false
             deviceChanges += 1
-            perform { $0.deviceChanged() }
+            perform { $0.somethingChanged() }
+        }
+    }
+
+    /// One process starting to play brings several changes, so look once for all of them.
+    private func processChanged() {
+        guard !isProcessChangePending else { return }
+        isProcessChangePending = true
+        queue.async { [self] in
+            isProcessChangePending = false
+            perform { $0.somethingChanged() }
         }
     }
 

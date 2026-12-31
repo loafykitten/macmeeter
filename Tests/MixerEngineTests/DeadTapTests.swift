@@ -162,7 +162,7 @@ func deviceThatKeepsStoppingIsGivenARest(kind: String) {
         case "input": rig.mac.breakInputs()
         default: rig.mac.breakTaps()
         }
-        rig.engine.deviceChanged()
+        rig.engine.somethingChanged()
         rig.run(0.1)
     }
     let opened = rig.mac.log.count { kind == "tap" ? $0.hasPrefix("tap") : $0.hasPrefix("open") }

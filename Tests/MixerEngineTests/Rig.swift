@@ -12,6 +12,13 @@ func app(_ id: String, everyCopy: Bool = false) -> RoutePlan.Source {
     RoutePlan.Source(id: id, kind: .app(bundleID: id, everyCopy: everyCopy))
 }
 
+/// An app with a source of its own, called what MacMeeter calls it.
+func ownApp(_ bundleID: String) -> RoutePlan.Source {
+    RoutePlan.Source(id: RoutePlan.appID(bundleID), kind: .app(bundleID: bundleID, everyCopy: false))
+}
+
+let desktop = RoutePlan.Source(id: "desktop", kind: .desktop)
+
 func input(_ id: String, _ channels: InputChannels = .mono(0)) -> RoutePlan.Source {
     // As many unnamed channels as the simulated devices have.
     let layout = Array(repeating: "", count: id == "line" ? 8 : 1)

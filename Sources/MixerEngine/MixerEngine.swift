@@ -12,14 +12,19 @@ package final class MixerEngine {
     package let levels = RouteLevels()
     package private(set) var status = EngineStatus()
 
+    /// What the app asked for, and the same with the desktop replaced by its apps. Everything is opened and connected
+    /// by
+    /// the second.
     var plan = RoutePlan()
+    var resolved = RoutePlan()
+    private var desktop = DesktopApps()
     var isMixing = false
     var sources: [String: SourceRuntime] = [:]
     var outputs: [RoutePlan.Destination: OutputRuntime] = [:]
 
     /// Apps that have been heard through a tap. Until then a denied permission, or a tap that doesn't work, would look
-    /// the
-    /// same as a quiet app. So an app's taps listen without muting it, its routes stay silent, and it plays as usual.
+    /// the same as a quiet app. So an app's taps listen without muting it, its routes stay silent, and it plays as
+    /// usual.
     /// Once heard, it stays here through relaunches, new helpers and restarts, unless permission is taken away.
     var proven: Set<String> = []
     var reconciledAt = -Double.infinity
@@ -42,7 +47,8 @@ package final class MixerEngine {
         isMixing = true
         // Dragging a slider lands here many times a second, so skip asking Core Audio about anything.
         if onlyLevels {
-            connect(plan)
+            resolved = plan.replacingDesktop(with: desktop)
+            connect(resolved)
         } else {
             metersDirty = true
             reconcile()
@@ -67,10 +73,10 @@ package final class MixerEngine {
         reconcile()
     }
 
-    /// Something that is open has changed. Whatever failed before that stays on its own schedule, or a device that
-    /// keeps
-    /// stopping would be opened again and again.
-    package func deviceChanged() {
+    /// Something that is open has changed, or a process started or stopped playing or recording. Whatever failed before
+    /// that stays on its own schedule, or a device that
+    /// keeps stopping would be opened again and again.
+    package func somethingChanged() {
         reconcile()
     }
 
@@ -90,12 +96,15 @@ package final class MixerEngine {
     /// The user asked to start over with one app. Close its taps whether or not new ones will open, and let it play as
     /// usual until it is heard. Other apps are left alone.
     package func reconnect(_ source: String) {
-        guard let runtime = sources[source], runtime.isApp else { return }
-        proven.remove(source)
-        runtime.retry.reset()
-        runtime.stallRetry.reset()
-        runtime.stalled = []
-        close(runtime.captures, of: runtime)
+        let apps = runtimes(of: source).filter(\.isApp)
+        guard !apps.isEmpty else { return }
+        for runtime in apps {
+            proven.remove(runtime.id)
+            runtime.retry.reset()
+            runtime.stallRetry.reset()
+            runtime.stalled = []
+            close(runtime.captures, of: runtime)
+        }
         reconcile()
     }
 
@@ -121,7 +130,7 @@ package final class MixerEngine {
         }
         // Each route chooses its delay from the sizes in use when it starts again, so let the new ones settle in.
         if !routes.isEmpty { backend.wait(0.1) }
-        connect(isMixing ? plan : RoutePlan())
+        connect(resolved)
     }
 
     /// Watch over open routes. Call every `tickInterval`.
@@ -193,13 +202,15 @@ private extension MixerEngine {
     func reconcile() {
         let now = backend.now
         reconciledAt = now
-        let wanted = isMixing ? plan : RoutePlan()
-        restrict(to: wanted)
+        resolved = isMixing ? plan.replacingDesktop(with: desktop) : RoutePlan()
+        restrict(to: resolved)
         observeCaptures(now: now)
         let trustsAnApp = !proven.isEmpty || sources.values.contains { runtime in
             runtime.isApp && runtime.captures.contains { $0.isLive || $0.heardAt != nil }
         }
         if isMixing, trustsAnApp, backend.captureAllowed == false { releaseApps() }
+        let hasDesktop = isMixing && plan.desktopID != nil
+        if backend.watchesProcesses != hasDesktop { backend.watchesProcesses = hasDesktop }
         let processes = isMixing ? backend.processes : []
         var byApp: [String: [AudioProcess]] = [:]
         var processApp: [AudioObjectID: String] = [:]
@@ -209,6 +220,13 @@ private extension MixerEngine {
             byApp[process.app.bundleID, default: []].append(process)
             processApp[process.id] = process.app.bundleID
         }
+        if hasDesktop {
+            desktop = desktopApps(byApp, processApp: processApp)
+            resolved = plan.replacingDesktop(with: desktop)
+            // Some may have started listening to where they are being sent.
+            restrict(to: resolved)
+        }
+        let wanted = resolved
         let useful = usefulDestinations(in: wanted, apps: byApp)
         close(notIn: wanted, useful: useful, processApp: processApp, now: now)
         openOutputs(useful, now: now)
@@ -226,9 +244,9 @@ private extension MixerEngine {
         }
         status.outputs = outputStates
         var sourceStates: [String: EngineStatus.SourceState] = [:]
-        sourceStates.reserveCapacity(wanted.sources.count)
-        for source in wanted.sources {
-            sourceStates[source.id] = sources[source.id]?.state ?? .idle
+        sourceStates.reserveCapacity(plan.sources.count)
+        for source in isMixing ? plan.sources : [] {
+            sourceStates[source.id] = source.kind == .desktop ? desktopState : sources[source.id]?.state ?? .idle
         }
         status.sources = sourceStates
     }
@@ -249,6 +267,7 @@ private extension MixerEngine {
         for source in wanted.sources {
             let available = switch source.kind {
             case let .app(bundleID, _): apps[bundleID] != nil
+            case .desktop: false
             case let .input(uid, _, _): backend.microphoneAllowed && backend.isConnected(input: uid)
             }
             if available { present.insert(source.id) }

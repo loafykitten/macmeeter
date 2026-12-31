@@ -19,11 +19,26 @@ package final class RouteLevels: Sendable {
     private struct Limits {
         let kinds: [String: RoutePlan.Kind]
         let levels: [RoutePlan.Destination: [String: Float]]
+        let excluded: [RoutePlan.Destination: Set<String>]
+        let desktopID: String?
+
+        init(_ plan: RoutePlan) {
+            kinds = Dictionary(uniqueKeysWithValues: plan.sources.map { ($0.id, $0.kind) })
+            levels = Dictionary(uniqueKeysWithValues: plan.outputs.map { ($0.destination, $0.levels) })
+            excluded = Dictionary(uniqueKeysWithValues: plan.outputs.map { ($0.destination, $0.excluded) })
+            desktopID = plan.desktopID
+        }
 
         func limit(_ route: Route) -> Float {
-            // The same source can stand for another channel or device now.
-            guard kinds[route.source] == route.kind else { return 0 }
-            return levels[route.destination]?[route.source] ?? 0
+            let levels = levels[route.destination] ?? [:]
+            if let kind = kinds[route.source] {
+                // The same source can stand for another channel or device now.
+                return kind.isSameSource(as: route.kind) ? levels[route.source] ?? 0 : 0
+            }
+            // An app without a source of its own is part of the desktop, if there is one.
+            guard let desktopID, case .app = route.kind,
+                  excluded[route.destination]?.contains(route.source) != true else { return 0 }
+            return levels[desktopID] ?? 0
         }
     }
 
@@ -32,10 +47,7 @@ package final class RouteLevels: Sendable {
     /// Hold every route to what this plan allows, from now on. Any thread, and it never waits for the engine. Only
     /// for plans without a `problem`.
     package func limit(to plan: RoutePlan) {
-        let limits = Limits(
-            kinds: Dictionary(uniqueKeysWithValues: plan.sources.map { ($0.id, $0.kind) }),
-            levels: Dictionary(uniqueKeysWithValues: plan.outputs.map { ($0.destination, $0.levels) })
-        )
+        let limits = Limits(plan)
         state.withLock { state in
             state.limits = limits
             for route in state.routes.values {

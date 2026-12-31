@@ -68,7 +68,7 @@ func list() {
         print("\(uid)\t\(name)\t\((try? device.nominalSampleRate) ?? 0) Hz")
     }
     print("\nApps")
-    for process in ProcessDirectory().read().sorted(by: { $0.app.name < $1.app.name }) {
+    for process in ProcessDirectory().read().filter(\.app.isApp).sorted(by: { $0.app.name < $1.app.name }) {
         print("\(process.app.bundleID)\t\(process.app.name)\(process.isPlaying ? "\tplaying" : "")")
     }
 }

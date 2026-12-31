@@ -6,6 +6,9 @@ import MixerKernel
 package protocol AudioBackend: AnyObject {
     /// Called on the engine's queue when an open device has changed and needs another look.
     var onChange: () -> Void { get set }
+    /// Called on the engine's queue when a process starts or stops playing or recording. Only while `watchesProcesses`.
+    var onProcessChange: () -> Void { get set }
+    var watchesProcesses: Bool { get set }
     /// Frames per callback. Smaller is quicker to be heard and costs more CPU. Other apps keep their own size.
     var bufferFrames: Int { get set }
     /// False while the installed driver isn't the one this version works with.
@@ -17,6 +20,8 @@ package protocol AudioBackend: AnyObject {
     var microphoneAllowed: Bool { get }
     /// Whether macOS lets MacMeeter capture other apps, or nil if it won't say.
     var captureAllowed: Bool? { get }
+    /// Processes that are recording from an endpoint's microphone right now, or that may be.
+    func listeners(to endpoint: String) -> Set<AudioObjectID>
     func isConnected(_ destination: RoutePlan.Destination) -> Bool
     func isConnected(input uid: String) -> Bool
 
@@ -50,11 +55,16 @@ package struct AppIdentity: Hashable {
     package let bundleID: String
     package let name: String
     package let url: URL?
+    /// False for a part of macOS or a tool that belongs to no app, such as whatever plays alert sounds. Only the
+    /// desktop
+    /// has those.
+    package let isApp: Bool
 
-    package init(bundleID: String, name: String, url: URL?) {
+    package init(bundleID: String, name: String, url: URL?, isApp: Bool = true) {
         self.bundleID = bundleID
         self.name = name
         self.url = url
+        self.isApp = isApp
     }
 }
 

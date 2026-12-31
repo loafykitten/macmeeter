@@ -25,18 +25,23 @@ final class SimulatedMac: AudioBackend {
         let identity: AppIdentity
         var signal: (Double, Int) -> Float
         var isPlaying = true
+        /// The endpoint it records from.
+        var listensTo: String?
 
-        init(_ bundleID: String, copy: String = "", signal: @escaping (Double, Int) -> Float) {
+        init(_ bundleID: String, copy: String = "", isApp: Bool = true, signal: @escaping (Double, Int) -> Float) {
             identity = AppIdentity(
                 bundleID: bundleID,
                 name: bundleID,
-                url: URL(filePath: "/Applications\(copy)/\(bundleID).app")
+                url: URL(filePath: "/Applications\(copy)/\(bundleID).app"),
+                isApp: isApp
             )
             self.signal = signal
         }
     }
 
     var onChange: () -> Void = {}
+    var onProcessChange: () -> Void = {}
+    var watchesProcesses = false
     var bufferFrames = 512
     var canUseEndpoints = true
     let simulation = Simulation()
@@ -85,6 +90,10 @@ final class SimulatedMac: AudioBackend {
 
     func forgetProcesses() {
         log.append("forget processes")
+    }
+
+    func listeners(to endpoint: String) -> Set<AudioObjectID> {
+        Set(apps.filter { $0.value.listensTo == endpoint }.keys)
     }
 
     var now: Double {

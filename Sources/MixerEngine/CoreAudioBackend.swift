@@ -7,12 +7,23 @@ import VirtualAudioDriver
 /// Opens real devices and taps. Used only from the queue it is given.
 package final class CoreAudioBackend: AudioBackend {
     package var onChange: () -> Void = {}
+    package var onProcessChange: () -> Void = {}
+    package var watchesProcesses = false {
+        didSet { processWatch = watchesProcesses ? ProcessWatch(queue) { [weak self] in
+            self?.onProcessChange()
+        } : nil }
+    }
+
     package var bufferFrames = 256
+    /// Which apps exist as far as the engine knows. The live test hides everyone else's from it, because the desktop
+    /// would take them all.
+    package var includes: (AppIdentity) -> Bool = { _ in true }
     package var canUseEndpoints = true
 
     private let queue: DispatchQueue
     private let system = AudioHardwareSystem.shared
     private let directory = ProcessDirectory()
+    private var processWatch: ProcessWatch?
     private var permission: Bool?
     private var permissionReadAt = -Double.infinity
 
@@ -29,11 +40,20 @@ package final class CoreAudioBackend: AudioBackend {
     }
 
     package var processes: [AudioProcess] {
-        directory.read()
+        let processes = directory.read().filter { includes($0.app) }
+        processWatch?.follow(processes)
+        return processes
     }
 
     package func forgetProcesses() {
         directory.forget()
+        processWatch?.follow([])
+    }
+
+    package func listeners(to endpoint: String) -> Set<AudioObjectID> {
+        guard let microphone = try? system.device(forUID: VirtualAudio.microphoneUID(endpoint)),
+              (try? microphone.isRunningInAProcess) != false else { return [] }
+        return ProcessDirectory.recorders(of: microphone)
     }
 
     package var microphoneAllowed: Bool {
@@ -277,9 +297,9 @@ package final class CoreAudioBackend: AudioBackend {
             return (rank, device)
         }.sorted { $0.rank < $1.rank }.map(\.device)
     }
+}
 
-    // MARK: Helpers
-
+extension CoreAudioBackend {
     /// Find a channel, counted across all of a device's streams, in its buffer list.
     static func locate(_ channel: Int, in layout: [Int]) -> mm_channel? {
         guard channel >= 0 else { return nil }

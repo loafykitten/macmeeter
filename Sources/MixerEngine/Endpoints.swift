@@ -51,11 +51,14 @@ package enum VirtualAudio {
         "\(MM_FEED_UID_PREFIX)\(getuid()).\(id)"
     }
 
+    /// The device other apps can choose.
+    static func microphoneUID(_ id: String) -> String {
+        "\(MM_MICROPHONE_UID_PREFIX)\(getuid()).\(id)"
+    }
+
     /// Whether any app is recording from this endpoint.
     package static func isInUse(_ id: String) -> Bool {
-        guard let device = try? AudioHardwareSystem.shared
-            .device(forUID: "\(MM_MICROPHONE_UID_PREFIX)\(getuid()).\(id)")
-        else { return false }
+        guard let device = try? AudioHardwareSystem.shared.device(forUID: microphoneUID(id)) else { return false }
         return (try? device.isRunning) == true || (try? device.isRunningInAProcess) == true
     }
 

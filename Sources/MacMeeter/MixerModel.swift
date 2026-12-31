@@ -289,7 +289,8 @@ final class MixerModel {
         Task {
             // Asking about every audio process can take a few milliseconds, so keep it off the main thread.
             let audible = await Task.detached {
-                ProcessDirectory().read().map { AppInfo(bundleID: $0.app.bundleID, name: $0.app.name) }
+                ProcessDirectory().read().filter(\.app.isApp)
+                    .map { AppInfo(bundleID: $0.app.bundleID, name: $0.app.name) }
             }.value
             var seen: Set<String> = []
             runningApps = (regular + audible).filter { seen.insert($0.bundleID).inserted }

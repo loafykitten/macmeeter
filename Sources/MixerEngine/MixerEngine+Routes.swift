@@ -106,8 +106,8 @@ extension MixerEngine {
 
     func publishMeters(_ wanted: RoutePlan) {
         var captures: [String: [OpaquePointer]] = [:]
-        for source in wanted.sources {
-            captures[source.id] = sources[source.id]?.captures.map(\.unit.capture)
+        for source in wanted.sources.isEmpty ? [] : plan.sources {
+            captures[source.id] = runtimes(of: source.id).flatMap(\.captures).map(\.unit.capture)
         }
         var mixers: [String: OpaquePointer] = [:]
         for output in wanted.outputs {

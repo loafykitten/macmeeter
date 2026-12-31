@@ -8,8 +8,23 @@ package struct RoutePlan: Equatable {
     package enum Kind: Equatable {
         /// `everyCopy` allows for several installed copies of one app being open at once.
         case app(bundleID: String, everyCopy: Bool)
+        /// Every app without a source of its own, and the system's sounds. See `DesktopApps`.
+        case desktop
         /// `layout` is what all of the device's channels were called when these were picked.
         case input(uid: String, channels: InputChannels, layout: [String])
+
+        /// Whether what was captured for one can be used for the other. How many copies of an app may be open changes
+        /// nothing about the ones that are.
+        func isSameSource(as other: Self) -> Bool {
+            if case let .app(bundleID, _) = self, case .app(bundleID, _) = other { return true }
+            return self == other
+        }
+    }
+
+    /// What an app's source has to be called in a plan with a desktop. The desktop's apps go by the same names, so one
+    /// that is given a source of its own, or loses it, plays on without a break.
+    package static func appID(_ bundleID: String) -> String {
+        "app:" + bundleID
     }
 
     package struct Source: Equatable {
@@ -86,6 +101,7 @@ package struct RoutePlan: Equatable {
         for source in sources where !sourceIDs.insert(source.id).inserted {
             return "The same source is listed twice."
         }
+        if sources.count(where: { $0.kind == .desktop }) > 1 { return "Desktop audio is listed twice." }
         var outputIDs = Set<String>(minimumCapacity: outputs.count)
         var destinations = Set<Destination>(minimumCapacity: outputs.count)
         var physical = 0

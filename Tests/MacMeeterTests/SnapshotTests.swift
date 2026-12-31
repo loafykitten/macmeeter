@@ -40,6 +40,15 @@ func drawsSnapshots() async throws {
         try await draw(busy, report, width: 1300, to: folder.appending(path: "problems-\(suffix).png"), dark: dark)
     }
     try await draw(.demo(hardware: .fixture), nil, width: 880, to: folder.appending(path: "narrow.png"), dark: true)
+    var desktop = Profiles(hardware: .fixture)
+    desktop.mix.add(.chat)
+    desktop.mix.addDesktop()
+    desktop.mix.setEnabled(true, .desktop, .virtualMic)
+    var report = LiveEngine.Report()
+    report.driver = .ready
+    report.status.isMixing = true
+    report.status.sources = [Source.chat.rawValue: .running, Source.desktop.rawValue: .running]
+    try await draw(desktop, report, width: 1040, to: folder.appending(path: "desktop.png"), dark: true)
     try await draw(
         Profiles(hardware: Hardware(outputs: [.speakers])),
         nil,

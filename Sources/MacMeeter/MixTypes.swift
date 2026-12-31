@@ -32,11 +32,14 @@ enum Bus: Hashable, Codable, Identifiable {
 struct Source: RawRepresentable, Hashable, Identifiable, Codable {
     let rawValue: String
 
-    private static let appPrefix = "app:"
+    private static let appPrefix = RoutePlan.appID("")
     private static let inputPrefix = "input:"
 
+    /// Every app that isn't a source itself, and the system's sounds.
+    static let desktop = Self(rawValue: "desktop")
+
     static func app(_ bundleID: String) -> Self {
-        Self(rawValue: appPrefix + bundleID)
+        Self(rawValue: RoutePlan.appID(bundleID))
     }
 
     static func input(_ device: Device) -> Self {
