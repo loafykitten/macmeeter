@@ -1,6 +1,6 @@
 # MacMeeter plan
 
-**Status, 30 December 2026:** all five sections are built and tested on simulated devices. The engine has also run for an hour each on real devices with captured apps and with a real input. The driver has not been installed yet. What remains needs real devices, an administrator password or a paid Apple Developer account, and is listed under each section.
+**Status, 31 December 2026:** all five sections are built and tested on simulated devices. The engine has also run for an hour each on real devices with captured apps and with a real input. The driver is installed on one Mac and works there. Releases are unsigned. What remains needs everyday use, other Macs or a paid Apple Developer account, and is listed under each section.
 
 The order changed. The plan began with a live two-app test, but the Mac's audio was in use, so the engine was chosen by design and tested on simulated clocks first. [How the engine works](ENGINE.md) records the reasoning. The live test can still overturn it.
 
@@ -62,7 +62,8 @@ The order changed. The plan began with a live two-app test, but the Mac's audio 
 - [x] Endpoints outlive renames and profile switches, and can be shared between profiles.
 - [x] Exclusions are enforced in the plan and again in the engine.
 - [x] Installer and remover packages.
-- [ ] **Live, with an administrator password:** install it and work through the virtual microphone part of the checklist. Installing interrupts all sound for a moment.
+- [x] **Live:** the installed driver with test apps, several readers, and a mixer that is killed.
+- [ ] **Live:** the rest of the virtual microphone part of the checklist.
 
 The step that used another loopback driver was dropped. MacMeeter's own driver can be tested in process, so it added nothing.
 

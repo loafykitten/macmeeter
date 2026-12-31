@@ -169,6 +169,25 @@ import Testing
     }
 }
 
+/// Without a desktop nobody watches who records, so what was known before counts for nothing.
+@Test func oldNewsAboutRecordingIsForgotten() {
+    let rig = Rig()
+    func plan(_ sources: [RoutePlan.Source]) -> RoutePlan {
+        RoutePlan(sources: sources, outputs: [output(desk, [sources[0].id: 1]), output(stream, [sources[0].id: 1])])
+    }
+    rig.engine.apply(plan([desktop]))
+    rig.run(3)
+    rig.engine.levels.limit(to: plan([ownApp("chat")]))
+    rig.engine.apply(plan([ownApp("chat")]))
+    rig.run(2)
+    rig.mac.record(20, from: "stream")
+    rig.engine.levels.limit(to: plan([desktop]))
+    rig.mac.wait(0.1)
+    rig.mac.forget()
+    rig.mac.wait(1.2)
+    #expect(rig.level(stream, 1500) < 0.0001 && rig.hears(desk, 1500, at: 0.5))
+}
+
 /// If it isn't certain who is recording, the desktop stays out, and the window says so.
 @Test func desktopWaitsUntilItIsCertainWhoIsRecording() {
     let rig = Rig()
@@ -197,6 +216,12 @@ import Testing
     rig.mac.saysWhoListens = false
     rig.engine.somethingChanged()
     #expect(isHeldBack())
+    // With nothing else to play, it says so all the same.
+    rig.engine.apply(RoutePlan(sources: [desktop], outputs: [output(stream, ["desktop": 1])]))
+    guard case .partial = rig.engine.status.outputs["\(stream)"] else {
+        Issue.record("\(String(describing: rig.engine.status.outputs))")
+        return
+    }
 }
 
 @Test func desktopTellsWhenAnAppCannotBeCaptured() {

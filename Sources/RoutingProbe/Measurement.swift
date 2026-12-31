@@ -23,7 +23,7 @@ struct Reading {
     }
 }
 
-/// Hears exactly what chosen processes play on one device, and nothing from anyone else.
+/// Hears exactly what chosen processes play on one device, and nothing from anyone else, or what one input brings.
 final class Listener {
     let uid: String
     private let unit: CaptureUnit
@@ -34,9 +34,14 @@ final class Listener {
 
     private let fit: ToneFit
 
-    init(backend: CoreAudioBackend, processes: Set<AudioObjectID>, uid: String, frequencies: [Double]) throws {
+    convenience init(backend: CoreAudioBackend, processes: Set<AudioObjectID>, uid: String,
+                     frequencies: [Double]) throws {
+        try self.init(backend.openTap(on: processes, playingOn: uid), uid: uid, frequencies: frequencies)
+    }
+
+    init(_ unit: CaptureUnit, uid: String, frequencies: [Double]) {
         self.uid = uid
-        unit = try backend.openTap(on: processes, playingOn: uid)
+        self.unit = unit
         rate = mm_capture_sample_rate(unit.capture)
         // An eighth of a second, or less at the highest rates, where the history doesn't reach as far back.
         fit = ToneFit(frequencies, frames: min(Int(rate / 8), 12000), rate: rate)
@@ -165,11 +170,15 @@ final class ToneApp {
 
     /// Start through Launch Services, as a person would.
     func launch() async throws {
+        pid = try await Self.open(url, ["--frequency", "\(frequency)", "--level", "\(level)"])
+    }
+
+    static func open(_ url: URL, _ arguments: [String]) async throws -> pid_t {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.createsNewApplicationInstance = true
-        configuration.arguments = ["--frequency", "\(frequency)", "--level", "\(level)"]
-        pid = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration).processIdentifier
+        configuration.arguments = arguments
+        return try await NSWorkspace.shared.openApplication(at: url, configuration: configuration).processIdentifier
     }
 
     func pause() {

@@ -60,7 +60,8 @@ macOS can also tap everything but a list of processes, and other mixers have you
 | --- | --- |
 | An app is captured once it first plays, and then until it quits. | A Mac lists 30 to 60 processes that could play something. Most never do. |
 | macOS says when a process starts to play or record. | Waiting for the next look, once a second, would leave the first sound outside the mix for longer. |
-| An app is never sent to a microphone while it records from it. | On a call, people would hear themselves. It starts within moments of the app opening the microphone, not before. |
+| An app is never sent to a microphone while it records from it. | On a call, people would hear themselves. It is turned down as soon as macOS says that the app has changed, without waiting for the engine. |
+| Nothing goes from the desktop to a microphone unless it is certain who is recording from it. | Any app could be. The window says when that is why something is missing. |
 | An app that is given a row of its own plays on without a break. | Its source has the same name either way, so its tap and routes are kept. |
 | An app excluded from an output stays excluded without a row. | The exclusion is by app. |
 | Processes that belong to no app count too, such as the one that plays alert sounds. | They are part of what the Mac plays. If it isn’t clear that one belongs to no app, it plays as usual. |
@@ -138,6 +139,16 @@ On an M2 Max with macOS 27.3. The reports are in [docs/measurements](measurement
 | Every app, and an alert sound | In the mix, at the desktop’s level |
 | Giving one app its own row, and taking it away | Not one bad sample, for that app or the others |
 
+**[The installed driver](measurements/2026-12-31-microphone.md)**, without a certificate, as in a release:
+
+| | Result |
+| --- | --- |
+| Installing it | Sound stopped for about two seconds |
+| Two microphones, and two processes on one of them | Each heard exactly what was sent, without a gap for a minute |
+| An app in the desktop starts to record from a microphone | Out of its mix before the next measurement, an eighth of a second later |
+| Killing the mixer | Silence at once, and no loop |
+| Starting it again | Back, without choosing the microphone again |
+
 **[One stereo USB input](measurements/2026-12-30-devices-hour.md)** to a USB interface, the built-in speakers and a display for an hour:
 
 | | Result |
@@ -156,4 +167,4 @@ Work through the [hardware checklist](HARDWARE_CHECKLIST.md). Until then, treat 
 - Taps on everyday apps. The captured ones were made for the test.
 - Latency from end to end. The devices add their own to the mixer's share above.
 - Unplugging, sleep, and other Macs and devices.
-- Whether the installed driver works in the audio server's sandbox. In particular, it has to be told which process is asking, and to be able to look up whose that is. Otherwise no app can use the microphone, and the driver logs why.
+- Virtual microphones in everyday call and recording apps, for longer than a minute, and with two people logged in.

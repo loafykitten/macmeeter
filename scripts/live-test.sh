@@ -5,6 +5,8 @@
 #   scripts/live-test.sh run --first UID --second UID [--minutes 60]
 #       --loopback  also check what the interface really plays; its tones can be heard faintly
 #   scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' [--minutes 60]
+#   scripts/live-test.sh microphone [--minutes 60]
+#       tests the installed driver; quit MacMeeter first
 #
 # This uses your real outputs. The tones are 110 dB down, far too quiet to hear, and only the test's own sound is
 # captured. macOS asks for permission the first time, and `run` waits until someone answers. Reports go to
@@ -27,6 +29,16 @@ bundle() {
 }
 bundle RoutingProbe RoutingProbe
 for tone in ToneOne ToneTwo ToneThree; do bundle "$tone" ToneSource; done
+if [[ "${1-list}" == microphone ]]; then
+    ! pgrep -xq MacMeeter || { echo "Quit MacMeeter first. Only one mixer can feed the microphones." >&2; exit 1; }
+    # The driver takes sound only from MacMeeter, so one test app goes by its name for a while.
+    bundle Feeder RoutingProbe
+    feeder="$out/Feeder.app"
+    plutil -replace CFBundleIdentifier -string io.github.loafykitten.MacMeeter "$feeder/Contents/Info.plist"
+    codesign --force --sign "${identity:--}" "$feeder" 2>/dev/null
+    register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    trap '"$register" -u "$feeder"; rm -rf "$feeder"' EXIT
+fi
 
 if [[ "${1-list}" == list ]]; then
     exec "$out/RoutingProbe.app/Contents/MacOS/RoutingProbe" list

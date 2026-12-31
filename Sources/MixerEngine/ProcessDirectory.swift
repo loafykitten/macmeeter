@@ -93,11 +93,11 @@ package final class ProcessDirectory {
         guard let processes = processObjectIDs() else { return nil }
         let uid = try? device.uid
         return Set(processes.filter { process in
-            guard flag(kAudioProcessPropertyIsRunningInput, of: process) != false else { return false }
+            let isRecording = flag(kAudioProcessPropertyIsRunningInput, of: process), pid = pid(of: process)
+            guard isRecording != false, pid != getpid() else { return false }
             let address = PropertyAddress(kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput)
-            // One that has quit can't say either, but isn't recording. Nor is MacMeeter.
-            guard let pid = pid(of: process), pid != getpid() else { return false }
-            guard let inputs = objectIDs(address, of: process) else { return true }
+            // One that has quit says nothing at all.
+            guard let inputs = objectIDs(address, of: process) else { return isRecording == true || pid != nil }
             return inputs.contains { input in
                 if input == device.id { return true }
                 guard let transport = try? AudioHardwareDevice(id: input).transportType else { return true }

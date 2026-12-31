@@ -116,6 +116,25 @@ case "devices":
         print("Stopped: \(error.localizedDescription)")
         exit(2)
     }
+case "hear":
+    guard let uid = option("--uid") else { exit(64) }
+    do { try await MicrophoneTest.hear(uid) } catch { exit(2) }
+case "feed":
+    await MicrophoneTest.feed()
+case "microphone":
+    guard let file = option("--report") else {
+        print("microphone needs --report")
+        exit(64)
+    }
+    do {
+        let failures = try await MicrophoneTest().run(minutes: Double(option("--minutes") ?? "1") ?? 1,
+                                                      to: URL(filePath: file))
+        exit(failures == 0 ? 0 : 1)
+    } catch {
+        tones.forEach { $0.quit() }
+        print("Stopped: \(error.localizedDescription)")
+        exit(2)
+    }
 default:
-    print("Use list, run, devices or hold. scripts/live-test.sh explains.")
+    print("Use list, run, devices, microphone or hold. scripts/live-test.sh explains.")
 }

@@ -24,13 +24,14 @@ else
 fi
 export SIGN_IDENTITY INSTALLER_IDENTITY
 
+commit="$(git rev-parse HEAD)"
 version="$(plutil -extract CFBundleShortVersionString raw assets/Info.plist)"
 notes="docs/releases/$version.md"
 [[ -z "$(git status --porcelain)" ]] || fail "Commit or stash your changes first."
 if [[ "${1-}" == --publish ]]; then
     [[ -f "$notes" ]] || fail "Write $notes first."
     git fetch --quiet --tags origin main
-    [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] || fail "Release what is on GitHub's main branch."
+    [[ "$commit" == "$(git rev-parse origin/main)" ]] || fail "Release what is on GitHub's main branch."
     ! git rev-parse --quiet --verify "refs/tags/v$version" >/dev/null || fail "v$version is out already."
 fi
 
@@ -79,5 +80,6 @@ fi
 
 (cd "$out" && shasum -a 256 "$(basename "$archive")" | tee "$archive.sha256")
 [[ "${1-}" == --publish ]] || exit 0
-gh release create "v$version" "$archive" "$archive.sha256" --target "$(git rev-parse HEAD)" \
+[[ "$(git rev-parse HEAD)" == "$commit" && -z "$(git status --porcelain)" ]] || fail "The code changed during the build."
+gh release create "v$version" "$archive" "$archive.sha256" --target "$commit" \
     --title "MacMeeter $version" --notes-file "$notes"

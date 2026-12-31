@@ -19,6 +19,12 @@ Add `--loopback` if the default output is an interface that offers its own playb
 scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' --minutes 60
 ```
 
+`microphone` tests the installed driver. Quit MacMeeter first, because only one mixer can feed the microphones. It checks two microphones, two processes on one of them, that an app in the desktop isn't sent to a microphone it records from, and a mixer that is killed and comes back.
+
+```sh
+scripts/live-test.sh microphone --minutes 60
+```
+
 ## Routing
 
 - [x] The hour-long live test passes on two outputs with separate clocks.
@@ -56,8 +62,11 @@ scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' --minutes 60
 
 ## Virtual microphones
 
-- [ ] Install, upgrade and remove the driver. Note how long sound is interrupted.
-- [ ] Pick the microphone in two apps at once, and two endpoints in two apps.
+- [x] Install the driver. Sound was interrupted for about two seconds.
+- [ ] Install it with MacMeeter open. **Set up…** goes away by itself.
+- [ ] Upgrade and remove it.
+- [x] The `microphone` test passes for a minute.
+- [ ] Pick the microphone in two everyday apps at once, and two endpoints in two apps.
 - [ ] A call gets the microphone and music without its own return. A second mix includes the return.
 - [ ] Switch profiles, rename and remove an endpoint while apps are recording.
 - [ ] Force quit MacMeeter while an app records. It hears silence, not a loop.

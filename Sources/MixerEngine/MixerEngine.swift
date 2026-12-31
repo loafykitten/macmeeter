@@ -17,7 +17,7 @@ package final class MixerEngine {
     /// the second.
     var plan = RoutePlan()
     var resolved = RoutePlan()
-    private(set) var desktop = DesktopApps()
+    var desktop = DesktopApps()
     var isMixing = false
     var sources: [String: SourceRuntime] = [:]
     var outputs: [RoutePlan.Destination: OutputRuntime] = [:]
@@ -210,7 +210,7 @@ private extension MixerEngine {
         }
         if isMixing, trustsAnApp, backend.captureAllowed == false { releaseApps() }
         let hasDesktop = isMixing && plan.desktopID != nil
-        if backend.watchesProcesses != hasDesktop { backend.watchesProcesses = hasDesktop }
+        if backend.watchesProcesses != hasDesktop { watchDesktop(hasDesktop) }
         let processes = isMixing ? backend.processes : []
         var byApp: [String: [AudioProcess]] = [:]
         var processApp: [AudioObjectID: String] = [:]

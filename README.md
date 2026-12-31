@@ -13,7 +13,7 @@ A mixer for the apps and microphones on your Mac. Give each one its own volume i
 Only what you add is affected. Everything else plays as usual, and your default devices never change. Nothing is recorded or leaves your Mac.
 
 > [!IMPORTANT]
-> The mixer is complete. It has mixed captured apps and a real input for an hour each [without an interruption](docs/ENGINE.md#measured-on-real-devices). The virtual microphone driver has only been tested in simulation, and there is no notarized release yet. See [what is left](docs/MACMEETER_PLAN.md).
+> MacMeeter is new. It has been [measured on one Mac](docs/ENGINE.md#measured-on-real-devices): an hour of captured apps, an hour of a real input, and the virtual microphones for a minute, without an interruption. Other Macs and many everyday apps haven’t been tried. See [what is left](docs/MACMEETER_PLAN.md).
 
 ## Install it
 

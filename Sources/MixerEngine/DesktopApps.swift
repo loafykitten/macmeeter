@@ -47,6 +47,15 @@ extension RoutePlan {
 }
 
 extension MixerEngine {
+    /// Hear at once of apps that start to play or record, or stop hearing of it. While nobody watches, any app may
+    /// start
+    /// to record, so what was known counts for nothing.
+    func watchDesktop(_ isWatched: Bool) {
+        backend.watchesProcesses = isWatched
+        desktop = DesktopApps()
+        levels.setListeners([:], processes: [:], from: levels.startLooking())
+    }
+
     /// Apps the desktop stands for. One counts from when it first plays until it quits. If it has been heard, it counts
     /// again as soon as it is back, so it is muted before it makes a sound.
     func desktopApps(_ byApp: [String: [AudioProcess]], processApp: [AudioObjectID: String]) -> DesktopApps {
@@ -72,8 +81,8 @@ extension MixerEngine {
 
     /// Whether a destination should carry the desktop but doesn't, because it isn't certain who is recording from it.
     func isDesktopHeldBack(from destination: RoutePlan.Destination) -> Bool {
-        guard case let .endpoint(id) = destination, let desktopID = plan.desktopID, desktop.listeners[id] == nil
-        else { return false }
+        guard case let .endpoint(id) = destination, let desktopID = plan.desktopID, !desktop.apps.isEmpty,
+              desktop.listeners[id] == nil else { return false }
         return plan.outputs.contains { output in
             output.destination == destination && output.sends.contains { $0.source == desktopID }
         }

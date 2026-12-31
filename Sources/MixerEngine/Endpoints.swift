@@ -32,12 +32,21 @@ package enum VirtualAudio {
         return version as String == MM_DRIVER_VERSION ? .ready : .outdated(installed: version as String)
     }
 
+    /// This user's endpoints as they are now, or nil if the driver won't say.
+    package static var published: [Endpoint]? {
+        let current: CFArray? = plugIn.flatMap { read($0, kMacMeeterPropertyEndpoints) }
+        return (current as? [[String: String]])?.compactMap { entry in
+            guard let id = entry[MM_ENDPOINT_ID_KEY], let name = entry[MM_ENDPOINT_NAME_KEY] else { return nil }
+            return Endpoint(id: id, name: name)
+        }
+    }
+
     /// Publish exactly these endpoints for this user. Does nothing if they are already there.
     package static func publish(_ endpoints: [Endpoint]) throws {
         guard let plugIn else { return }
-        let wanted = endpoints.prefix(limit).map { [MM_ENDPOINT_ID_KEY: $0.id, MM_ENDPOINT_NAME_KEY: $0.name] }
-        let current: CFArray? = read(plugIn, kMacMeeterPropertyEndpoints)
-        if let current = current as? [[String: String]], current == wanted { return }
+        let endpoints = Array(endpoints.prefix(limit))
+        if published == endpoints { return }
+        let wanted = endpoints.map { [MM_ENDPOINT_ID_KEY: $0.id, MM_ENDPOINT_NAME_KEY: $0.name] }
         var address = PropertyAddress(kMacMeeterPropertyEndpoints)
         var value = wanted as CFArray
         let status = withUnsafePointer(to: &value) {
@@ -47,12 +56,12 @@ package enum VirtualAudio {
     }
 
     /// The hidden device that feeds an endpoint. Each user has their own.
-    static func feedUID(_ id: String) -> String {
+    package static func feedUID(_ id: String) -> String {
         "\(MM_FEED_UID_PREFIX)\(getuid()).\(id)"
     }
 
     /// The device other apps can choose.
-    static func microphoneUID(_ id: String) -> String {
+    package static func microphoneUID(_ id: String) -> String {
         "\(MM_MICROPHONE_UID_PREFIX)\(getuid()).\(id)"
     }
 
