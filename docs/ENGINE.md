@@ -47,6 +47,25 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 - **Old sound is never replayed.** A send never goes back past what it has played, and one that ran dry skips to what comes after the pause. A reader that was held up drops the block if the history changed underneath it. After an output stopped for a while, as when the Mac sleeps, it starts again from silence with only what is captured from then on.
 - **The driver never calls the audio server from inside a property setter.** Doing so can hang all audio on the Mac. See [BlackHole issue 910](https://github.com/ExistentialAudio/BlackHole/issues/910).
 
+## Desktop audio
+
+The desktop is one row in the mixer, but not one capture. The engine replaces it in the plan with an ordinary source for each app that has none of its own, at the desktop’s levels: see [DesktopApps](../Sources/MixerEngine/DesktopApps.swift). So every rule above holds for each of those apps.
+
+macOS can also tap everything but a list of processes, and other mixers have you play into a virtual output device. Neither was used:
+
+- A tap of everything can’t be told that a new helper belongs to an app that is kept out of a mix. For a moment that app would be heard there.
+- With an output device, sound stops when the mixer does, apps that choose their own output are missed, and the volume keys stop working.
+
+| Behaviour | Reason |
+| --- | --- |
+| An app is captured once it first plays, and then until it quits. | A Mac lists 30 to 60 processes that could play something. Most never do. |
+| macOS says when a process starts to play or record. | Waiting for the next look, once a second, would leave the first sound outside the mix for longer. |
+| An app is never sent to a microphone while it records from it. | On a call, people would hear themselves. It starts within moments of the app opening the microphone, not before. |
+| An app that is given a row of its own plays on without a break. | Its source has the same name either way, so its tap and routes are kept. |
+| An app excluded from an output stays excluded without a row. | The exclusion is by app. |
+| Processes that belong to no app count too, such as the one that plays alert sounds. | They are part of what the Mac plays. If it isn’t clear that one belongs to no app, it plays as usual. |
+| VoiceOver is left alone, by its name. Not tried yet. | Muting it could leave someone unable to unmute it. |
+
 ## Things macOS does that shaped this
 
 | Behaviour | Response |
@@ -111,6 +130,13 @@ On an M2 Max with macOS 27.3. The reports are in [docs/measurements](measurement
 | Delay in the mixer, on Balanced | 20 to 21 ms |
 | Quitting and force quitting | Both apps went back to playing normally |
 | CPU, with the measuring | 1.3% of one core |
+
+**[Desktop audio](measurements/2026-12-31-desktop.md)** with the three test apps, on the USB interface:
+
+| | Result |
+| --- | --- |
+| Every app, and an alert sound | In the mix, at the desktop’s level |
+| Giving one app its own row, and taking it away | Not one bad sample, for that app or the others |
 
 **[One stereo USB input](measurements/2026-12-30-devices-hour.md)** to a USB interface, the built-in speakers and a display for an hour:
 

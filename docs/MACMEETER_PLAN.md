@@ -19,10 +19,10 @@ The order changed. The plan began with a live two-app test, but the Mac's audio 
 
 ## Scope of the first release
 
-- Manage only apps the user adds. A send controls that app’s volume in one destination. The row mute affects all its sends. Other apps keep their normal playback.
+- Manage only what the user adds: single apps, or Desktop audio for all the others together. A send controls that source’s volume in one destination. The row mute affects all its sends. Anything not added keeps its normal playback.
 - Up to three physical outputs per profile, any number of physical inputs, and named virtual mixes that other apps can pick as microphones.
 - Profiles that can be created, duplicated, switched, renamed and deleted, and save by themselves.
-- No recording, effects, per-tab controls or automatic routing of every app.
+- No recording, effects or per-tab controls.
 
 ## 1. Playback control
 
@@ -41,6 +41,7 @@ The order changed. The plan began with a live two-app test, but the Mac's audio 
 - [x] Saved intent is separate from what is available. Each edit compiles to an immutable plan. Gains ramp.
 - [x] Sends are summed, then scaled by the output level. Off, 0% and muted stay distinct. Overloads are limited and shown. Meters read real peaks.
 - [x] Inputs open only when sent somewhere. Mono and stereo channels can be chosen. Loopback channels are avoided and flagged.
+- [x] Desktop audio: every app without a row of its own, and alert sounds. [How it works](ENGINE.md#desktop-audio).
 - [x] Three outputs with different clocks and rates, and forty inputs, on simulated devices.
 - [x] **Live:** three real outputs at once from one stereo input.
 - [ ] **Live:** the same with captured apps and a real microphone.
@@ -69,6 +70,6 @@ The step that used another loopback driver was dropped. MacMeeter's own driver c
 
 - [x] Automated tests for gain, channels, clipping, exclusions, transitions and silence. A separate checklist for hardware.
 - [x] Light and dark appearance, narrow windows and long lists.
-- [x] Signed local builds and a [release script](../scripts/release.sh) that notarizes.
-- [ ] **Needs a paid Apple Developer account:** Developer ID certificates and a notarized build.
+- [x] Signed local builds, and a [release script](../scripts/release.sh) that publishes unsigned ones on GitHub.
+- [ ] **Later, with a paid Apple Developer account:** the same script notarizes them, so macOS opens them without questions.
 - [ ] **Live:** VoiceOver, a clean Mac, upgrade, rollback and removal. Then publish measured latency and known limits.

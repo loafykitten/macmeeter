@@ -36,6 +36,13 @@ scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' --minutes 60
 - [ ] Leave a tapped app playing for an hour, to catch taps that go silent.
 - [ ] Two copies of one app.
 
+## Desktop audio
+
+- [x] The test’s own apps and an alert sound, on one output.
+- [ ] Everyday apps, for a day. Note any app whose first sound is a nuisance, and CPU with ten apps captured.
+- [ ] A call on a virtual microphone that the desktop is sent to. The other side never hears itself. The same with FaceTime.
+- [ ] VoiceOver keeps talking while the desktop is muted.
+
 ## Permission
 
 - [ ] First launch: say no to audio capture. Apps play normally and MacMeeter says why.
@@ -67,5 +74,6 @@ scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' --minutes 60
 
 ## Release
 
-- [ ] `scripts/release.sh` completes, and Gatekeeper opens the app on another Mac.
+- [ ] Download a release on another Mac and follow the README’s steps, both ways of allowing it, and the driver.
+- [ ] Update from one unsigned release to the next. macOS asks for permission again, and capture works.
 - [ ] Install over an older version and check that profiles survive. Go back a version, then remove everything.
