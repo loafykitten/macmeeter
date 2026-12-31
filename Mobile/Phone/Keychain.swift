@@ -13,11 +13,10 @@ enum Keychain {
     }
 
     /// Tests keep their own, so they can't reach anyone's real Mac.
+    static let pairings = UserDefaults.standard.string(forKey: "pairings")
+
     private static var account: String {
-        #if DEBUG
-            if let pairings = UserDefaults.standard.string(forKey: "pairings") { return "macs." + pairings }
-        #endif
-        return "macs"
+        "macs" + (pairings.map { "." + $0 } ?? "")
     }
 
     /// Nil if they can't be read now, as before the phone has been unlocked for the first time. That is no reason to

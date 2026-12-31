@@ -9,6 +9,7 @@ struct LevelSlider: UIViewRepresentable {
     let color: Color
     var isOutput = false
     @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @Environment(\.isEnabled) private var isEnabled
 
     func makeUIView(context _: Context) -> LevelSliderView {
@@ -17,6 +18,7 @@ struct LevelSlider: UIViewRepresentable {
 
     func updateUIView(_ view: LevelSliderView, context: Context) {
         view.follow(key, in: store)
+        view.perform = perform
         view.accessibilityLabel = name
         view.isUserInteractionEnabled = isEnabled
         view.setColors(level: color.resolve(in: context.environment).cgColor,
@@ -37,6 +39,7 @@ final class LevelSliderView: UIView, UIGestureRecognizerDelegate {
     private let cap = CALayer()
     private let pan = UIPanGestureRecognizer()
 
+    var perform: (RemoteCommand) -> Void = { _ in }
     private var store: MixerStore?
     private var key: RemoteLevel?
     private var level = 0
@@ -205,11 +208,11 @@ final class LevelSliderView: UIView, UIGestureRecognizerDelegate {
 
     private func set(_ next: Int) {
         let next = min(100, max(0, next))
-        guard next != level, let key, let store else { return }
+        guard next != level, let key else { return }
         level = next
         withoutAnimation(arrange)
         moveBubble()
-        store.perform(.setLevel(key, next))
+        perform(.setLevel(key, next))
         // The ends can be felt without looking.
         if next == 0 || next == 100 { UIImpactFeedbackGenerator(style: .light, view: self).impactOccurred() }
     }

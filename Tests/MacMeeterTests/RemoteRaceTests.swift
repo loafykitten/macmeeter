@@ -35,80 +35,111 @@ private final class Rig {
         RemoteMix(model)
     }
 
+    /// Ask as someone who sees the mixer as it is.
+    func now(_ command: RemoteCommand) -> String? {
+        model.perform(command, in: model.place)
+    }
+
     func connect(_ hardware: Hardware) {
         self.hardware = hardware
         model.refreshDevices()
     }
+
+    /// Unplug the capture card and plug in another of the same kind.
+    func swapCapture(for id: String) -> Device {
+        var hardware = Hardware.fixture
+        let device = Device(id: id, name: Device.capture.name)
+        hardware.inputs.removeAll { $0.id == Device.capture.id }
+        hardware.inputs.append(device)
+        hardware.channelNames[id] = hardware.channelNames[Device.capture.id]
+        connect(hardware)
+        return device
+    }
+
+    /// Every microphone there can be, but as many.
+    func fillMicrophones(leaving free: Int) {
+        for number in model.profiles.endpoints.count ..< VirtualAudio.limit - free {
+            model.profiles.mix.configureVirtual(.virtual("\(number)"), name: "Mic \(number)")
+        }
+    }
+}
+
+private let capture = Source.input(.capture)
+
+// MARK: Another device in the same place
+
+@MainActor
+@Test func lateAnswersNeverReachAnotherDevice() throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    let microphone = Source.input(.line)
+    rig.model.profiles.mix.addInput(.line)
+    rig.model.profiles.mix.toggleMute(.personal)
+    rig.model.profiles.mix.setLevel(0, capture, .personal)
+    let seen = rig.seen.place
+    #expect(seen == rig.model.place)
+    // While the phone shows the headphones, someone picks other speakers on the Mac.
+    rig.model.profiles.mix.assign(.display, to: .personal)
+    let before = rig.model.profiles.mix
+    for command: RemoteCommand in [
+        .startSend(source: microphone.rawValue, output: "personal"),
+        .setOutputMuted("personal", false),
+        .setSourceMuted(Source.music.rawValue, false),
+        .setLevel(.send(source: capture.rawValue, output: "personal"), 90),
+        .setLevel(.output("personal"), 99),
+        .addDesktop,
+        .addApp(bundleID: AppInfo.gameApp.bundleID),
+        .editPhysicalOutput("personal", name: "Cans", symbol: "headphones"),
+        .setDevice(output: "personal", device: Device.speakers.id),
+        .removeOutput("personal")
+    ] {
+        #expect(rig.model.perform(command, in: seen) != nil, "\(command)")
+    }
+    #expect(rig.model.profiles.mix == before)
+    // What only takes sound away is done all the same.
+    #expect(rig.model.perform(.setSourceMuted(Source.music.rawValue, true), in: seen) == nil)
+    #expect(rig.model.perform(.stopSend(source: Source.chat.rawValue, output: "personal"), in: seen) == nil)
+    // Asked again about the new one, it works.
+    #expect(rig.now(.startSend(source: microphone.rawValue, output: "personal")) == nil)
 }
 
 @MainActor
-@Test func confirmingMonitoringNeverReachesAnotherDevice() throws {
+@Test func newAppsNeverStartOnAnotherOutput() throws {
     let rig = try Rig()
     defer { rig.close() }
-    let seen = rig.seen
-    let microphone = try #require(seen.sources.first { $0.kind == .input && !$0.send(to: "personal").isOn })
-    let output = try #require(seen.output("personal"))
-    // While the phone asks, someone picks other speakers on the Mac.
-    rig.model.profiles.mix.assign(.display, to: .personal)
-    #expect(rig.model.profiles.mix.busMix(.personal).device == .display)
-    let command = RemoteCommand.startSend(source: microphone.id, output: output.id, device: output.device)
-    #expect(rig.model.perform(command, profile: seen.profile) != nil)
-    #expect(!rig.model.profiles.mix.send(Source(rawValue: microphone.id), .personal).enabled)
-    // Asked again about the new one, it works.
-    let again = RemoteCommand.startSend(source: microphone.id, output: output.id, device: Device.display.id)
-    #expect(rig.model.perform(again, profile: seen.profile) == nil)
-    #expect(rig.model.perform(.removeOutput("personal", device: output.device), profile: seen.profile) != nil)
+    let seen = rig.seen.place
+    rig.model.profiles.mix.removeOutput(.personal)
+    #expect(rig.model.perform(.addDesktop, in: seen) != nil)
+    #expect(!rig.model.profiles.mix.hasDesktop)
+}
+
+/// Whatever is plugged in next would play it, and nobody has agreed to that.
+@MainActor
+@Test func nothingIsSentToAnOutputWithoutADevice() throws {
+    let nothing = Hardware(inputs: [.interface], channelNames: [Device.interface.id: ["Mic"]])
+    var profiles = Profiles(hardware: nothing)
+    profiles.mix.addInput(.interface)
+    let rig = try Rig(profiles)
+    defer { rig.close() }
+    let input = Source.input(.interface)
+    #expect(rig.now(.startSend(source: input.rawValue, output: "personal")) != nil)
+    var hardware = nothing
+    hardware.outputs = [.speakers]
+    rig.connect(hardware)
+    #expect(rig.model.profiles.mix.busMix(.personal).device == .speakers)
+    #expect(rig.model.profiles.mix.gain(input, .personal) == 0)
 }
 
 @MainActor
 @Test func oldOfferNeverOpensAnotherMicrophone() throws {
     let rig = try Rig()
     defer { rig.close() }
-    let input = Source.input(.capture)
-    try #require(rig.model.profiles.mix.channels[input] != nil)
-    func replace(with id: String) {
-        var hardware = Hardware.fixture
-        hardware.inputs.removeAll { $0.id == Device.capture.id }
-        hardware.inputs.append(Device(id: id, name: Device.capture.name))
-        hardware.channelNames[id] = hardware.channelNames[Device.capture.id]
-        rig.connect(hardware)
-    }
-    replace(with: "hdmi-b")
-    let offers = rig.seen.notices.filter { $0.actions == ["Use for input"] }
-    let first = try #require(offers.first)
-    replace(with: "hdmi-c")
-    #expect(rig.model.perform(.answer(notice: first.id, action: "Use for input"), profile: rig.seen.profile) != nil)
-    #expect(rig.model.profiles.mix.channels[input] != nil)
+    _ = rig.swapCapture(for: "hdmi-b")
+    let offer = try #require(rig.seen.notices.first { $0.actions == ["Use for input"] })
+    _ = rig.swapCapture(for: "hdmi-c")
+    #expect(rig.now(.answer(notice: offer.id, action: "Use for input")) != nil)
+    #expect(rig.model.profiles.mix.channels[capture] != nil)
     #expect(rig.model.profiles.mix.channels[Source(rawValue: "input:hdmi-c")] == nil)
-}
-
-@MainActor
-@Test func renamingAMicrophoneKeepsExclusionsMadeMeanwhile() throws {
-    let rig = try Rig()
-    defer { rig.close() }
-    let seen = rig.seen
-    let bus = Bus.virtualMic
-    rig.model.profiles.mix.addDesktop()
-    // Excluded on the Mac after the phone opened its sheet, and only known by that.
-    rig.model.profiles.mix.configureVirtual(bus, name: "Virtual Mic", excluding: [.music])
-    rig.model.profiles.mix.remove(.music)
-    let rename = RemoteCommand.editVirtualOutput(bus.key, name: "Calls", exclude: [Source.chat.rawValue], include: [])
-    #expect(rig.model.perform(rename, profile: seen.profile) == nil)
-    #expect(rig.model.profiles.mix.busMix(bus).name == "Calls")
-    #expect(rig.model.profiles.mix.busMix(bus).exclusions == [.music, .chat])
-
-    // The same the other way round: a sheet is open on the Mac, and a remote excludes something.
-    var draft = Draft(.virtual(bus), of: rig.model.profiles)
-    draft.exclusions.remove(.chat)
-    let exclude = RemoteCommand.editVirtualOutput(
-        bus.key,
-        name: "Calls",
-        exclude: [Source.browser.rawValue],
-        include: []
-    )
-    #expect(rig.model.perform(exclude, profile: seen.profile) == nil)
-    #expect(draft.save(to: &rig.model.profiles) == .saved(new: nil))
-    #expect(rig.model.profiles.mix.busMix(bus).exclusions == [.music, .browser])
 }
 
 @MainActor
@@ -116,41 +147,135 @@ private final class Rig {
     let rig = try Rig()
     defer { rig.close() }
     rig.model.setMixing(false)
-    let seen = rig.seen
+    let first = rig.seen.place
     rig.model.profiles.create("Other", copyCurrent: true)
-    #expect(rig.model.perform(.setMixing(true), profile: seen.profile) != nil)
+    #expect(rig.model.perform(.setMixing(true), in: first) != nil)
     #expect(!rig.model.isMixing)
-    #expect(rig.model.perform(.setMixing(true), profile: rig.seen.profile) == nil)
-    rig.model.profiles.select(seen.profile)
+    #expect(rig.now(.setMixing(true)) == nil)
     // Nor does stopping, which lets every app go back to its own volume.
-    let other = try #require(rig.model.profiles.items.last?.id)
-    #expect(rig.model.perform(.setMixing(false), profile: other) != nil)
-    #expect(rig.model.isMixing)
+    #expect(rig.model.perform(.setMixing(false), in: first) != nil)
+    // Not even a mute lands in another profile.
+    #expect(rig.model.perform(.setSourceMuted(Source.music.rawValue, true), in: first) != nil)
+    // These say which one they mean.
+    #expect(rig.model.perform(.selectProfile(first.profile), in: first) == nil)
+    #expect(rig.model.profiles.selected == first.profile)
+}
+
+// MARK: Sheets
+
+@MainActor
+@Test func renamingAMicrophoneKeepsExclusionsMadeMeanwhile() throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    let bus = Bus.virtualMic
+    rig.model.profiles.mix.addDesktop()
+    // Excluded on the Mac after the phone opened its sheet, and only known by that.
+    rig.model.profiles.mix.configureVirtual(bus, name: "Virtual Mic", excluding: [.music])
+    rig.model.profiles.mix.remove(.music)
+    #expect(rig.now(.editVirtualOutput(bus.key, name: "Calls", exclude: [Source.chat.rawValue], include: [])) == nil)
+    #expect(rig.model.profiles.mix.busMix(bus).name == "Calls")
+    #expect(rig.model.profiles.mix.busMix(bus).exclusions == [.music, .chat])
+}
+
+/// A sheet is open on the Mac while a remote excludes something. Its first try is refused for another reason.
+@MainActor
+@Test func refusedSheetsStillChangeOnlyWhatTheUserChanged() throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    let bus = Bus.virtualMic
+    rig.model.profiles.mix.addDesktop()
+    var draft = Draft(.virtual(bus), of: rig.model.profiles)
+    draft.name = "Calls"
+    draft.exclusions = [.browser]
+    #expect(rig
+        .now(.editVirtualOutput(bus.key, name: "Virtual Mic", exclude: [Source.music.rawValue], include: [])) == nil)
+    #expect(rig.now(.addVirtualOutput(name: "Calls", shared: nil, excluded: [])) == nil)
+    #expect(draft.save(to: &rig.model.profiles) == .refused)
+    draft.name = "Calls 2"
+    #expect(draft.save(to: &rig.model.profiles) == .saved(new: nil))
+    #expect(rig.model.profiles.mix.busMix(bus).exclusions == [.music, .browser])
+
+    // The same with an input's channels.
+    rig.model.profiles.mix.setInputChannels(.mono(0), of: capture)
+    var input = Draft(.input(capture), of: rig.model.profiles)
+    input.name = rig.model.profiles.mix.name(.input(.interface))
+    let second = RemoteChannelChoice(channels: [1], names: ["Left", "Right"])
+    #expect(rig
+        .now(.editInput(source: capture.rawValue, name: "Capture Card", symbol: "waveform", channels: second)) == nil)
+    #expect(input.save(to: &rig.model.profiles) == .refused)
+    input.name = "Console"
+    #expect(input.save(to: &rig.model.profiles) == .saved(new: nil))
+    #expect(rig.model.profiles.mix.usableChannels(capture) == .mono(1))
+}
+
+/// The input goes on under another name, so excluding the old one would only look as if it had worked.
+@MainActor
+@Test func excludingAMovedInputIsRefused() throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    let bus = Bus.virtualMic
+    rig.model.profiles.mix.setEnabled(true, capture, bus)
+    var draft = Draft(.virtual(bus), of: rig.model.profiles)
+    draft.exclusions = [capture]
+    let device = rig.swapCapture(for: "hdmi-b")
+    rig.model.profiles.mix.replaceDevice(of: capture, with: device)
+    let exclude = RemoteCommand.editVirtualOutput(
+        bus.key,
+        name: "Virtual Mic",
+        exclude: [capture.rawValue],
+        include: []
+    )
+    #expect(rig.now(exclude) != nil)
+    #expect(rig.model.profiles.mix.busMix(bus).exclusions.isEmpty)
+    #expect(draft.save(to: &rig.model.profiles) == .refused)
+    #expect(draft.problem != nil && draft.isValid && draft.exclusions.isEmpty)
+    // An app that has left the mixer can still be kept out of Desktop audio.
+    rig.model.profiles.mix.remove(.music)
+    #expect(rig
+        .now(.editVirtualOutput(bus.key, name: "Virtual Mic", exclude: [Source.music.rawValue], include: [])) == nil)
+    #expect(rig.model.profiles.mix.busMix(bus).exclusions == [.music])
 }
 
 @MainActor
 @Test func openSheetsNoticeWhatRemotesDid() throws {
     let rig = try Rig()
     defer { rig.close() }
-    // Every microphone there can be, but one.
-    for number in rig.model.profiles.endpoints.count ..< VirtualAudio.limit - 1 {
-        rig.model.profiles.mix.configureVirtual(.virtual("\(number)"), name: "Mic \(number)")
-    }
+    rig.fillMicrophones(leaving: 1)
     var draft = Draft(.virtual(.virtual("mine")), of: rig.model.profiles)
     draft.name = "Mine"
     #expect(draft.isValid)
-    let add = RemoteCommand.addVirtualOutput(name: "Theirs", shared: nil, excluded: [])
-    #expect(rig.model.perform(add, profile: rig.seen.profile) == nil)
+    #expect(rig.now(.addVirtualOutput(name: "Theirs", shared: nil, excluded: [])) == nil)
     #expect(draft.save(to: &rig.model.profiles) == .refused)
     #expect(!draft.isValid && draft.problem != nil)
     #expect(rig.model.profiles.endpoints.count == VirtualAudio.limit)
-    #expect(rig.model.perform(add, profile: rig.seen.profile) != nil)
+    // It says that there are too many, not that the name is taken.
+    let reason = rig.now(.addVirtualOutput(name: "One more", shared: nil, excluded: []))
+    #expect(reason == draft.problem)
 
     // One that a remote removes doesn't come back when its sheet is saved.
     var editing = Draft(.virtual(.virtualMic), of: rig.model.profiles)
     editing.name = "Renamed"
-    let remove = RemoteCommand.removeOutput(Bus.virtualMic.key, device: nil)
-    #expect(rig.model.perform(remove, profile: rig.seen.profile) == nil)
+    #expect(rig.now(.removeOutput(Bus.virtualMic.key)) == nil)
     #expect(editing.save(to: &rig.model.profiles) == .outdated)
     #expect(rig.model.profiles.mix.outputs[.virtualMic] == nil)
+}
+
+/// No remote needed: a refused edit of one microphone must never turn into adding another profile's.
+@MainActor
+@Test func editingAMicrophoneNeverTakesAnother() throws {
+    let rig = try Rig(Profiles(hardware: .fixture))
+    defer { rig.close() }
+    rig.fillMicrophones(leaving: 0)
+    rig.model.profiles.create("Second", copyCurrent: false)
+    #expect(!rig.model.profiles.canAddEndpoint && !rig.model.profiles.reusableEndpoints.isEmpty)
+    var draft = Draft(.virtual(.virtualMic), of: rig.model.profiles)
+    draft.name = "Taken"
+    var hardware = Hardware.fixture
+    hardware.outputs[1] = Device(id: Device.speakers.id, name: "Taken")
+    rig.connect(hardware)
+    #expect(draft.save(to: &rig.model.profiles) == .refused)
+    draft.name = "Free"
+    #expect(draft.save(to: &rig.model.profiles) == .saved(new: nil))
+    #expect(rig.model.profiles.mix.virtualBuses == [.virtualMic])
+    #expect(rig.model.profiles.mix.busMix(.virtualMic).name == "Free")
 }

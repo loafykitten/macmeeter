@@ -143,12 +143,11 @@ extension RemoteLevel {
 // MARK: Commands
 
 private enum Refusal {
-    static let profile = "Your Mac has switched to another profile."
-    static let device = "That output is another device now. Look again before you change it."
+    static let place = "The mixer has just changed on your Mac. Look again before you change it."
     static let gone = "That isn’t in the mixer any more."
-    static let name = "That name is already in use."
     static let unavailable = "That isn’t available any more."
     static let channels = "This device’s channels have just changed. Check your choice."
+    static let disconnected = "That output isn’t connected."
 }
 
 /// Why something wasn't done, in words for the user.
@@ -161,14 +160,18 @@ private struct Refused: Error {
 }
 
 extension MixerModel {
+    /// What a command has to be meant for.
+    var place: RemotePlace {
+        let mix = profiles.mix
+        let devices = mix.buses.map { ($0.key, mix.busMix($0).device?.id) }
+        return RemotePlace(profile: profiles.selected, devices: Dictionary(uniqueKeysWithValues: devices))
+    }
+
     /// Do what a remote asks. Returns why not, in words for the user, if it can't be done.
-    func perform(_ command: RemoteCommand, profile: UUID) -> String? {
+    func perform(_ command: RemoteCommand, in place: RemotePlace) -> String? {
         do {
-            // These say which profile they mean, whichever is showing.
+            guard place.allows(command, in: self.place) else { throw Refused(Refusal.place) }
             if try performOnProfiles(command) { return nil }
-            // Someone may have switched profiles on the Mac since. What was meant for one mustn't land in another, and
-            // starting another could open its microphones.
-            guard profile == profiles.selected else { throw Refused(Refusal.profile) }
             if try performOnMix(command) { return nil }
             if try performOnParts(command) { return nil }
             try performInSheet(command)
@@ -196,8 +199,11 @@ extension MixerModel {
         switch command {
         case let .setMixing(isMixing): if isMixing != self.isMixing { setMixing(isMixing) }
         case let .setLevel(level, value): try setLevel(value, for: key(level))
-        case let .startSend(source, output, device):
-            let (source, bus) = try (existing(source: source), existing(output: output, device: device))
+        case let .startSend(source, output):
+            let (source, bus) = try (existing(source: source), existing(output: output))
+            // Whichever device came next would play it, and nobody has agreed to that. The window doesn't offer it
+            // either.
+            guard profiles.mix.connected(bus) else { throw Refused(Refusal.disconnected) }
             profiles.mix.setEnabled(true, source, bus)
         case let .stopSend(source, output):
             let (source, bus) = try (existing(source: source), existing(output: output))
@@ -238,8 +244,7 @@ extension MixerModel {
             guard mix.canAssign(device, to: bus) else { throw Refused(Refusal.unavailable) }
             profiles.mix.assign(device, to: bus)
         case let .removeSource(source): try profiles.mix.remove(existing(source: source))
-        case let .removeOutput(output, device):
-            try profiles.mix.removeOutput(existing(output: output, device: device))
+        case let .removeOutput(output): try profiles.mix.removeOutput(existing(output: output))
         case let .reconnect(source): try reconnect(existing(source: source))
         default: return false
         }
@@ -253,8 +258,8 @@ extension MixerModel {
         case let .duplicateProfile(name): try save(.duplicate) { $0.name = name }
         case let .renameProfile(name): try save(.rename) { $0.name = name }
         case let .editInput(id, name, symbol, choice): try editInput(id, name, symbol, choice)
-        case let .editPhysicalOutput(output, device, name, symbol):
-            try save(.output(existing(output: output, device: device))) { draft in
+        case let .editPhysicalOutput(output, name, symbol):
+            try save(.output(existing(output: output))) { draft in
                 draft.name = name
                 if let icon = DeviceIcon(rawValue: symbol) { draft.icon = icon }
             }
@@ -295,9 +300,9 @@ extension MixerModel {
         var draft = Draft(editor, of: profiles)
         fill(&draft)
         guard !draft.name.trimmed.isEmpty else { throw Refused("Enter a name.") }
-        guard draft.isValid else { throw Refused(Refusal.name) }
+        if let problem = draft.problem { throw Refused(problem) }
         var new = profiles
-        guard case .saved = draft.save(to: &new) else { throw Refused(Refusal.unavailable) }
+        guard case .saved = draft.save(to: &new) else { throw Refused(draft.problem ?? Refusal.unavailable) }
         profiles = new
     }
 
@@ -316,13 +321,6 @@ extension MixerModel {
 
     private func existing(output key: String) throws -> Bus {
         guard let bus = Bus(key: key), profiles.mix.outputs[bus] != nil else { throw Refused(Refusal.gone) }
-        return bus
-    }
-
-    /// A physical output's place in the mixer outlasts its device, and the user agreed to this one.
-    private func existing(output key: String, device: String?) throws -> Bus {
-        let bus = try existing(output: key)
-        guard profiles.mix.busMix(bus).device?.id == device else { throw Refused(Refusal.device) }
         return bus
     }
 

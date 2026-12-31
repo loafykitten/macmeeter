@@ -1,13 +1,12 @@
 import Foundation
 
 /// Something a remote asks the Mac to do. Switches say what they should become, never "toggle", so one that arrives
-/// late or twice does no harm. `device` is the one the user was looking at in a physical output. If the Mac has put
-/// another in its place, a command that names one is refused.
+/// late or twice does no harm. See `RemotePlace` for what keeps it from landing somewhere else.
 public enum RemoteCommand: Codable, Equatable, Sendable {
     // The mix
     case setMixing(Bool)
     case setLevel(RemoteLevel, Int)
-    case startSend(source: String, output: String, device: String?)
+    case startSend(source: String, output: String)
     case stopSend(source: String, output: String)
     case setSourceMuted(String, Bool)
     case setOutputMuted(String, Bool)
@@ -31,11 +30,11 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case addPhysicalOutput(device: String)
     /// `shared` is another profile's microphone to use, or nil for a new one.
     case addVirtualOutput(name: String, shared: String?, excluded: Set<String>)
-    case editPhysicalOutput(String, device: String?, name: String, symbol: String)
+    case editPhysicalOutput(String, name: String, symbol: String)
     /// Only the exclusions that change, so one made on the Mac meanwhile stays.
     case editVirtualOutput(String, name: String, exclude: Set<String>, include: Set<String>)
     case setDevice(output: String, device: String)
-    case removeOutput(String, device: String?)
+    case removeOutput(String)
 
     /// Press one of a notice's buttons.
     case answer(notice: String, action: String)
@@ -99,8 +98,8 @@ public extension RemoteMix {
         case let .setLevel(.send(source, output), level):
             change(source) { $0.sends[output, default: RemoteSend()].level = level.clampedToPercent }
         case let .setLevel(.output(output), level): change(output: output) { $0.level = level.clampedToPercent }
-        case let .startSend(source, output, _):
-            guard self.output(output)?.excluded.contains(source) == false else { return }
+        case let .startSend(source, output):
+            guard let found = self.output(output), found.isConnected, !found.excluded.contains(source) else { return }
             change(source) { $0.sends[output, default: RemoteSend()].isOn = true }
         case let .stopSend(source, output): change(source) { $0.sends[output]?.isOn = false }
         case let .setSourceMuted(source, isMuted): change(source) { $0.isMuted = isMuted }

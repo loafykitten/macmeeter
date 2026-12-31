@@ -9,42 +9,37 @@ struct WatchApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .environment(link)
-                .environment(link.store)
+                .environment(link.conversation)
+                .environment(link.conversation.store)
         }
         .onChange(of: phase, initial: true) {
-            if phase == .active { link.start() } else if phase == .background { link.stop() }
+            if phase == .active { link.conversation.start() } else if phase == .background { link.conversation.stop() }
         }
     }
 }
 
 private struct RootView: View {
-    @Environment(WatchLink.self) private var link
+    @Environment(WatchConversation.self) private var link
     @Environment(MixerStore.self) private var store
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
     /// Set once the connection has been gone for a while.
     @State private var isLost = false
 
-    private var isConnected: Bool {
-        if case .connected = link.state { true } else { false }
-    }
-
     var body: some View {
         Group {
             if let mix = store.mix, !isLost, link.state != .needsPhone {
                 MixerScreen(mix: mix)
-                    // Another profile is another mixer.
-                    .id(mix.profile)
-                    .disabled(!isConnected)
-                    .opacity(isConnected ? 1 : 0.4)
+                    .disabled(!link.isConnected)
+                    .opacity(link.isConnected ? 1 : 0.4)
+                    .acting(on: mix, in: store)
             } else {
                 StatusScreen(state: link.state)
             }
         }
         .onChange(of: isLuminanceReduced, initial: true) { link.isDimmed = isLuminanceReduced }
-        .task(id: isConnected) {
+        .task(id: link.isConnected) {
             isLost = false
-            guard !isConnected else { return }
+            guard !link.isConnected else { return }
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled { isLost = true }
         }
@@ -52,7 +47,7 @@ private struct RootView: View {
 }
 
 private struct StatusScreen: View {
-    let state: WatchLink.State
+    let state: WatchConversation.State
 
     var body: some View {
         ScrollView {

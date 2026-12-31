@@ -18,14 +18,14 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
 }
 
 @MainActor
-@Test func changesShowAtOnceAndSettleOnWhatTheMacSays() {
+@Test func changesShowAtOnceAndSettleOnWhatTheMacSays() throws {
     let (store, sent) = connectedStore()
-    store.perform(.setLevel(level, 20))
-    store.perform(.setSourceMuted("app:chat", true))
+    try store.perform(.setLevel(level, 20), in: #require(store.latest?.place))
+    try store.perform(.setSourceMuted("app:chat", true), in: #require(store.latest?.place))
     #expect(store.level(level).value == 20)
     #expect(store.mix?.source("app:chat")?.isMuted == true)
-    #expect(sent() == [.command(.setLevel(level, 20), profile: RemoteMix.demo.profile, number: 1),
-                       .command(.setSourceMuted("app:chat", true), profile: RemoteMix.demo.profile, number: 2)])
+    #expect(sent() == [.command(.setLevel(level, 20), place: RemoteMix.demo.place, number: 1),
+                       .command(.setSourceMuted("app:chat", true), place: RemoteMix.demo.place, number: 2)])
 
     // The Mac has only seen the first. The second stays on screen.
     store.receive(.levels([.init(key: level, level: 20)], acknowledged: 1))
@@ -37,10 +37,10 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
 }
 
 @MainActor
-@Test func draggingIsNotPulledBackByOlderAnswers() {
+@Test func draggingIsNotPulledBackByOlderAnswers() throws {
     let (store, _) = connectedStore()
     for value in 30 ... 40 {
-        store.perform(.setLevel(level, value))
+        try store.perform(.setLevel(level, value), in: #require(store.latest?.place))
     }
     store.receive(.levels([.init(key: level, level: 33)], acknowledged: 4))
     #expect(store.level(level).value == 40)
@@ -52,23 +52,23 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
 }
 
 @MainActor
-@Test func onlyTheSliderHearsOfItsLevel() {
+@Test func onlyTheSliderHearsOfItsLevel() throws {
     let (store, _) = connectedStore()
     nonisolated(unsafe) var redraws = 0
     withObservationTracking { _ = store.mix } onChange: { redraws += 1 }
-    store.perform(.setLevel(level, 20))
-    store.perform(.setLevel(level, 21))
+    try store.perform(.setLevel(level, 20), in: #require(store.latest?.place))
+    try store.perform(.setLevel(level, 21), in: #require(store.latest?.place))
     store.receive(.levels([.init(key: level, level: 21)], acknowledged: 2))
     #expect(redraws == 0)
     // At 0% it no longer counts as part of what the output plays, which shows elsewhere too.
-    store.perform(.setLevel(level, 0))
+    try store.perform(.setLevel(level, 0), in: #require(store.latest?.place))
     #expect(redraws == 1)
 }
 
 @MainActor
-@Test func nothingIsDoneLaterThanTheUserMeantIt() {
+@Test func nothingIsDoneLaterThanTheUserMeantIt() throws {
     let (store, sent) = connectedStore()
-    store.perform(.setMixing(false))
+    try store.perform(.setMixing(false), in: #require(store.latest?.place))
     store.send = nil
     store.disconnected()
     #expect(store.mix?.isMixing == true)
@@ -76,17 +76,17 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
     store.receive(.mix(.demo, acknowledged: 0))
     #expect(sent().count == before)
     // Nor does it look done while there is nobody to do it.
-    store.perform(.setSourceMuted("app:music", true))
+    try store.perform(.setSourceMuted("app:music", true), in: #require(store.latest?.place))
     #expect(store.mix?.source("app:music")?.isMuted == false)
 }
 
 @MainActor
-@Test func demoKeepsItsChanges() {
+@Test func demoKeepsItsChanges() throws {
     let store = MixerStore(demo: .busyDemo)
-    store.perform(.stopSend(source: "app:music", output: "room"))
-    store.perform(.setLevel(.output("mic"), 250))
+    try store.perform(.stopSend(source: "app:music", output: "room"), in: #require(store.latest?.place))
+    try store.perform(.setLevel(.output("mic"), 250), in: #require(store.latest?.place))
     // The profile keeps this one out.
-    store.perform(.startSend(source: "app:chat", output: "mic2", device: nil))
+    try store.perform(.startSend(source: "app:chat", output: "mic2"), in: #require(store.latest?.place))
     #expect(store.latest?.source("app:music")?.send(to: "room") == RemoteSend(isOn: false, level: 45))
     #expect(store.level(.output("mic")).value == 100)
     #expect(store.mix?.source("app:chat")?.send(to: "mic2").isOn == false)
@@ -120,5 +120,25 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
     other.profile = other.profiles[1].id
     store.receive(.mix(other, acknowledged: 0))
     #expect(store.mix?.profile == other.profile)
+    store.release()
+}
+
+/// The slider under a finger has to let go when its output becomes another device.
+@MainActor
+@Test func dragsEndWithTheirDevice() throws {
+    let (store, sent) = connectedStore()
+    let before = try #require(store.mix?.place)
+    store.hold()
+    var other = RemoteMix.demo
+    other.outputs[0].device = "speakers"
+    store.receive(.mix(other, acknowledged: 0))
+    #expect(store.mix?.output("personal")?.device == "speakers")
+    store.perform(.setLevel(.output("personal"), 99), in: before)
+    #expect(store.level(.output("personal")).value == 85)
+    store.perform(.setMixing(false), in: before)
+    #expect(store.refusal != nil && sent().isEmpty)
+    // A mute only takes away, so it isn't held up.
+    store.perform(.setSourceMuted("app:music", true), in: before)
+    #expect(sent().count == 1)
     store.release()
 }

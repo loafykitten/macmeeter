@@ -20,6 +20,16 @@ enum MixerSheet: Identifiable, Hashable {
     }
 }
 
+/// A sheet, and the mixer it was opened on.
+private struct OpenSheet: Identifiable {
+    let sheet: MixerSheet
+    let place: RemotePlace
+
+    var id: MixerSheet {
+        sheet
+    }
+}
+
 extension EnvironmentValues {
     @Entry var showSheet: (MixerSheet) -> Void = { _ in }
 }
@@ -28,7 +38,9 @@ struct MixerScreen: View {
     let session: AppModel.Session
     @Environment(AppModel.self) private var model
     @Environment(MixerStore.self) private var store
-    @State private var sheet: MixerSheet?
+    @State private var opened: OpenSheet?
+    /// Tells this window from the app's others.
+    @State private var window = UUID()
     /// Set once a lost connection has lasted.
     @State private var isLost = false
     @AppStorage("keepsScreenOn") private var keepsScreenOn = UIDevice.current.userInterfaceIdiom == .pad
@@ -41,10 +53,7 @@ struct MixerScreen: View {
         NavigationStack {
             Group {
                 if let mix = store.mix, !isLost {
-                    mixer(mix)
-                        .disabled(!isConnected)
-                        // Another profile is another mixer. Nothing being dragged or asked may carry over.
-                        .id(mix.profile)
+                    mixer(mix).disabled(!isConnected).acting(on: mix, in: store)
                 } else {
                     LostScreen(session: session, isLost: isLost)
                 }
@@ -54,9 +63,14 @@ struct MixerScreen: View {
             .toolbar { toolbar }
             .navigationBarTitleDisplayMode(.inline)
         }
-        .environment(\.showSheet) { sheet = $0 }
-        .sheet(item: $sheet) { SheetView(sheet: $0).environment(store).environment(\.meters, session.meters) }
-        .onChange(of: store.mix?.profile) { sheet = nil }
+        .environment(\.showSheet, show)
+        .sheet(item: $opened) { opened in
+            SheetView(sheet: opened.sheet)
+                .environment(store).environment(\.meters, session.meters)
+                // For the mixer it was opened on, however long it stays.
+                .environment(\.perform) { store.perform($0, in: opened.place) }
+        }
+        .onChange(of: store.mix?.place) { opened = nil }
         .alert(
             "Not changed",
             isPresented: Binding(get: { store.refusal != nil }, set: { if !$0 { store.refusal = nil } })
@@ -70,26 +84,29 @@ struct MixerScreen: View {
                 isLost = false
                 return
             }
-            sheet = nil
+            opened = nil
             session.meters.clear()
             // Most drops are shorter than this.
             try? await Task.sleep(for: .seconds(store.mix == nil ? 5 : 2))
             if !Task.isCancelled { isLost = true }
         }
         .onChange(of: keepsScreenOn && isConnected, initial: true) { _, keep in
-            UIApplication.shared.isIdleTimerDisabled = keep
+            model.keepAwake(keep, for: window)
         }
-        #if DEBUG
+        .onDisappear { model.keepAwake(false, for: window) }
         .onAppear {
-                sheet = switch Launch.show {
-                case "source": .source(store.mix?.sources.first?.id ?? "")
-                case "addSource": .addSource
-                case "microphone": .editMicrophone("mic")
-                case "notices": .notices
-                default: nil
-                }
+            switch Launch.show {
+            case "source": show(.source(store.mix?.sources.first?.id ?? ""))
+            case "addSource": show(.addSource)
+            case "microphone": show(.editMicrophone("mic"))
+            case "notices": show(.notices)
+            default: break
             }
-        #endif
+        }
+    }
+
+    private func show(_ sheet: MixerSheet) {
+        opened = store.mix.map { OpenSheet(sheet: sheet, place: $0.place) }
     }
 
     private func mixer(_ mix: RemoteMix) -> some View {
@@ -119,13 +136,16 @@ struct MixerScreen: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         if let mix = store.mix, !isLost {
-            ToolbarItem(placement: .topBarLeading) { ProfileMenu(mix: mix, show: { sheet = $0 }).disabled(!isConnected)
+            ToolbarItem(placement: .topBarLeading) {
+                ProfileMenu(mix: mix, show: show).disabled(!isConnected).acting(on: mix, in: store)
             }
-            ToolbarItem(placement: .topBarTrailing) { MixingButton(isMixing: mix.isMixing).disabled(!isConnected) }
+            ToolbarItem(placement: .topBarTrailing) {
+                MixingButton(isMixing: mix.isMixing).disabled(!isConnected).acting(on: mix, in: store)
+            }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
         }
         ToolbarItem(placement: .topBarTrailing) {
-            MoreMenu(session: session, isConnected: isConnected, keepsScreenOn: $keepsScreenOn, show: { sheet = $0 })
+            MoreMenu(session: session, isConnected: isConnected, keepsScreenOn: $keepsScreenOn, show: show)
         }
     }
 }
@@ -152,7 +172,7 @@ private struct BarLabel: View {
 private struct ProfileMenu: View {
     let mix: RemoteMix
     let show: (MixerSheet) -> Void
-    @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @State private var isDeleting = false
 
     private var name: String {
@@ -161,7 +181,7 @@ private struct ProfileMenu: View {
 
     var body: some View {
         Menu {
-            Picker("Profiles", selection: Binding(get: { mix.profile }, set: { store.perform(.selectProfile($0)) })) {
+            Picker("Profiles", selection: Binding(get: { mix.profile }, set: { perform(.selectProfile($0)) })) {
                 ForEach(mix.profiles) { Text($0.name).tag($0.id) }
             }
             .pickerStyle(.inline)
@@ -178,7 +198,7 @@ private struct ProfileMenu: View {
         .accessibilityLabel("Profile, " + name)
         .confirmationDialog("Delete “\(name)” and its saved mix?", isPresented: $isDeleting,
                             titleVisibility: .visible) {
-            Button("Delete profile", role: .destructive) { store.perform(.deleteProfile(mix.profile)) }
+            Button("Delete profile", role: .destructive) { perform(.deleteProfile(mix.profile)) }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -186,12 +206,12 @@ private struct ProfileMenu: View {
 
 private struct MixingButton: View {
     let isMixing: Bool
-    @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @State private var isStopping = false
 
     var body: some View {
         Button {
-            if isMixing { isStopping = true } else { store.perform(.setMixing(true)) }
+            if isMixing { isStopping = true } else { perform(.setMixing(true)) }
         } label: {
             BarLabel(title: isMixing ? "Mixing" : "Stopped", symbol: isMixing ? "waveform" : "play.fill")
         }
@@ -199,7 +219,7 @@ private struct MixingButton: View {
         .accessibilityLabel(isMixing ? "Stop mixing" : "Start mixing")
         // On the Mac someone hears the difference at once. Here they may be in another room.
         .confirmationDialog("Stop mixing?", isPresented: $isStopping, titleVisibility: .visible) {
-            Button("Stop mixing", role: .destructive) { store.perform(.setMixing(false)) }
+            Button("Stop mixing", role: .destructive) { perform(.setMixing(false)) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Your added apps go back to their own volume and output right away, which may be louder.")
@@ -242,81 +262,6 @@ private struct MoreMenu: View {
             }
         }
         .tint(.primary)
-    }
-}
-
-// MARK: Banners
-
-private struct StoppedBar: View {
-    @Environment(MixerStore.self) private var store
-
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Stopped").font(.headline)
-                Text("Added apps play at their own volume.").font(.footnote).foregroundStyle(Palette.subdued)
-            }
-            Spacer(minLength: 0)
-            PrimaryButton("Start mixing") { store.perform(.setMixing(true)) }
-        }
-        .padding(14)
-        .background(Palette.warning.opacity(0.13), in: RoundedRectangle(cornerRadius: 18))
-        .padding(.horizontal, 14).padding(.bottom, 10)
-    }
-}
-
-/// The most important notice, and how many more there are.
-private struct NoticeBar: View {
-    let notice: RemoteNotice
-    let others: Int
-    @Environment(\.showSheet) private var showSheet
-
-    var body: some View {
-        HStack(spacing: 10) {
-            NoticeText(notice: notice)
-            Spacer(minLength: 0)
-            NoticeActions(notice: notice)
-            if others > 0 {
-                Button("+\(others)") { showSheet(.notices) }
-                    .buttonStyle(.bordered).tint(.primary)
-                    .accessibilityLabel(others == 1 ? "1 more notice" : "\(others) more notices")
-            }
-        }
-        .font(.footnote)
-        .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)
-        .background(notice.color.opacity(0.13), in: RoundedRectangle(cornerRadius: 16))
-        .padding(.horizontal, 14).padding(.bottom, 10)
-    }
-}
-
-extension RemoteNotice {
-    var color: Color {
-        isWarning ? Palette.warning : Palette.teal
-    }
-}
-
-struct NoticeText: View {
-    let notice: RemoteNotice
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: notice.isWarning ? "exclamationmark.triangle.fill" : "info.circle.fill")
-                .foregroundStyle(notice.color)
-            Text(notice.text).fixedSize(horizontal: false, vertical: true)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-struct NoticeActions: View {
-    let notice: RemoteNotice
-    @Environment(MixerStore.self) private var store
-
-    var body: some View {
-        ForEach(notice.actions, id: \.self) { action in
-            Button(action) { store.perform(.answer(notice: notice.id, action: action)) }
-                .buttonStyle(.bordered).tint(notice.color).fontWeight(.semibold)
-        }
     }
 }
 

@@ -53,7 +53,7 @@ struct SheetFrame<Content: View>: View {
 private struct SourceSheet: View {
     let mix: RemoteMix
     let id: String
-    @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @Environment(\.dismiss) private var dismiss
     @State private var isRemoving = false
     @State private var isEditing = false
@@ -96,7 +96,7 @@ private struct SourceSheet: View {
             .confirmationDialog("Remove “\(source.name)” from the mixer?", isPresented: $isRemoving,
                                 titleVisibility: .visible) {
                 Button("Remove from mixer", role: .destructive) {
-                    store.perform(.removeSource(id))
+                    perform(.removeSource(id))
                     dismiss()
                 }
                 Button("Cancel", role: .cancel) {}
@@ -118,7 +118,7 @@ private struct SourceSheet: View {
                 }
             }
             Spacer()
-            MuteButton(source: source, store: store)
+            MuteButton(source: source, perform: perform)
         }
         .padding(.horizontal, 24)
     }
@@ -129,7 +129,7 @@ private struct SourceSheet: View {
                 Button("Edit input…", systemImage: "pencil") { isEditing = true }
             } else {
                 // For one that is silent when it shouldn't be.
-                Button("Reconnect", systemImage: "arrow.clockwise") { store.perform(.reconnect(source: id)) }
+                Button("Reconnect", systemImage: "arrow.clockwise") { perform(.reconnect(source: id)) }
             }
             Button("Remove from mixer…", systemImage: "minus.circle", role: .destructive) { isRemoving = true }
         }
@@ -182,6 +182,7 @@ private struct SummariesSheet: View {
 private struct AddSourceSheet: View {
     let mix: RemoteMix
     @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
 
@@ -224,13 +225,14 @@ private struct AddSourceSheet: View {
     }
 
     private func add(_ command: RemoteCommand) {
-        store.perform(command)
+        perform(command)
         dismiss()
     }
 }
 
 private struct AddOutputSheet: View {
     @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @Environment(\.dismiss) private var dismiss
     @Environment(\.showSheet) private var showSheet
     @State private var isAddingMicrophone = false
@@ -242,7 +244,7 @@ private struct AddOutputSheet: View {
                 Section {
                     ForEach(options.canAddPhysicalOutput ? options.outputs : []) { device in
                         Button(device.name) {
-                            store.perform(.addPhysicalOutput(device: device.id))
+                            perform(.addPhysicalOutput(device: device.id))
                             dismiss()
                         }
                     }
@@ -276,6 +278,7 @@ struct OutputMenu<Label: View>: View {
     let output: RemoteOutput
     @ViewBuilder let label: Label
     @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @Environment(\.showSheet) private var showSheet
     @State private var isRemoving = false
 
@@ -298,13 +301,12 @@ struct OutputMenu<Label: View>: View {
         .confirmationDialog("Remove “\(output.name)” and its sends?", isPresented: $isRemoving,
                             titleVisibility: .visible) {
             Button("Remove output", role: .destructive) {
-                store.perform(.removeOutput(output.id, device: output.device))
+                perform(.removeOutput(output.id))
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             if output.isVirtual { Text("An app that uses it as its microphone may lose it.") }
         }
-        .onChange(of: output.device) { isRemoving = false }
     }
 
     private var devices: some View {
@@ -313,7 +315,7 @@ struct OutputMenu<Label: View>: View {
                 Button(current.name, systemImage: "checkmark") {}
             }
             ForEach(store.options.outputs) { device in
-                Button(device.name) { store.perform(.setDevice(output: output.id, device: device.id)) }
+                Button(device.name) { perform(.setDevice(output: output.id, device: device.id)) }
             }
         }
     }

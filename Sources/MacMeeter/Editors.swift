@@ -66,7 +66,7 @@ struct EditSheet: View {
     }
 
     private var isNew: Bool {
-        if case let .virtual(bus) = draft.editor { draft.mix.outputs[bus] == nil } else { false }
+        draft.isNew
     }
 
     private var title: String {

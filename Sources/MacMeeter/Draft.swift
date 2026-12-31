@@ -1,7 +1,7 @@
 import MixerEngine
 
 /// What an open sheet has collected, and how to save it. The mix can change underneath: a device can take a name or
-/// move its channels, and the menu bar can switch profiles.
+/// move its channels, the menu bar can switch profiles, and a remote can do nearly anything.
 struct Draft {
     enum Outcome: Equatable {
         /// Shows this output, if it is new.
@@ -12,8 +12,20 @@ struct Draft {
         case outdated
     }
 
+    /// What the sheet showed at first. Saving changes only what the user has changed since, however often it is
+    /// refused, because anything else may have been changed by someone else.
+    private struct Start {
+        /// Whether this makes a new output.
+        var isNew = false
+        var exclusions = Set<Source>()
+        var inputChannels: InputChannels?
+        var device: Device?
+    }
+
     let editor: Editor
-    /// The profiles as they were when the sheet opened, so saving doesn't relabel or invalidate it as it closes.
+    private var start = Start()
+    /// The profiles as they were when the sheet opened or was last refused, so saving doesn't relabel or invalidate it
+    /// as it closes.
     private(set) var original: Profiles
     var name = ""
     var exclusions = Set<Source>()
@@ -22,6 +34,8 @@ struct Draft {
     var inputChannels: InputChannels?
     /// Whether the device's channels changed after the sheet opened.
     private(set) var channelsMoved = false
+    /// Whether an input was given another device just as it was being excluded.
+    private var inputsMoved = false
     /// The other profile's microphone to use, or nil for a new one.
     var reused: Endpoint? {
         didSet {
@@ -46,11 +60,20 @@ struct Draft {
             name = output.name
             icon = output.icon ?? bus.defaultIcon
         case let .virtual(bus):
+            start.isNew = mix.outputs[bus] == nil
             // With no room for a new one, start with one that can be shared.
-            if mix.outputs[bus] == nil, !profiles.canAddEndpoint { reused = profiles.reusableEndpoints.first }
+            if start.isNew, !profiles.canAddEndpoint { reused = profiles.reusableEndpoints.first }
             name = mix.outputs[bus]?.name ?? reused?.name ?? mix.suggestedVirtualName
             exclusions = mix.outputs[bus]?.exclusions ?? []
         }
+        start.exclusions = exclusions
+        start.inputChannels = inputChannels
+        start.device = device
+    }
+
+    /// Whether this makes a new output.
+    var isNew: Bool {
+        start.isNew
     }
 
     var mix: Mix {
@@ -69,11 +92,12 @@ struct Draft {
         accepts(in: original) && hasRoom(in: original)
     }
 
-    /// Why it can't be saved, once there is a name.
+    /// What the user has to look at before it can be saved, once there is a name.
     var problem: String? {
         if name.trimmed.isEmpty { return nil }
         if !accepts(in: original) { return "That name is already in use." }
-        return hasRoom(in: original) ? nil : "Your profiles already use every virtual output available."
+        if !hasRoom(in: original) { return "Your profiles already use every virtual output available." }
+        return inputsMoved ? "An input has just changed. Check which sources are excluded." : nil
     }
 
     private func accepts(in profiles: Profiles) -> Bool {
@@ -115,32 +139,38 @@ struct Draft {
               channelNames(in: profiles) != channelNames else { return }
         original = profiles
         inputChannels = mix.usableChannels(source)
+        start.inputChannels = inputChannels
         channelsMoved = true
     }
 
     // MARK: Saving
 
-    /// Whether a remote has removed what is being edited.
+    /// Whether what is being edited hasn't been removed or replaced.
     private func isStillThere(in profiles: Profiles) -> Bool {
         switch editor {
         case let .input(source): profiles.mix.channels[source] != nil
-        case let .output(bus): profiles.mix.outputs[bus] != nil && profiles.mix.busMix(bus).device?.id == device?.id
-        case let .virtual(bus): mix.outputs[bus] == nil || profiles.mix.outputs[bus] != nil
+        case let .output(bus):
+            profiles.mix.outputs[bus] != nil && profiles.mix.busMix(bus).device?.id == start.device?.id
+        case let .virtual(bus): isNew || profiles.mix.outputs[bus] != nil
         case .newProfile, .duplicate, .rename: true
         }
     }
 
     /// Whether a new microphone still fits, or the one to share can still be shared.
     private func hasRoom(in profiles: Profiles) -> Bool {
-        guard case let .virtual(bus) = editor, mix.outputs[bus] == nil else { return true }
-        return reused.map(profiles.reusableEndpoints.contains) ?? profiles.canAddEndpoint
+        !isNew || reused.map(profiles.reusableEndpoints.contains) ?? profiles.canAddEndpoint
     }
 
-    /// Only what changed here. A remote may have excluded something else since, and that has to stay.
-    private func exclusions(in current: Mix, for bus: Bus) -> Set<Source> {
-        let before = mix.outputs[bus]?.exclusions ?? []
-        let now = current.outputs[bus]?.exclusions ?? []
-        return now.union(exclusions.subtracting(before)).subtracting(before.subtracting(exclusions))
+    /// Inputs to exclude that aren't there any more. One that was given another device goes on under another name, and
+    /// excluding the old one would only look as if it had worked.
+    private func goneInputs(from mix: Mix) -> Set<Source> {
+        exclusions.subtracting(start.exclusions).filter { $0.isInput && mix.channels[$0] == nil }
+    }
+
+    /// Those there are now, with what the user changed here.
+    private func exclusions(in mix: Mix, for bus: Bus) -> Set<Source> {
+        (mix.outputs[bus]?.exclusions ?? []).union(exclusions.subtracting(start.exclusions))
+            .subtracting(start.exclusions.subtracting(exclusions))
     }
 
     mutating func save(to profiles: inout Profiles) -> Outcome {
@@ -148,18 +178,22 @@ struct Draft {
         let couldChoose = channelNames(in: profiles) == channelNames
         followChannels(of: profiles)
         guard isStillThere(in: profiles) else { return .outdated }
-        guard couldChoose, accepts(in: profiles), hasRoom(in: profiles) else {
+        let gone = goneInputs(from: profiles.mix)
+        inputsMoved = !gone.isEmpty
+        guard couldChoose, accepts(in: profiles), hasRoom(in: profiles), gone.isEmpty else {
             original = profiles
-            if reused == nil, !profiles.canAddEndpoint { reused = profiles.reusableEndpoints.first }
+            exclusions.subtract(gone)
+            if isNew, reused == nil, !profiles.canAddEndpoint { reused = profiles.reusableEndpoints.first }
             return .refused
         }
         apply(to: &profiles)
-        guard case let .virtual(bus) = editor, mix.outputs[bus] == nil else { return .saved(new: nil) }
+        guard isNew, case let .virtual(bus) = editor else { return .saved(new: nil) }
         return .saved(new: endpoint(for: bus))
     }
 
     private func endpoint(for bus: Bus) -> Bus {
-        reused.map { .virtual($0.id) } ?? bus
+        guard isNew, let reused else { return bus }
+        return .virtual(reused.id)
     }
 
     private func apply(to profiles: inout Profiles) {
@@ -174,7 +208,7 @@ struct Draft {
             var new = profiles.mix
             new.customize(source, name: name, icon: icon)
             // Only a choice made here counts as one.
-            if let inputChannels, inputChannels != mix.usableChannels(source) {
+            if let inputChannels, inputChannels != start.inputChannels {
                 new.setInputChannels(inputChannels, of: source)
             }
             profiles.mix = new

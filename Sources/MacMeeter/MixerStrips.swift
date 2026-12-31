@@ -5,7 +5,8 @@ struct OutputView: View, Equatable {
     let state: OutputState
     let liveMix: LiveMix
     let edit: () -> Void
-    @State private var removing = false
+    /// The output as it was when the user asked to remove it. A remote can put another device in its place meanwhile.
+    @State private var removing: BusMix?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state == rhs.state
@@ -128,7 +129,7 @@ struct OutputView: View, Equatable {
                     }
                 }
                 Divider()
-                Button("Remove output…", systemImage: "trash", role: .destructive) { removing = true }
+                Button("Remove output…", systemImage: "trash", role: .destructive) { removing = output }
             } else {
                 Button("Edit physical output…", systemImage: "pencil", action: edit)
                     .disabled(!canEdit)
@@ -148,7 +149,7 @@ struct OutputView: View, Equatable {
                 Text("Each device can carry one mix.")
                 if state.canRemovePhysical {
                     Divider()
-                    Button("Remove output…", systemImage: "trash", role: .destructive) { removing = true }
+                    Button("Remove output…", systemImage: "trash", role: .destructive) { removing = output }
                 }
             }
         } label: {
@@ -166,20 +167,27 @@ struct OutputView: View, Equatable {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .help(deviceLabel + " · Configure " + output.name)
-        .confirmationDialog("Remove “\(output.name)” and its sends?", isPresented: $removing) {
-            Button("Remove output", role: .destructive) { liveMix.update { $0.removeOutput(bus) } }
+        .confirmationDialog(
+            "Remove “\((removing ?? output).name)” and its sends?",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            presenting: removing
+        ) { asked in
+            Button("Remove output", role: .destructive) {
+                liveMix.update { if $0.busMix(bus).device == asked.device { $0.removeOutput(bus) } }
+            }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             if removalStopsRecording {
                 Text("An app is recording from it now. It will lose this microphone.")
             } else if bus.isVirtual, !state.isLastUse {
                 Text("Another profile uses it too, so apps keep it as a silent microphone.")
             }
         }
+        .onChange(of: output.device) { removing = nil }
     }
 
     private var removalStopsRecording: Bool {
-        guard removing, !state.simulated, state.isLastUse, case let .virtual(id) = bus else { return false }
+        guard removing != nil, !state.simulated, state.isLastUse, case let .virtual(id) = bus else { return false }
         return VirtualAudio.isInUse(id)
     }
 

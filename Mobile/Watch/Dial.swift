@@ -16,6 +16,7 @@ struct Dial<Actions: View>: View {
     let isShown: Bool
     @ViewBuilder let actions: Actions
     @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
     @State private var crown = 0.0
     @State private var isTurning = false
@@ -51,7 +52,7 @@ struct Dial<Actions: View>: View {
             .accessibilityValue("\(level) percent" + (problem.map { ", " + $0 } ?? ""))
             .accessibilityAdjustableAction { direction in
                 let next = level + (direction == .increment ? 5 : -5)
-                store.perform(.setLevel(key, min(100, max(0, next))))
+                perform(.setLevel(key, min(100, max(0, next))))
             }
             HStack(spacing: 8) { actions }
                 .buttonStyle(ActionStyle())
@@ -78,7 +79,7 @@ struct Dial<Actions: View>: View {
         .onChange(of: crown) {
             // Catching up with the Mac ends at the same level, so that sends nothing back.
             let next = Int(crown.rounded())
-            if next != store.level(key).value { store.perform(.setLevel(key, next)) }
+            if next != store.level(key).value { perform(.setLevel(key, next)) }
         }
         .onChange(of: level) { if !isTurning { crown = Double(level) } }
         .onAppear {
@@ -120,7 +121,7 @@ private struct Segments: View {
 private struct LiveMeter: View {
     let id: String
     let color: Color
-    @Environment(WatchLink.self) private var link
+    @Environment(WatchConversation.self) private var link
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     var body: some View {

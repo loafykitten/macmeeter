@@ -59,28 +59,65 @@ public enum WatchCoder {
     }
 }
 
-/// What the watch has yet to hear about a mix.
-public struct WatchFeed {
-    /// What it knows, if everything sent so far arrived.
+/// The phone's side: passes on what the watch asks, and tells it what it has yet to hear.
+@MainActor
+public final class WatchDesk {
+    private let store: MixerStore
+    private let shrink: (Data) -> Data
+    /// What the watch knows, if every answer arrived.
     private var known: RemoteMix?
     /// Its last command, and the last one it knows was passed on.
     private var acknowledged = 0
     private var told = 0
+    private var wantedIcons: Set<String> = []
+    /// The newest levels it hasn't had.
+    public var meters: MeterFrame?
 
-    public init() {}
-
-    /// Start over, because something may not have arrived.
-    public mutating func reset() {
-        known = nil
+    /// `shrink` makes an icon small enough for a watch.
+    public init(_ store: MixerStore, shrink: @escaping (Data) -> Data = { $0 }) {
+        self.store = store
+        self.shrink = shrink
     }
 
-    public mutating func acknowledge(_ number: Int) {
-        acknowledged = number
+    public func answer(_ request: WatchRequest, status: WatchUpdate.Status) -> WatchUpdate {
+        if request.needsAll {
+            known = nil
+            acknowledged = 0
+        }
+        request.messages.forEach(pass)
+        defer { meters = nil }
+        return WatchUpdate(status: status, messages: news(), meters: meters)
     }
 
-    /// The message that brings the watch up to date, or nil if it is.
-    public mutating func next(_ mix: RemoteMix?) -> MacMessage? {
-        guard var mix else { return nil }
+    private func pass(_ message: RemoteMessage) {
+        switch message {
+        case let .command(command, place, number):
+            // One that comes too late is dropped here, without a word on the phone. The watch shows what became of it.
+            if let current = store.latest?.place, place.allows(command, in: current) {
+                store.perform(command, in: place)
+            }
+            acknowledged = number
+        case let .icon(bundleID):
+            wantedIcons.insert(bundleID)
+            store.wantIcon(bundleID)
+        case .hello, .showMeters: break
+        }
+    }
+
+    private func news() -> [MacMessage] {
+        var messages: [MacMessage] = []
+        if let message = nextMix() { messages.append(message) }
+        // One at a time, so a long list of them doesn't hold up the rest.
+        if let bundleID = wantedIcons.first(where: { store.icons[$0] != nil }), let icon = store.icons[bundleID] {
+            wantedIcons.remove(bundleID)
+            messages.append(.icon(bundleID: bundleID, icon.isEmpty ? nil : shrink(icon)))
+        }
+        return messages
+    }
+
+    /// What brings the watch up to date, or nil if it is.
+    private func nextMix() -> MacMessage? {
+        guard var mix = store.latest else { return nil }
         // Answering these takes a bigger screen.
         mix.notices = []
         mix.footnote = ""

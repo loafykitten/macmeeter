@@ -8,8 +8,9 @@ import Observation
 public final class RemoteClient {
     public enum State: Equatable, Sendable {
         case stopped
-        /// Not found yet, or found and not connected yet.
+        /// Not found yet, or found and not connected yet. What the store shows may be old.
         case connecting
+        /// The Mac has said how its mixer is now, and can be told to change it.
         case connected
         /// The Mac has removed this device, so they have to pair again.
         case forgotten
@@ -108,18 +109,22 @@ public final class RemoteClient {
         channel.onFrame = { [weak self] in self?.receive($0) }
         channel.onEnd = { [weak self] in self?.ended($0) }
         self.channel = channel
+        lastHeard = .now
         channel.start()
+        watch(channel)
     }
 
-    /// Levels arrive all the time while they are on screen. When they stop, the Mac has gone, though the network may
-    /// take a while to say so.
+    /// Give up on a Mac that has gone quiet, though the network may take a while to say so. Levels arrive all the time
+    /// while they are on screen, and a new connection starts with the mix.
     private func watch(_ channel: RemoteChannel) {
         watchdog?.cancel()
         watchdog = Task { [weak self, weak channel] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, let channel, self.channel === channel else { return }
-                guard self.showsMeters, ContinuousClock.now - self.lastHeard > .seconds(3) else { continue }
+                let quiet = ContinuousClock.now - self.lastHeard
+                guard self.state == .connected ? self.showsMeters && quiet > .seconds(3) : quiet > .seconds(6)
+                else { continue }
                 channel.close()
                 return self.ended(.closed)
             }
@@ -154,11 +159,15 @@ public final class RemoteClient {
         case let .message(data):
             // One from a newer Mac that this version doesn't know is skipped.
             guard let message = try? JSONDecoder().decode(MacMessage.self, from: data) else { return }
-            if case let .welcome(version, name) = message { welcomed(version, name) }
             store.receive(message)
-            if message == .removed {
+            switch message {
+            case let .welcome(version, name): welcomed(version, name)
+            // Until now everything on screen was from before, and nobody may act on that.
+            case .mix where state == .connecting: ready()
+            case .removed:
                 channel?.close()
                 ended(.unknownKey)
+            default: break
             }
         }
     }
@@ -171,10 +180,12 @@ public final class RemoteClient {
             channel = nil
             return
         }
+    }
+
+    private func ready() {
         failures = 0
         state = .connected
         store.send = { [weak self] in self?.channel?.send($0) }
-        if let channel { watch(channel) }
         if showsMeters { channel?.send(RemoteMessage.showMeters(true)) }
     }
 }

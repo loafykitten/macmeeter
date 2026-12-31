@@ -229,8 +229,11 @@ final class RemoteControl {
             remotesChanged()
             changed()
         case _ where remote.device == nil: break
-        case let .command(command, profile, number):
-            if let reason = model.perform(command, profile: profile) { remote.channel.send(MacMessage.refused(reason)) }
+        case let .command(command, place, number):
+            if let reason = model.perform(command, in: place) {
+                // A slider goes back by itself, and one that is being dragged would say so at every step.
+                if case .setLevel = command {} else { remote.channel.send(MacMessage.refused(reason)) }
+            }
             remote.acknowledged = number
             changed()
         case let .showMeters(show):

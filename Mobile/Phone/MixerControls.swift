@@ -26,15 +26,15 @@ struct MuteButton: View {
 }
 
 extension MuteButton {
-    init(source: RemoteSource, store: MixerStore) {
+    init(source: RemoteSource, perform: @escaping (RemoteCommand) -> Void) {
         self.init(name: source.name, isMuted: source.isMuted, isMic: source.kind == .input) {
-            store.perform(.setSourceMuted(source.id, !source.isMuted))
+            perform(.setSourceMuted(source.id, !source.isMuted))
         }
     }
 
-    init(output: RemoteOutput, store: MixerStore) {
+    init(output: RemoteOutput, perform: @escaping (RemoteCommand) -> Void) {
         self.init(name: output.name, isMuted: output.isMuted) {
-            store.perform(.setOutputMuted(output.id, !output.isMuted))
+            perform(.setOutputMuted(output.id, !output.isMuted))
         }
     }
 }
@@ -52,6 +52,7 @@ struct SendCell: View {
     let output: RemoteOutput
     var style = Style.wide
     @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @State private var isAsking = false
 
     private var send: RemoteSend {
@@ -80,7 +81,7 @@ struct SendCell: View {
                 .accessibilityLabel("\(source.name) is excluded from \(output.name)")
         } else if send.isOn {
             HStack(spacing: 4) {
-                Button { store.perform(.stopSend(source: source.id, output: output.id)) } label: {
+                Button { perform(.stopSend(source: source.id, output: output.id)) } label: {
                     Image(systemName: "power.circle.fill").font(.system(size: 26)).foregroundStyle(output.color)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
@@ -89,8 +90,12 @@ struct SendCell: View {
                 level
             }
             .opacity(isDimmed ? 0.48 : 1)
-        } else {
+        } else if output.isConnected {
             off
+        } else {
+            // It can't be turned on for whichever device comes next.
+            Text("—").foregroundStyle(Palette.subdued).frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityLabel(name + " is off")
         }
     }
 
@@ -135,7 +140,7 @@ struct SendCell: View {
     }
 
     private func start() {
-        store.perform(.startSend(source: source.id, output: output.id, device: output.device))
+        perform(.startSend(source: source.id, output: output.id))
     }
 }
 
@@ -154,8 +159,6 @@ private struct MonitoringQuestion: ViewModifier {
             } message: {
                 Text("Speakers can cause feedback. With hardware monitoring, you may hear yourself twice.")
             }
-            // The question was about this device. If the Mac puts another in its place, it has to be asked again.
-            .onChange(of: output.device) { isAsking = false }
         } else {
             content
         }
@@ -174,7 +177,7 @@ struct OutputHeader: View {
 
     let output: RemoteOutput
     let style: Style
-    @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
 
     var body: some View {
         VStack(alignment: .leading, spacing: style == .large ? 6 : 4) {
@@ -195,7 +198,7 @@ struct OutputHeader: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if style == .large, output.isConnected { MuteButton(output: output, store: store) }
+                if style == .large, output.isConnected { MuteButton(output: output, perform: perform) }
             }
             if output.isConnected { levels } else { absence }
         }
@@ -210,7 +213,7 @@ struct OutputHeader: View {
     private var levels: some View {
         VStack(alignment: .leading, spacing: style == .large ? 6 : 4) {
             HStack(spacing: 8) {
-                if style != .large { MuteButton(output: output, store: store) }
+                if style != .large { MuteButton(output: output, perform: perform) }
                 HStack(spacing: 8) {
                     LevelSlider(key: .output(output.id), name: output.name + " output", color: output.color,
                                 isOutput: true)

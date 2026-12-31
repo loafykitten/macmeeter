@@ -22,7 +22,7 @@ public final class MixerStore {
     /// A command the Mac hasn't answered.
     private struct Pending {
         let number: Int
-        let profile: UUID
+        let place: RemotePlace
         let command: RemoteCommand
     }
 
@@ -84,8 +84,8 @@ public final class MixerStore {
     }
 
     private func showOutline() {
-        // Nothing may move under a finger. But another profile is another mixer, and its sliders start afresh.
-        guard holds == 0 || shown?.profile != mix?.profile else { return }
+        // Nothing may move under a finger. But what it holds may be another output by now, and then it has to let go.
+        guard holds == 0 || shown?.place != mix?.place else { return }
         let outline = shown?.withoutLevels
         if outline != mix { mix = outline }
     }
@@ -102,14 +102,23 @@ public final class MixerStore {
 
     // MARK: Changing
 
+    /// Whether anything can be changed now.
+    public var isLive: Bool {
+        isDemo || send != nil
+    }
+
     /// Whether the Mac still has to answer something.
     var isWaiting: Bool {
         !pending.isEmpty
     }
 
-    public func perform(_ command: RemoteCommand) {
-        // The one the user is looking at, which isn't always the newest.
-        guard let profile = mix?.profile else { return }
+    /// `place` is where the user was when they started: when a question opened, or a drag began.
+    public func perform(_ command: RemoteCommand, in place: RemotePlace) {
+        guard let shown, place.allows(command, in: shown.place) else {
+            if case .setLevel = command { return }
+            refusal = "The mixer has just changed on your Mac. Look again before you change it."
+            return
+        }
         if isDemo { return performInDemo(command) }
         guard let send else { return }
         lastNumber += 1
@@ -117,11 +126,11 @@ public final class MixerStore {
         if case let .setLevel(key, _) = command {
             pending.removeAll { if case .setLevel(key, _) = $0.command { true } else { false } }
         }
-        pending.append(Pending(number: lastNumber, profile: profile, command: command))
+        pending.append(Pending(number: lastNumber, place: place, command: command))
         var new = shown
-        new?.apply(command)
+        new.apply(command)
         show(new)
-        send(.command(command, profile: profile, number: lastNumber))
+        send(.command(command, place: place, number: lastNumber))
     }
 
     private func performInDemo(_ command: RemoteCommand) {
@@ -170,7 +179,8 @@ public final class MixerStore {
     private func settle(_ acknowledged: Int) {
         pending.removeAll { $0.number <= acknowledged }
         var new = confirmed
-        for item in pending where item.profile == new?.profile {
+        for item in pending {
+            guard let place = new?.place, item.place.allows(item.command, in: place) else { continue }
             new?.apply(item.command)
         }
         show(new)

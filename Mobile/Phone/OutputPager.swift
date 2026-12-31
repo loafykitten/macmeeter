@@ -60,13 +60,13 @@ struct OutputPager: View {
 private struct SourceRow: View {
     let source: RemoteSource
     let output: RemoteOutput
-    @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 SourceLabel(source: source)
-                MuteButton(source: source, store: store)
+                MuteButton(source: source, perform: perform)
             }
             SendCell(source: source, output: output).padding(.leading, -3).padding(.trailing, 6)
                 // Both lines are as tall as a finger, and most of that is air.

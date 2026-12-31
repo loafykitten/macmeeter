@@ -34,9 +34,8 @@ public struct RemoteLevelChange: Codable, Equatable, Sendable {
 public enum RemoteMessage: Codable, Equatable, Sendable {
     /// The first message on every connection. `device` is only for showing which ones are connected.
     case hello(version: Int, device: UUID)
-    /// `profile` is the one the user was looking at. If the Mac has moved on to another, the command is refused.
-    /// `number` goes up by one each time.
-    case command(RemoteCommand, profile: UUID, number: Int)
+    /// `place` is what the user was looking at. `number` goes up by one each time.
+    case command(RemoteCommand, place: RemotePlace, number: Int)
     case showMeters(Bool)
     case icon(bundleID: String)
 }

@@ -83,9 +83,9 @@ private func until(_ condition: () -> Bool) async throws {
     #expect(store.options == RemoteOptions(rig.model))
 
     let level = RemoteLevel.send(source: Source.music.rawValue, output: "personal")
-    store.perform(.setLevel(level, 12))
-    store.perform(.setSourceMuted(Source.chat.rawValue, true))
-    store.perform(.stopSend(source: Source.music.rawValue, output: "room"))
+    try store.perform(.setLevel(level, 12), in: #require(store.latest?.place))
+    try store.perform(.setSourceMuted(Source.chat.rawValue, true), in: #require(store.latest?.place))
+    try store.perform(.stopSend(source: Source.music.rawValue, output: "room"), in: #require(store.latest?.place))
     try await until { rig.model.profiles.mix.channels[.chat]?.muted == true }
     #expect(rig.model.profiles.mix.send(.music, .personal).level == 12)
     try await until { !rig.model.profiles.mix.send(.music, .room).enabled }
@@ -108,11 +108,11 @@ private func until(_ condition: () -> Bool) async throws {
     let first = rig.model.profiles.selected
     // The Mac moves on while the phone still shows the first.
     rig.model.profiles.create("Second", copyCurrent: true)
-    store.perform(.setSourceMuted(Source.music.rawValue, true))
+    try store.perform(.setSourceMuted(Source.music.rawValue, true), in: #require(store.latest?.place))
     try await until { store.refusal != nil && store.mix?.profile == rig.model.profiles.selected }
     #expect(rig.model.profiles.mix.channels[.music]?.muted == false)
     #expect(store.mix?.source(Source.music.rawValue)?.isMuted == false)
-    store.perform(.selectProfile(first))
+    try store.perform(.selectProfile(first), in: #require(store.latest?.place))
     try await until { rig.model.profiles.selected == first }
 }
 
@@ -194,9 +194,8 @@ private func until(_ condition: () -> Bool) async throws {
     defer { rig.close() }
     let model = rig.model
     func perform(_ command: RemoteCommand) -> String? {
-        model.perform(command, profile: model.profiles.selected)
+        model.perform(command, in: model.place)
     }
-    let headphones = model.profiles.mix.busMix(.personal).device?.id
     #expect(perform(.createProfile(name: "  Untitled ")) != nil)
     #expect(perform(.createProfile(name: " ")) != nil)
     #expect(perform(.duplicateProfile(name: "Evening")) == nil)
@@ -212,13 +211,13 @@ private func until(_ condition: () -> Bool) async throws {
 
     #expect(perform(.addVirtualOutput(name: "Calls", shared: nil, excluded: [Source.chat.rawValue])) == nil)
     let calls = try #require(model.profiles.mix.virtualBuses.last)
-    #expect(perform(.startSend(source: Source.chat.rawValue, output: calls.key, device: nil)) == nil)
+    #expect(perform(.startSend(source: Source.chat.rawValue, output: calls.key)) == nil)
     #expect(!model.profiles.mix.send(.chat, calls).enabled)
     #expect(perform(.editVirtualOutput(calls.key, name: "Virtual Mic", exclude: [], include: [])) != nil)
     #expect(perform(.editVirtualOutput(calls.key, name: "Meetings", exclude: [], include: [])) == nil)
     #expect(model.profiles.mix.busMix(calls).name == "Meetings")
-    #expect(perform(.removeOutput(calls.key, device: nil)) == nil)
-    #expect(perform(.editPhysicalOutput("personal", device: headphones, name: "Cans", symbol: "headphones")) == nil)
+    #expect(perform(.removeOutput(calls.key)) == nil)
+    #expect(perform(.editPhysicalOutput("personal", name: "Cans", symbol: "headphones")) == nil)
     #expect(model.profiles.mix.busMix(.personal).name == "Cans")
 
     // Switches say what they should become, so asking twice changes nothing.
@@ -237,7 +236,7 @@ private func until(_ condition: () -> Bool) async throws {
     func edit(_ names: [String]) -> String? {
         rig.model.perform(.editInput(source: input.rawValue, name: "Mic", symbol: "mic.fill",
                                      channels: .init(channels: [0], names: names)),
-                          profile: rig.model.profiles.selected)
+                          in: rig.model.place)
     }
     #expect(edit(names + ["Loopback"]) != nil)
     #expect(rig.model.profiles.mix.name(input) != "Mic")
@@ -286,7 +285,7 @@ private func until(_ condition: () -> Bool) async throws {
     rig.control.remove(device)
     try await until { client.state == .forgotten }
     let before = store.latest
-    store.perform(.setSourceMuted(Source.music.rawValue, true))
+    try store.perform(.setSourceMuted(Source.music.rawValue, true), in: #require(store.latest?.place))
     #expect(store.latest == before)
 }
 
@@ -300,4 +299,50 @@ private func until(_ condition: () -> Bool) async throws {
     #expect(!rig.control.isOn)
     rig.control.pairing.stop()
     #expect(!rig.control.isOn && rig.control.ports.control == nil)
+}
+
+/// After a break, what the phone still shows is from before. Nobody may act on that.
+@MainActor
+@Test func nothingWorksUntilTheMacHasSaidHowThingsAre() async throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    let mac = try await rig.pair()
+    let (client, store) = try await rig.connect(mac)
+    client.stop()
+    defer { client.stop() }
+    // A Mac that says hello and then takes its time.
+    let parameters = RemoteService.parameters(keys: [(mac.phone, mac.key)])
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: parameters)
+    @MainActor final class SlowMac {
+        var channel: RemoteChannel?
+        var received: [RemoteMessage] = []
+    }
+    let server = SlowMac()
+    listener.newConnectionHandler = { connection in
+        MainActor.assumeIsolated {
+            let channel = RemoteChannel(connection)
+            channel.onFrame = { [weak channel] frame in
+                guard case let .message(data) = frame,
+                      let message = try? JSONDecoder().decode(RemoteMessage.self, from: data) else { return }
+                server.received.append(message)
+                if case .hello = message {
+                    channel?.send(MacMessage.welcome(version: remoteProtocolVersion, name: "Slow Mac"))
+                }
+            }
+            channel.start()
+            server.channel = channel
+        }
+    }
+    listener.start(queue: .main)
+    defer { listener.cancel(); server.channel?.close() }
+    try await until { listener.port?.rawValue ?? 0 != 0 }
+    client.start(at: rig.endpoint(listener.port))
+    try await until { client.macName == "Slow Mac" }
+    #expect(client.state == .connecting && store.mix != nil && !store.isLive)
+    try store.perform(.setMixing(false), in: #require(store.latest?.place))
+    #expect(store.latest?.isMixing == true)
+    server.channel?.send(MacMessage.mix(.demo, acknowledged: 0))
+    try await until { client.state == .connected }
+    #expect(server.received.count == 1 && store.isLive)
 }

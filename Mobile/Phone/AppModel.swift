@@ -56,15 +56,14 @@ final class AppModel {
     /// Whether a watch is using the connection.
     @ObservationIgnored private var isRelaying = false
 
-    private static let macKey = "mac"
+    /// Tests keep theirs apart.
+    private static let macKey = "mac" + (Keychain.pairings.map { "." + $0 } ?? "")
 
     init() {
-        #if DEBUG
-            if let mix = Launch.demo {
-                session = Session(demo: mix)
-                return
-            }
-        #endif
+        if let mix = Launch.demo {
+            session = Session(demo: mix)
+            return
+        }
         loadIfNeeded()
     }
 
@@ -95,24 +94,31 @@ final class AppModel {
     }
 
     func paired(with mac: PairedMac) {
-        if save(macs.filter { $0.id != mac.id } + [mac]) {
+        let isSaved = change { macs in
+            macs.removeAll { $0.id == mac.id }
+            macs.append(mac)
+        }
+        if isSaved {
             choose(mac)
         } else {
             problem = "This device couldn’t save its key for \(mac.mac.name). Remove it on your Mac, then pair again."
         }
     }
 
-    /// Changes the list only if it will still be so next time.
-    private func save(_ new: [PairedMac]) -> Bool {
+    /// Changes the list as it is in the keychain, and only if it will still be so next time.
+    private func change(_ edit: (inout [PairedMac]) -> Void) -> Bool {
         loadIfNeeded()
-        guard isLoaded, Keychain.save(new) else { return false }
+        guard isLoaded else { return false }
+        var new = macs
+        edit(&new)
+        guard Keychain.save(new) else { return false }
         macs = new
         return true
     }
 
     /// Forget a Mac's key. The Mac still lists this device until it is removed there too.
     func forget(_ mac: PairedMac) {
-        guard save(macs.filter { $0.id != mac.id }) else {
+        guard change({ macs in macs.removeAll { $0.id == mac.id } }) else {
             problem = "\(mac.mac.name) couldn’t be forgotten. Try again."
             return
         }
@@ -132,9 +138,21 @@ final class AppModel {
         connectIfNeeded()
     }
 
+    // MARK: The screen
+
+    /// The windows that want the screen to stay on. An iPad can show several.
+    @ObservationIgnored private var awake: Set<UUID> = []
+
+    func keepAwake(_ keep: Bool, for window: UUID) {
+        if keep { awake.insert(window) } else { awake.remove(window) }
+        UIApplication.shared.isIdleTimerDisabled = !awake.isEmpty
+    }
+
     // MARK: Connecting
 
     func enterForeground() {
+        // Only a watch can have asked for anything meanwhile, and it has shown what became of it.
+        if !isInForeground { session?.store.refusal = nil }
         isInForeground = true
         connectIfNeeded()
     }

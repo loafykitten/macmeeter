@@ -23,7 +23,9 @@ flowchart LR
 
 - **It is off until the user turns it on**, and then only devices they have allowed can connect.
 - **A remote's edits go the same way as the window's**, through `MixerModel` and the same checks. Its sheets use the same [Draft](../Sources/MacMeeter/Draft.swift).
-- **What a remote shows is always a little behind, so a command says what the user was looking at.** It names the profile, and for a physical output the device in it. If the Mac has another there now, the command is refused. The answer to a notice names the device it offered. [RemoteRaceTests](../Tests/MacMeeterTests/RemoteRaceTests.swift) changes each of these between question and answer.
+- **What a remote shows is always a little behind, so every command says what it was meant for**: the profile, and the device that is each output. If either has changed, the Mac refuses. Someone may have put speakers where the headphones were, and an unmute, a drag or an answer meant for the one mustn't be heard on the other. Only what silences something is done all the same. See [RemotePlace](../Sources/MixerRemote/RemotePlace.swift) and [RemoteRaceTests](../Tests/MacMeeterTests/RemoteRaceTests.swift).
+- **On the screen it works the same way.** Views act through `perform`, which belongs to the place they were drawn for. When that changes, drags and questions end.
+- **Nothing can be changed until the Mac has said how things are now**, on every new connection.
 - **An edit says only what it changes.** A sheet that was open while someone else excluded a source mustn't let it back in.
 - **Switches say what they should become, never "toggle".** One that arrives twice does no harm.
 - **Nothing is done later than the user meant it.** Whatever the Mac hasn't answered when the connection drops is forgotten.
@@ -63,6 +65,6 @@ xcodebuild -project Mobile/MacMeeter.xcodeproj -scheme MacMeeter \
     -destination 'platform=iOS Simulator,name=iPhone Air' test
 ```
 
-In debug builds, `-demo busy -show source` opens a made-up mix on one screen. See [Launch.swift](../Mobile/Shared/Launch.swift).
+`-demo busy -show source` opens a made-up mix on one screen. See [Launch.swift](../Mobile/Shared/Launch.swift).
 
 **Watch and phone simulators only talk after some persuasion.** Boot the watch before the phone, and wait until `xcrun simctl list pairs` says connected. If messages never arrive, the phone is missing a service. Start it with `xcrun simctl spawn <phone> launchctl enable user/501/com.apple.appconduitd`, then `launchctl bootstrap` with its file from the runtime's `NanoLaunchDaemons`. Answers can take seconds there, nearly all of it between the simulators.

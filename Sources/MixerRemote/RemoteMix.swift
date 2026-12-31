@@ -112,7 +112,7 @@ public struct RemoteOutput: Codable, Equatable, Identifiable, Sendable {
     }
 
     public let id: String
-    /// Which device a physical output is. Commands name it, because the user may have chosen another on the Mac since.
+    /// Which device a physical output is. See `RemotePlace`.
     public var device: String?
     public var name: String
     /// The device behind a renamed output.

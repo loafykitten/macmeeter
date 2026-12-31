@@ -62,6 +62,7 @@ struct ProfileSheet: View {
     let mix: RemoteMix
     let sheet: MixerSheet
     @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @State private var name: String
 
     init(mix: RemoteMix, sheet: MixerSheet) {
@@ -100,9 +101,9 @@ struct ProfileSheet: View {
 
     private func save() {
         switch sheet {
-        case .newProfile: store.perform(.createProfile(name: name.trimmed))
-        case .duplicateProfile: store.perform(.duplicateProfile(name: name.trimmed))
-        default: store.perform(.renameProfile(name: name.trimmed))
+        case .newProfile: perform(.createProfile(name: name.trimmed))
+        case .duplicateProfile: perform(.duplicateProfile(name: name.trimmed))
+        default: perform(.renameProfile(name: name.trimmed))
         }
     }
 }
@@ -111,6 +112,7 @@ struct InputEditor: View {
     let mix: RemoteMix
     let source: RemoteSource
     @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @State private var name: String
     @State private var symbol: String
     /// Nil until the user picks some here. Saving other changes must not choose for them.
@@ -127,8 +129,8 @@ struct InputEditor: View {
         let taken = mix.sources.filter { $0.id != source.id }.map(\.name)
         let channels = store.options.channels[source.id]
         Editor(title: "Edit input", action: "Save", isValid: name.isFree(in: taken)) {
-            store.perform(.editInput(source: source.id, name: name.trimmed, symbol: symbol,
-                                     channels: picked.map { .init(channels: $0, names: channels?.names ?? []) }))
+            perform(.editInput(source: source.id, name: name.trimmed, symbol: symbol,
+                               channels: picked.map { .init(channels: $0, names: channels?.names ?? []) }))
         } content: {
             Section {
                 NameField(name: $name, taken: taken)
@@ -146,15 +148,13 @@ struct OutputEditor: View {
     let mix: RemoteMix
     let output: RemoteOutput
     @Environment(MixerStore.self) private var store
-    /// The one this sheet was opened for.
-    @State private var device: String?
+    @Environment(\.perform) private var perform
     @State private var name: String
     @State private var symbol: String
 
     init(mix: RemoteMix, output: RemoteOutput) {
         self.mix = mix
         self.output = output
-        _device = State(initialValue: output.device)
         _name = State(initialValue: output.name)
         _symbol = State(initialValue: output.symbol)
     }
@@ -162,7 +162,7 @@ struct OutputEditor: View {
     var body: some View {
         let taken = mix.outputs.filter { $0.id != output.id }.map(\.name)
         Editor(title: "Edit physical output", action: "Save", isValid: name.isFree(in: taken)) {
-            store.perform(.editPhysicalOutput(output.id, device: device, name: name.trimmed, symbol: symbol))
+            perform(.editPhysicalOutput(output.id, name: name.trimmed, symbol: symbol))
         } content: {
             Section {
                 NameField(name: $name, taken: taken)
@@ -178,6 +178,7 @@ struct MicrophoneEditor: View {
     /// Nil for a new one.
     let output: RemoteOutput?
     @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
     @State private var name = ""
     @State private var excluded: Set<String> = []
     @State private var before: Set<String> = []
@@ -191,10 +192,10 @@ struct MicrophoneEditor: View {
                action: output == nil ? "Add output" : "Save", isValid: name.isFree(in: taken)) {
             if let output {
                 // Compared with what this sheet showed at first, not with what the Mac may have now.
-                store.perform(.editVirtualOutput(output.id, name: name.trimmed, exclude: excluded.subtracting(before),
-                                                 include: before.subtracting(excluded)))
+                perform(.editVirtualOutput(output.id, name: name.trimmed, exclude: excluded.subtracting(before),
+                                           include: before.subtracting(excluded)))
             } else {
-                store.perform(.addVirtualOutput(name: name.trimmed, shared: shared, excluded: excluded))
+                perform(.addVirtualOutput(name: name.trimmed, shared: shared, excluded: excluded))
             }
         } content: {
             Section { NameField(name: $name, taken: taken) }

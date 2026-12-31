@@ -5,11 +5,9 @@ import WatchConnectivity
 /// Lets a watch use this phone's connection to the Mac, even while the phone's own screen is off.
 final class WatchRelay: NSObject {
     private let model: AppModel
-    private var feed = WatchFeed()
-    /// The mixer the watch is looking at.
+    /// Serves the mixer the watch is looking at.
+    private var desk: WatchDesk?
     private weak var session: AppModel.Session?
-    private var meters: MeterFrame?
-    private var wantedIcons: Set<String> = []
     /// Lets go of the Mac when the watch has gone quiet.
     private var expiry: Task<Void, Never>?
     private var background = UIBackgroundTaskIdentifier.invalid
@@ -32,24 +30,7 @@ final class WatchRelay: NSObject {
         }
         stayAwake()
         follow()
-        if request.needsAll { feed = WatchFeed() }
-        request.messages.forEach(pass)
-        defer { meters = nil }
-        return WatchUpdate(status: status, messages: news(), meters: meters)
-    }
-
-    private func pass(_ message: RemoteMessage) {
-        guard let store = session?.store else { return }
-        switch message {
-        case let .command(command, profile, number):
-            if store.mix?.profile == profile { store.perform(command) }
-            // Done or not, the watch now shows what the phone does.
-            feed.acknowledge(number)
-        case let .icon(bundleID):
-            wantedIcons.insert(bundleID)
-            store.wantIcon(bundleID)
-        case .hello, .showMeters: break
-        }
+        return desk?.answer(request, status: status) ?? WatchUpdate(status: status)
     }
 
     private var status: WatchUpdate.Status {
@@ -62,27 +43,14 @@ final class WatchRelay: NSObject {
         }
     }
 
-    /// Everything the watch doesn't know yet.
-    private func news() -> [MacMessage] {
-        guard let store = session?.store else { return [] }
-        var messages: [MacMessage] = []
-        if let message = feed.next(store.latest) { messages.append(message) }
-        // One at a time, so a long list of them doesn't hold up the rest.
-        if let bundleID = wantedIcons.first(where: { store.icons[$0] != nil }), let icon = store.icons[bundleID] {
-            wantedIcons.remove(bundleID)
-            messages.append(.icon(bundleID: bundleID, icon.isEmpty ? nil : icon.smallIcon))
-        }
-        return messages
-    }
-
     // MARK: While the watch is in use
 
     private func follow() {
-        guard session !== model.session else { return }
+        guard session !== model.session || desk == nil else { return }
         session?.meters.onFrame = nil
         session = model.session
-        feed = WatchFeed()
-        session?.meters.onFrame = { [weak self] in self?.meters = $0 }
+        desk = session.map { WatchDesk($0.store, shrink: \.smallIcon) }
+        session?.meters.onFrame = { [weak self] in self?.desk?.meters = $0 }
     }
 
     private func stayAwake() {
@@ -109,7 +77,7 @@ final class WatchRelay: NSObject {
         expiry = nil
         session?.meters.onFrame = nil
         session = nil
-        meters = nil
+        desk = nil
         model.setRelaying(false)
         endBackgroundTask()
     }

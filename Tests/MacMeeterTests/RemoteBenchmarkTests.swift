@@ -43,11 +43,11 @@ struct RemoteBenchmarks {
         store.send = { _ in }
         store.receive(.mix(RemoteMix(rig.model), acknowledged: 0))
         let key = try RemoteLevel.send(source: #require(store.mix?.sources.first?.id), output: "personal")
-        let followed = store.level(key)
+        let followed = store.level(key), place = rig.model.place
         var level = 0
         report("remote-drag-step-21-sources", time(2000) {
             level = level % 90 + 5
-            store.perform(.setLevel(key, level))
+            store.perform(.setLevel(key, level), in: place)
             precondition(followed.value == level)
         }, "µs")
     }
@@ -88,7 +88,7 @@ struct RemoteBenchmarks {
         var times: [Double] = []
         for step in 0 ..< 300 {
             let start = ContinuousClock.now
-            store.perform(.setLevel(key, step % 90 + 5))
+            store.perform(.setLevel(key, step % 90 + 5), in: rig.model.place)
             while store.isWaiting {
                 await Task.yield()
             }

@@ -226,14 +226,14 @@ private struct GroupMenu: View {
 private struct GridRow: View {
     let source: RemoteSource
     let columns: GridView.Columns
-    @Environment(MixerStore.self) private var store
+    @Environment(\.perform) private var perform
 
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 4) {
                 SourceLabel(source: source, iconSize: columns.isNarrow ? 34 : 38, showsDetail: !columns.isNarrow,
                             isNarrow: columns.isNarrow)
-                MuteButton(source: source, store: store)
+                MuteButton(source: source, perform: perform)
             }
             .padding(.leading, columns.isNarrow ? 10 : 14).padding(.trailing, columns.isNarrow ? 4 : 8)
             .frame(width: columns.source)
