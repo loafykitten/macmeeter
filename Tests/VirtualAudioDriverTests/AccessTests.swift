@@ -177,6 +177,81 @@ extension DriverTests {
         await writer.value
     }
 
+    /// Many apps look at every device, whoever it belongs to, and none of them may keep its owner out.
+    @Test func othersCannotFillTheTable() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        for id in 1000 ..< 1300 {
+            // Another user's apps, and this user's other apps on the hidden feed.
+            TestClient(driver: driver, device: endpoint.microphone, id: UInt32(id)).add(process: 1, bundle: nil)
+            TestClient(driver: driver, device: endpoint.feed, id: UInt32(id)).add(process: getpid(), bundle: "other")
+        }
+        let feed = try endpoint.startFeed(client: 1)
+        let reader = endpoint.startReader(client: 2)
+        feed.write(at: 0) { _ in 1 }
+        #expect(reader.read(at: 0).allSatisfy { $0 == 1 })
+    }
+
+    /// The timeline starts again once nobody is on it, so it has to be right about who is.
+    @Test func onlyThoseWhoStartedCanStop() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        let seed = driver.zeroTime(endpoint.microphone).seed
+        func isUntouched() throws -> Bool {
+            // This would start a new timeline if nobody seemed to be listening.
+            let feed = try endpoint.startFeed(client: 9)
+            feed.write(at: 0) { _ in 1 }
+            let isHeard = reader.read(at: 0).allSatisfy { $0 == 1 }
+            feed.stop()
+            return try isHeard && driver.isRunning(endpoint.microphone) &&
+                driver.zeroTime(endpoint.microphone).seed == seed
+        }
+        #expect(try isUntouched())
+        let theirs = TestClient(driver: driver, device: endpoint.microphone, id: 3)
+        theirs.add(process: 1, bundle: nil)
+        #expect(theirs.start() != noErr)
+        theirs.stop(removing: false)
+        #expect(try isUntouched())
+        theirs.stop()
+        theirs.stop(removing: false)
+        #expect(try isUntouched())
+        // One of the owner's that never started, and one that stops twice.
+        let idle = TestClient(driver: driver, device: endpoint.microphone, id: 4)
+        idle.add(process: getpid(), bundle: nil)
+        idle.stop(removing: false)
+        #expect(try isUntouched())
+        let second = endpoint.startReader(client: 5)
+        second.stop(removing: false)
+        second.stop(removing: false)
+        #expect(try isUntouched())
+        reader.stop()
+        #expect(try !driver.isRunning(endpoint.microphone))
+        _ = endpoint.startReader(client: 6)
+        #expect(driver.zeroTime(endpoint.microphone).seed != seed)
+    }
+
+    /// An app that crashes may leave without stopping.
+    @Test func leavingCountsAsStopping() throws {
+        try driver.configure(["a": "One"])
+        let endpoint = try driver.endpoint("a")
+        let reader = endpoint.startReader(client: 2)
+        #expect(reader.start() == noErr)
+        let feed = try endpoint.startFeed(client: 1)
+        feed.write(at: 0) { _ in 1 }
+        feed.leave()
+        #expect(try !driver.isRunning(endpoint.feed) && driver.isRunning(endpoint.microphone))
+        // Neither a late write nor the lost feed's place is in the way of the next.
+        feed.write(at: 512) { _ in 1 }
+        let next = try endpoint.startFeed(client: 3)
+        #expect(reader.read(at: 512).allSatisfy { $0 == 0 })
+        next.write(at: 2048) { _ in 0.5 }
+        #expect(reader.read(at: 2048).allSatisfy { $0 == 0.5 })
+        next.leave()
+        reader.leave()
+        #expect(try !driver.isRunning(endpoint.microphone))
+    }
+
     @Test func tooManyClientsAreRefusedInsteadOfUnchecked() throws {
         try driver.configure(["a": "One"])
         let endpoint = try driver.endpoint("a")
@@ -186,6 +261,9 @@ extension DriverTests {
             if client.register(process: getpid(), bundle: nil) == noErr { accepted += 1 }
         }
         #expect(accepted == 256)
+        // One that is known already doesn't need another place.
+        #expect(TestClient(driver: driver, device: endpoint.microphone, id: 7).register(process: getpid(), bundle: nil)
+            == noErr)
     }
 
     /// Run with `--sanitize=thread`. Endpoints come and go while callbacks are inside them.

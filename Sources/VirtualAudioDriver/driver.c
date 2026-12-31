@@ -37,6 +37,8 @@ typedef struct {
     _Atomic uint32_t user;
     _Atomic AudioObjectID device;
     bool trusted;
+    /// Times it has started the microphone and not stopped it yet. Guarded by `lock`.
+    uint32_t starts;
 } Client;
 
 typedef struct {
@@ -56,6 +58,7 @@ typedef struct {
     CFStringRef name;
     /// What other apps see. Everyone sees every device, so a name two users share gets the owner's name added.
     CFStringRef shown_name;
+    /// Only those who may use it, or others could fill it up.
     Client clients[CLIENT_LIMIT];
 
     /// Clients running on each device. Guarded by `lock`.
@@ -666,28 +669,58 @@ static OSStatus set_property_data(AudioServerPlugInDriverRef driver, AudioObject
 
 // MARK: Clients
 
+/// Where a client is in the table, or -1. Safe on the audio thread.
+static int find_client(const Endpoint *endpoint, AudioObjectID device, uint32_t client) {
+    for (int i = 0; client != 0 && i < CLIENT_LIMIT; i++) {
+        const Client *candidate = &endpoint->clients[i];
+        if (atomic_load_explicit(&candidate->client, memory_order_acquire) == client &&
+            atomic_load_explicit(&candidate->device, memory_order_relaxed) == device) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/// Call with `lock` held.
+static OSStatus remember_client(Endpoint *endpoint, AudioObjectID device, uint32_t client_id, uint32_t user,
+                                bool trusted) {
+    int index = find_client(endpoint, device, client_id);
+    for (int i = 0; index < 0 && i < CLIENT_LIMIT; i++) {
+        if (atomic_load(&endpoint->clients[i].client) != 0) continue;
+        index = i;
+        endpoint->clients[i].starts = 0;
+    }
+    if (index < 0) return kAudioHardwareIllegalOperationError;
+    Client *client = &endpoint->clients[index];
+    client->trusted = trusted;
+    atomic_store(&client->device, device);
+    atomic_store(&client->user, user);
+    atomic_store_explicit(&client->client, client_id, memory_order_release);
+    return noErr;
+}
+
 static OSStatus add_device_client(AudioServerPlugInDriverRef driver, AudioObjectID device,
                                   const AudioServerPlugInClientInfo *info) {
     (void)driver;
     if (!info) return kAudioHardwareIllegalOperationError;
     uint32_t user = user_of(info->mProcessID);
+    bool trusted = info->mBundleID && CFEqual(info->mBundleID, CFSTR(MM_APP_BUNDLE_ID));
+    OSStatus status = noErr;
     pthread_mutex_lock(&lock);
     uint32_t part;
     Endpoint *endpoint = find(device, &part);
-    OSStatus status = endpoint ? kAudioHardwareIllegalOperationError : kAudioHardwareBadObjectError;
-    for (int i = 0; endpoint && i < CLIENT_LIMIT; i++) {
-        Client *client = &endpoint->clients[i];
-        if (atomic_load(&client->client) != 0) continue;
-        client->trusted = info->mBundleID && CFEqual(info->mBundleID, CFSTR(MM_APP_BUNDLE_ID));
-        atomic_store(&client->device, device);
-        atomic_store(&client->user, user);
-        atomic_store_explicit(&client->client, info->mClientID, memory_order_release);
-        status = noErr;
-        break;
+    if (!endpoint) {
+        status = kAudioHardwareBadObjectError;
+    } else if (info->mClientID != 0 && user != UNKNOWN_USER && user == endpoint->owner &&
+               (part == MICROPHONE || trusted)) {
+        status = remember_client(endpoint, device, info->mClientID, user, trusted);
     }
+    // Anyone else may look at the device, as many apps do with every one, but can't start it without being known.
     pthread_mutex_unlock(&lock);
     return status;
 }
+
+static void stop_feed(Endpoint *endpoint, uint32_t client_id);
 
 static OSStatus remove_device_client(AudioServerPlugInDriverRef driver, AudioObjectID device,
                                      const AudioServerPlugInClientInfo *info) {
@@ -696,31 +729,17 @@ static OSStatus remove_device_client(AudioServerPlugInDriverRef driver, AudioObj
     pthread_mutex_lock(&lock);
     uint32_t part;
     Endpoint *endpoint = find_even_removed(device, &part);
-    for (int i = 0; endpoint && i < CLIENT_LIMIT; i++) {
-        Client *client = &endpoint->clients[i];
-        if (atomic_load(&client->client) == info->mClientID && atomic_load(&client->device) == device) {
-            atomic_store_explicit(&client->client, 0, memory_order_release);
-        }
+    int index = endpoint ? find_client(endpoint, device, info->mClientID) : -1;
+    if (index >= 0) {
+        // One that crashed may never have stopped.
+        Client *client = &endpoint->clients[index];
+        endpoint->microphone_running -= client->starts;
+        client->starts = 0;
+        if (part == FEED) stop_feed(endpoint, info->mClientID);
+        atomic_store_explicit(&client->client, 0, memory_order_release);
     }
     pthread_mutex_unlock(&lock);
     return noErr;
-}
-
-static const Client *find_client(const Endpoint *endpoint, AudioObjectID device, uint32_t client) {
-    for (int i = 0; client != 0 && i < CLIENT_LIMIT; i++) {
-        const Client *candidate = &endpoint->clients[i];
-        if (atomic_load_explicit(&candidate->client, memory_order_acquire) == client &&
-            atomic_load_explicit(&candidate->device, memory_order_relaxed) == device) {
-            return candidate;
-        }
-    }
-    return NULL;
-}
-
-/// Whether a client belongs to the user whose endpoint this is. If that isn't certain, it doesn't.
-static bool is_owners(const Endpoint *endpoint, const Client *client) {
-    uint32_t user = client ? atomic_load_explicit(&client->user, memory_order_relaxed) : UNKNOWN_USER;
-    return user != UNKNOWN_USER && user == endpoint->owner;
 }
 
 // MARK: IO
@@ -739,17 +758,19 @@ static OSStatus start_io(AudioServerPlugInDriverRef driver, AudioObjectID device
     OSStatus status = noErr;
     pthread_mutex_lock(&lock);
     uint32_t part;
+    int index = -1;
     Endpoint *endpoint = find(device, &part);
     if (!endpoint || (part != MICROPHONE && part != FEED)) {
         status = kAudioHardwareBadObjectError;
-    } else if (!is_owners(endpoint, find_client(endpoint, device, client_id))) {
-        // An endpoint belongs to the user who published it. Refuse others here, because the server may read the
-        // microphone once for everyone who has started it.
-        status = kAudioHardwareIllegalOperationError;
-    } else if (part == FEED) {
-        // One MacMeeter at a time may feed an endpoint, and nothing else may.
-        bool is_free = endpoint->feed_running == 0 && wait_for_writers(endpoint);
-        if (!find_client(endpoint, device, client_id)->trusted || !is_free) status = kAudioHardwareIllegalOperationError;
+    } else {
+        // Only the apps of the user who published an endpoint are known here. Refuse everyone else, because the server
+        // may read the microphone once for all who have started it.
+        index = find_client(endpoint, device, client_id);
+        if (index < 0) status = kAudioHardwareIllegalOperationError;
+        // One MacMeeter at a time may feed an endpoint.
+        if (index >= 0 && part == FEED && (endpoint->feed_running > 0 || !wait_for_writers(endpoint))) {
+            status = kAudioHardwareIllegalOperationError;
+        }
     }
     if (status == noErr) {
         if (endpoint->microphone_running == 0 && endpoint->feed_running == 0) {
@@ -768,10 +789,24 @@ static OSStatus start_io(AudioServerPlugInDriverRef driver, AudioObjectID device
             atomic_store(&endpoint->feeding, true);
         } else {
             endpoint->microphone_running++;
+            endpoint->clients[index].starts++;
         }
     }
     pthread_mutex_unlock(&lock);
     return status;
+}
+
+/// Does nothing unless this client is the one feeding. Call with `lock` held.
+static void stop_feed(Endpoint *endpoint, uint32_t client_id) {
+    if (endpoint->feed_running == 0 || atomic_load(&endpoint->feed_client) != client_id) return;
+    // Admit no more writes, and let one that is part way through finish, so it can't land in the next feed.
+    atomic_store_explicit(&endpoint->feeding, false, memory_order_seq_cst);
+    wait_for_writers(endpoint);
+    endpoint->feed_running = 0;
+    atomic_store(&endpoint->feed_client, 0);
+    // Drop what was queued to play later, so nobody hears a mix that has been stopped.
+    int64_t now = sample_now(endpoint);
+    if (now < atomic_load(&endpoint->end)) atomic_store(&endpoint->end, now);
 }
 
 static OSStatus stop_io(AudioServerPlugInDriverRef driver, AudioObjectID device, UInt32 client_id) {
@@ -779,19 +814,13 @@ static OSStatus stop_io(AudioServerPlugInDriverRef driver, AudioObjectID device,
     pthread_mutex_lock(&lock);
     uint32_t part;
     Endpoint *endpoint = find_even_removed(device, &part);
-    if (endpoint && part == FEED && endpoint->feed_running > 0 && atomic_load(&endpoint->feed_client) == client_id) {
-        // Admit no more writes, and let one that is part way through finish, so it can't land in the next feed.
-        atomic_store_explicit(&endpoint->feeding, false, memory_order_seq_cst);
-        wait_for_writers(endpoint);
-        endpoint->feed_running = 0;
-        atomic_store(&endpoint->feed_client, 0);
-        // Drop what was queued to play later, so nobody hears a mix that has been stopped.
-        int64_t now = sample_now(endpoint);
-        if (now < atomic_load(&endpoint->end)) atomic_store(&endpoint->end, now);
-    } else if (endpoint && part == MICROPHONE && endpoint->microphone_running > 0) {
-        // One that was refused never counted.
-        const Client *client = find_client(endpoint, device, client_id);
-        if (!client || is_owners(endpoint, client)) endpoint->microphone_running--;
+    int index = endpoint ? find_client(endpoint, device, client_id) : -1;
+    if (endpoint && part == FEED) {
+        stop_feed(endpoint, client_id);
+    } else if (index >= 0 && endpoint->clients[index].starts > 0) {
+        // Whoever was refused, or has stopped already, doesn't count.
+        endpoint->clients[index].starts--;
+        endpoint->microphone_running--;
     }
     pthread_mutex_unlock(&lock);
     return endpoint ? noErr : kAudioHardwareBadObjectError;
@@ -898,8 +927,9 @@ static void write_if_feeding(Endpoint *endpoint, uint32_t client_id, int64_t sta
 static bool may_listen(const Endpoint *endpoint, AudioObjectID device, uint32_t client_id) {
     uint32_t user = endpoint->owner;
     if (client_id != kAudioServerPlugInHostClientID) {
-        const Client *client = find_client(endpoint, device, client_id);
-        user = client ? atomic_load_explicit(&client->user, memory_order_relaxed) : UNKNOWN_USER;
+        int index = find_client(endpoint, device, client_id);
+        user = index < 0 ? UNKNOWN_USER
+                         : atomic_load_explicit(&endpoint->clients[index].user, memory_order_relaxed);
     }
     return user != UNKNOWN_USER && user == atomic_load_explicit(&endpoint->feed_user, memory_order_seq_cst);
 }

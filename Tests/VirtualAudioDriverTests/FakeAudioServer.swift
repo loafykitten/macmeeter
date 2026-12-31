@@ -174,6 +174,10 @@ final class Driver {
         return status == noErr && object != 0 ? object : nil
     }
 
+    func isRunning(_ device: AudioObjectID) throws -> Bool {
+        try #require(read(device, kAudioDevicePropertyDeviceIsRunning, size: 4)).contains { $0 != 0 }
+    }
+
     func zeroTime(_ device: AudioObjectID) -> ZeroTime {
         var sample = 0.0
         var host: UInt64 = 0
@@ -248,7 +252,10 @@ struct TestClient {
 
     func stop(removing: Bool = true) {
         _ = driver.interface.StopIO(driver.reference, device, id)
-        guard removing else { return }
+        if removing { leave() }
+    }
+
+    func leave() {
         var info = AudioServerPlugInClientInfo(
             mClientID: id,
             mProcessID: getpid(),

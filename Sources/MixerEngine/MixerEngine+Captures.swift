@@ -130,8 +130,16 @@ extension MixerEngine {
             if isMixed { return .partial(message) }
             // It is only waiting to be heard if the tap that listens works.
             guard runtime.captures.contains(where: { $0.callbacks > 0 }) else { return .failed(message) }
-            return runtime.captures.contains { isSilent($0, for: 3, now: now) } && backend.captureAllowed == nil
-                ? .noSignal : .waiting
+            // As below, but it has been heard before, so only the others can tell.
+            let isAnotherHeard = sources.values.contains { other in
+                other !== runtime && other.isApp && other.captures.contains { $0.isLive && !isSilent(
+                    $0,
+                    for: 3,
+                    now: now
+                ) }
+            }
+            let isDeaf = runtime.captures.contains { isSilent($0, for: 3, now: now) }
+            return isDeaf && !isAnotherHeard && backend.captureAllowed == nil ? .noSignal : .waiting
         }
         if proven.contains(runtime.id) { return isQuiet(runtime, now: now) ? .quiet : .running }
         if let allowed = backend.captureAllowed { return allowed ? .waiting : .noSignal }

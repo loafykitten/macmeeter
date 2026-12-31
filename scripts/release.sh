@@ -11,6 +11,7 @@ cd "$(dirname "$0")/.."
 : "${INSTALLER_IDENTITY:?Set INSTALLER_IDENTITY to a Developer ID Installer certificate}"
 : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to a notarytool keychain profile}"
 [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]] || { echo "Releases need a Developer ID certificate." >&2; exit 1; }
+[[ "$INSTALLER_IDENTITY" == "Developer ID Installer:"* ]] || { echo "Installers need one of their own." >&2; exit 1; }
 [[ -z "$(git status --porcelain)" ]] || { echo "Commit or stash your changes first." >&2; exit 1; }
 
 swift test
@@ -26,6 +27,7 @@ version="$(plutil -extract CFBundleShortVersionString raw assets/Info.plist)"
 for package in "$app"/Contents/Resources/*.pkg; do
     xcrun notarytool submit "$package" --keychain-profile "$NOTARY_PROFILE" --wait
     xcrun stapler staple "$package"
+    spctl --assess --type install --verbose "$package"
 done
 codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
     --entitlements assets/MacMeeter.entitlements "$app"
