@@ -102,7 +102,8 @@ extension MixerModel {
         let outputs = mix.physicalBuses.compactMap { bus in
             mix.possibleReplacement(for: bus).map { device in
                 MixerNotice(
-                    id: "moved " + bus.key,
+                    // An answer to one offer mustn't accept another.
+                    id: "moved \(bus.key) \(device.id)",
                     text: "Another “\(device.name)” is connected. Play \(mix.busMix(bus).name) on it?",
                     isWarning: false,
                     actions: [.init(title: "Use for output") {
@@ -114,7 +115,7 @@ extension MixerModel {
         let inputs = mix.sources.compactMap { source in
             mix.possibleReplacement(for: source).map { device in
                 MixerNotice(
-                    id: "moved " + source.rawValue,
+                    id: "moved \(source.rawValue) \(device.id)",
                     text: "Another “\(device.name)” is connected. Use its input for \(mix.name(source))?",
                     isWarning: false,
                     actions: [.init(title: "Use for input") {

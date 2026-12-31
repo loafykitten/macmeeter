@@ -23,14 +23,20 @@ func hostsAMixer() async throws {
     let store = ProfileStore(defaults: defaults, preview: nil)
     store.save(profiles)
     let model = MixerModel(store: store, demo: true, readHardware: { .fixture }, center: NotificationCenter())
-    let control = RemoteControl(model: model, defaults: defaults)
+    let control = RemoteControl(model: model, defaults: defaults, name: "MacMeeter test")
     let end = ContinuousClock.now + .seconds(time ?? 0)
     var shown = ""
+    var moved = ContinuousClock.now
     while ContinuousClock.now < end {
-        switch control.pairing {
-        case nil, .paired: control.startPairing()
-        case .comparing: control.allowPairing()
+        switch control.pairing.state {
+        case nil, .paired: control.pairing.start()
+        case .comparing: control.pairing.allow()
         case .waiting: break
+        }
+        // Someone keeps moving a slider on the Mac.
+        if ContinuousClock.now - moved > .seconds(1) {
+            moved = .now
+            model.setLevel(model.level(.send(.chat, .personal)) == 80 ? 20 : 80, for: .send(.chat, .personal))
         }
         let mix = model.profiles.mix
         let state = "devices \(control.devices.count), connected \(control.connected.count), "

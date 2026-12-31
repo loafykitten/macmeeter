@@ -68,8 +68,8 @@ final class WatchLink: NSObject {
         guard conversation != nil else { return }
         conversation?.cancel()
         conversation = nil
-        outbox = []
-        meters = [:]
+        // Whatever hasn't been passed on never will be, so it mustn't look done.
+        lose(.connecting(mac: macName))
         Task { _ = await Self.ask(WatchRequest(isLast: true)) }
     }
 
@@ -81,6 +81,14 @@ final class WatchLink: NSObject {
         }
         outbox.append(message)
         pause?.cancel()
+    }
+
+    var macName: String? {
+        switch state {
+        case let .connected(mac): mac
+        case let .connecting(mac): mac
+        case .needsPhone, .noPhone: nil
+        }
     }
 
     // MARK: Asking

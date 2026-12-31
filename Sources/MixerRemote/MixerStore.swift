@@ -19,6 +19,13 @@ public final class MixerStore {
         }
     }
 
+    /// A command the Mac hasn't answered.
+    private struct Pending {
+        let number: Int
+        let profile: UUID
+        let command: RemoteCommand
+    }
+
     /// Nil until the Mac has sent it. Don't show levels from this: ask `level(_:)`.
     public private(set) var mix: RemoteMix?
     public private(set) var options = RemoteOptions()
@@ -27,14 +34,16 @@ public final class MixerStore {
     /// Why the Mac didn't do what was asked, until the user has seen it.
     public var refusal: String?
 
-    /// Sends a message to the Mac. Without it this is a demo, and what the user asks for just happens.
+    /// Sends a message to the Mac. Nil while there is no connection, and then nothing can be changed.
     @ObservationIgnored public var send: ((RemoteMessage) -> Void)?
+    /// In a demo there is no Mac, and what the user asks for just happens.
+    @ObservationIgnored private let isDemo: Bool
     /// Called whenever levels arrive, with whose they are.
     @ObservationIgnored public var onMeters: (([String], MeterFrame) -> Void)?
 
     /// What the Mac last said, without anything it hasn't answered yet.
     @ObservationIgnored private var confirmed: RemoteMix?
-    @ObservationIgnored private var pending: [(number: Int, profile: UUID, command: RemoteCommand)] = []
+    @ObservationIgnored private var pending: [Pending] = []
     /// `confirmed` with everything pending done to it, levels included.
     @ObservationIgnored private var shown: RemoteMix?
     @ObservationIgnored private var levels: [RemoteLevel: Level] = [:]
@@ -45,8 +54,9 @@ public final class MixerStore {
 
     /// Starts empty, or with a mix that nothing is connected to.
     public init(demo: RemoteMix? = nil) {
+        isDemo = demo != nil
         confirmed = demo
-        if demo != nil { options = .demo }
+        if isDemo { options = .demo }
         show(demo)
     }
 
@@ -95,25 +105,27 @@ public final class MixerStore {
     public func perform(_ command: RemoteCommand) {
         // The one the user is looking at, which isn't always the newest.
         guard let profile = mix?.profile else { return }
-        guard let send else {
-            guard command.showsAtOnce else {
-                refusal = "This is a demo. Connect to a Mac to change more than levels, sends and mutes."
-                return
-            }
-            confirmed?.apply(command)
-            show(confirmed)
-            return
-        }
+        if isDemo { return performInDemo(command) }
+        guard let send else { return }
         lastNumber += 1
         // Only the last level of a drag still matters.
         if case let .setLevel(key, _) = command {
             pending.removeAll { if case .setLevel(key, _) = $0.command { true } else { false } }
         }
-        pending.append((lastNumber, profile, command))
+        pending.append(Pending(number: lastNumber, profile: profile, command: command))
         var new = shown
         new?.apply(command)
         show(new)
         send(.command(command, profile: profile, number: lastNumber))
+    }
+
+    private func performInDemo(_ command: RemoteCommand) {
+        guard command.showsAtOnce else {
+            refusal = "This is a demo. Connect to a Mac to change more than levels, sends and mutes."
+            return
+        }
+        confirmed?.apply(command)
+        show(confirmed)
     }
 
     /// Forget what the Mac hasn't answered. Doing it later, when the user has moved on, would be a surprise.
@@ -127,7 +139,7 @@ public final class MixerStore {
 
     public func receive(_ message: MacMessage) {
         switch message {
-        case .welcome: break
+        case .welcome, .removed: break
         case let .mix(mix, acknowledged):
             confirmed = mix
             settle(acknowledged)
@@ -153,8 +165,8 @@ public final class MixerStore {
     private func settle(_ acknowledged: Int) {
         pending.removeAll { $0.number <= acknowledged }
         var new = confirmed
-        for (_, profile, command) in pending where profile == new?.profile {
-            new?.apply(command)
+        for item in pending where item.profile == new?.profile {
+            new?.apply(item.command)
         }
         show(new)
     }

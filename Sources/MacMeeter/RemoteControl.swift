@@ -10,97 +10,89 @@ import SystemConfiguration
 @MainActor
 @Observable
 final class RemoteControl {
-    /// Meeting a new device, while the user has asked for one.
-    enum Pairing: Equatable {
-        case waiting
-        /// The user is comparing codes.
-        case comparing(name: String, code: String)
-        case paired(name: String)
-    }
-
-    private(set) var isOn: Bool
-    private(set) var devices: [PairedDevice]
+    private var settings: RemoteSettings
     /// Which devices are connected now.
     private(set) var connected: Set<UUID> = []
-    /// Nil unless the user is adding a device.
-    private(set) var pairing: Pairing?
     /// Why devices can't connect, if they can't.
     private(set) var problem: String?
 
-    @ObservationIgnored private let model: MixerModel
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored let model: MixerModel
     /// Tests stay on this Mac, and advertise nothing.
     @ObservationIgnored private let isLocal: Bool
-    /// How devices find this Mac again, whatever it is called.
-    @ObservationIgnored private let id: UUID
+    @ObservationIgnored private let name: String
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var restart: Task<Void, Never>?
-    @ObservationIgnored private var pairingListener: NWListener?
-    @ObservationIgnored private var pairingChannel: RemoteChannel?
-    @ObservationIgnored private var exchange: MacPairing?
-    @ObservationIgnored private var remotes: [ObjectIdentifier: Remote] = [:]
+    /// Lets new devices in.
+    @ObservationIgnored private(set) lazy var pairing = makePairing()
+    @ObservationIgnored private(set) var remotes: [ObjectIdentifier: Remote] = [:]
 
     /// The mix as remotes last knew it.
-    @ObservationIgnored private var mix: RemoteMix?
+    @ObservationIgnored private(set) var mix: RemoteMix?
     @ObservationIgnored private var options: RemoteOptions?
     @ObservationIgnored private var isStale = true
     @ObservationIgnored private var isUpdating = false
-    @ObservationIgnored private var icons: [String: Data?] = [:]
-    @ObservationIgnored private var peaks = MeterHub.Levels()
-    @ObservationIgnored private var ticks = 0
-    @ObservationIgnored private var demoTimer: Timer?
+    @ObservationIgnored var peaks = MeterHub.Levels()
+    @ObservationIgnored var ticks = 0
+    @ObservationIgnored var demoTimer: Timer?
 
     private static let connectionLimit = 32
-    private static let onKey = "remoteControl"
-    private static let idKey = "remoteControlID"
-    private static let devicesKey = "remoteControlDevices"
 
-    /// Keys are kept with the app's other settings, in a file only this user can read. The keychain would ask for a
-    /// password after every update, because the app isn't signed by a paid account.
-    init(model: MixerModel, defaults: UserDefaults, isLocal: Bool = false) {
+    init(model: MixerModel, defaults: UserDefaults, name: String = RemoteControl.computerName, isLocal: Bool = false) {
         self.model = model
-        self.defaults = defaults
         self.isLocal = isLocal
-        isOn = defaults.bool(forKey: Self.onKey)
-        devices = defaults.data(forKey: Self.devicesKey)
-            .flatMap { try? JSONDecoder().decode([PairedDevice].self, from: $0) } ?? []
-        id = defaults.string(forKey: Self.idKey).flatMap(UUID.init) ?? UUID()
-        defaults.set(id.uuidString, forKey: Self.idKey)
+        self.name = name
+        settings = RemoteSettings(defaults: defaults)
         model.onLevel = { [weak self] in self?.levelChanged($0, $1) }
         listen()
     }
 
-    static var computerName: String {
-        SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
-    }
-
     // MARK: Settings
 
+    var isOn: Bool {
+        settings.isOn
+    }
+
+    var devices: [PairedDevice] {
+        settings.devices
+    }
+
     func setOn(_ isOn: Bool) {
-        guard isOn != self.isOn else { return }
-        self.isOn = isOn
-        defaults.set(isOn, forKey: Self.onKey)
+        guard isOn != settings.isOn else { return }
+        settings.isOn = isOn
         if !isOn {
-            stopPairing()
+            pairing.stop()
             disconnectAll()
         }
         listen()
     }
 
     func remove(_ device: PairedDevice) {
-        devices.removeAll { $0.id == device.id }
-        devicesChanged()
+        settings.remove(device)
+        // It would keep trying otherwise, when nobody is left to turn it away.
+        for remote in remotes.values where remote.device == device.id {
+            remote.channel.send(MacMessage.removed)
+        }
+        listen()
         // A connection only shows that it has some key, not whose. The others are back in a second.
         disconnectAll()
     }
 
-    private func devicesChanged() {
-        if let data = try? JSONEncoder().encode(devices) { defaults.set(data, forKey: Self.devicesKey) }
-        listen()
+    private func makePairing() -> PairingHost {
+        let pairing = PairingHost(mac: PairedName(id: settings.id, name: name)) { [weak self] in
+            self?.makeListener(RemoteService.pairingParameters, type: RemoteService.pairing)
+        }
+        pairing.onPaired = { [weak self] in self?.add($0) ?? $0.name.name }
+        return pairing
+    }
+
+    private func add(_ device: PairedDevice) -> String {
+        settings.isOn = true
+        defer { listen() }
+        return settings.add(device)
     }
 
     func shutDown() {
-        stopPairing()
+        pairing.stop()
         disconnectAll()
         listener?.cancel()
     }
@@ -148,13 +140,13 @@ final class RemoteControl {
     private func makeListener(_ parameters: NWParameters, type: String) -> NWListener? {
         if isLocal { parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any) }
         let new = try? NWListener(using: parameters)
-        if !isLocal { new?.service = RemoteService.advertisement(name: Self.computerName, id: id, type: type) }
+        if !isLocal { new?.service = RemoteService.advertisement(name: name, id: settings.id, type: type) }
         return new
     }
 
     /// Where tests connect, once it is known.
     var ports: (control: NWEndpoint.Port?, pairing: NWEndpoint.Port?) {
-        (listener?.port, pairingListener?.port)
+        (listener?.port, pairing.port)
     }
 
     private func listenerChanged(_ state: NWListener.State) {
@@ -172,113 +164,15 @@ final class RemoteControl {
         }
     }
 
-    private static func explanation(of error: NWError) -> String {
-        error.isNotAllowed
-            ? "macOS is keeping MacMeeter off your network. Allow it in System Settings, under Privacy & Security, "
-            + "Local Network."
-            : "Devices can’t connect right now. MacMeeter will keep trying."
-    }
-
-    // MARK: Pairing
-
-    /// Let one new device introduce itself. Only while the user is looking.
-    func startPairing() {
-        guard pairing == nil || pairingListener == nil else { return }
-        if !isOn { setOn(true) }
-        pairing = .waiting
-        guard let new = makeListener(RemoteService.pairingParameters, type: RemoteService.pairing) else { return }
-        new.newConnectionHandler = { [weak self] connection in
-            MainActor.assumeIsolated { self?.meet(connection) }
-        }
-        new.stateUpdateHandler = { [weak self] state in
-            MainActor.assumeIsolated {
-                switch state {
-                case .ready: self?.problem = nil
-                case let .waiting(error), let .failed(error): self?.problem = Self.explanation(of: error)
-                default: break
-                }
-            }
-        }
-        pairingListener = new
-        new.start(queue: .main)
-    }
-
-    func stopPairing() {
-        pairingListener?.cancel()
-        pairingListener = nil
-        dropPairingChannel(saying: exchange == nil ? nil : .declined)
-        pairing = nil
-    }
-
-    /// One at a time, so the code on screen can only belong to one device.
-    private func meet(_ connection: NWConnection) {
-        guard pairing == .waiting, pairingChannel == nil else { return connection.cancel() }
-        exchange = MacPairing(mac: PairedName(id: id, name: Self.computerName))
-        let channel = RemoteChannel(connection, limit: Frame.pairingLimit)
-        channel.onFrame = { [weak self] in self?.receivePairing($0) }
-        channel.onEnd = { [weak self] _ in self?.pairingEnded() }
-        pairingChannel = channel
-        channel.start()
-        // Someone who connects and says nothing mustn't keep others out.
-        Task { [weak self, weak channel] in
-            try? await Task.sleep(for: .seconds(10))
-            if let self, let channel, self.pairingChannel === channel, self.pairing == .waiting { self.refusePairing() }
-        }
-    }
-
-    private func receivePairing(_ frame: Frame) {
-        guard case let .message(data) = frame, var exchange else { return }
-        do {
-            let reply = try exchange.receive(JSONDecoder().decode(PairingMessage.self, from: data))
-            self.exchange = exchange
-            if let reply { pairingChannel?.send(reply) }
-            if let phone = exchange.phone, let secret = exchange.secret {
-                pairing = .comparing(name: phone.name, code: secret.spacedCode)
-            }
-        } catch PairingFailure.unsupported {
-            dropPairingChannel(saying: .unsupported)
-        } catch {
-            refusePairing()
-        }
-    }
-
-    private func pairingEnded() {
-        pairingChannel = nil
-        exchange = nil
-        if case .comparing = pairing { pairing = .waiting }
-    }
-
-    func allowPairing() {
-        guard case .comparing = pairing, let (new, reply) = exchange?.accept() else { return }
-        // An iPhone only says that it is one, so a second needs telling apart.
-        let taken = devices.map(\.name.name)
-        let name = ([new.name.name] + (2 ... 99).lazy.map { "\(new.name.name) \($0)" })
-            .first { !taken.contains($0) } ?? new.name.name
-        let device = PairedDevice(name: PairedName(id: new.id, name: name), key: new.key)
-        devices.append(device)
-        devicesChanged()
-        dropPairingChannel(saying: reply)
-        pairingListener?.cancel()
-        pairingListener = nil
-        pairing = .paired(name: name)
-    }
-
-    func refusePairing() {
-        dropPairingChannel(saying: .declined)
-        if pairing != nil { pairing = .waiting }
-    }
-
-    private func dropPairingChannel(saying last: PairingMessage?) {
-        if let last { pairingChannel?.send(last) }
-        pairingChannel?.close()
-        pairingChannel = nil
-        exchange = nil
-    }
-
     // MARK: Connections
 
     private func accept(_ connection: NWConnection) {
-        guard remotes.count < Self.connectionLimit else { return connection.cancel() }
+        // Strangers can fill the room, but not keep anyone out.
+        if remotes.count >= Self.connectionLimit {
+            guard let stranger = remotes.first(where: { $0.value.device == nil }) else { return connection.cancel() }
+            stranger.value.channel.close()
+            remotes[stranger.key] = nil
+        }
         let remote = Remote(RemoteChannel(connection))
         let key = ObjectIdentifier(remote)
         remotes[key] = remote
@@ -326,7 +220,7 @@ final class RemoteControl {
         else { return }
         switch message {
         case let .hello(version, device):
-            remote.channel.send(MacMessage.welcome(version: remoteProtocolVersion, name: Self.computerName))
+            remote.channel.send(MacMessage.welcome(version: remoteProtocolVersion, name: name))
             guard version == remoteProtocolVersion else {
                 remote.channel.close()
                 return drop(ObjectIdentifier(remote))
@@ -342,7 +236,10 @@ final class RemoteControl {
         case let .showMeters(show):
             remote.showsMeters = show
             updateMeters()
-        case let .icon(bundleID): remote.channel.send(MacMessage.icon(bundleID: bundleID, icon(for: bundleID)))
+        case let .icon(bundleID): remote.channel.send(MacMessage.icon(
+                bundleID: bundleID,
+                RemoteIcons.png(for: bundleID)
+            ))
         }
     }
 
@@ -408,81 +305,24 @@ final class RemoteControl {
             remote.channel.send(MacMessage.options(options))
         }
     }
-
-    /// PNG data, or nil for an app without an icon.
-    private func icon(for bundleID: String) -> Data? {
-        if let known = icons[bundleID] { return known }
-        let icon = AppIcons.icon(for: bundleID)?.png(side: 128)
-        icons[bundleID] = .some(icon)
-        return icon
-    }
 }
 
-// MARK: Meters
-
-private extension RemoteControl {
-    /// Read levels only while a remote shows them.
-    func updateMeters() {
-        let areWanted = remotes.values.contains(where: \.showsMeters)
-        if let meters = model.meters {
-            if areWanted, meters.onLevels == nil {
-                meters.onLevels = { [weak self] in self?.collect($0) }
-            } else if !areWanted, meters.onLevels != nil {
-                meters.onLevels = nil
-            }
-        } else if areWanted, demoTimer == nil {
-            let timer = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.collectDemo() }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            demoTimer = timer
-        } else if !areWanted {
-            demoTimer?.invalidate()
-            demoTimer = nil
-        }
+extension RemoteControl {
+    static var computerName: String {
+        SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
     }
 
-    /// Half as often as the window's meters, with the highest of both. Remotes smooth what is in between.
-    func collect(_ levels: MeterHub.Levels) {
-        peaks.sources.merge(levels.sources, uniquingKeysWith: max)
-        peaks.outputs.merge(levels.outputs, uniquingKeysWith: max)
-        ticks += 1
-        guard ticks.isMultiple(of: 2), let mix else { return }
-        let bytes = mix.sources.map { MeterFrame.byte(for: peaks.sources[$0.id] ?? 0) }
-            + mix.outputs.map { MeterFrame.byte(for: peaks.outputs[$0.id] ?? 0) }
-        peaks = .init()
-        let frame = Frame.meters(MeterFrame(layout: mix.meterLayout, levels: bytes))
-        for remote in remotes.values where remote.showsMeters && remote.channel.unsent == 0 {
-            remote.channel.send(frame)
-        }
-    }
-
-    /// The demo has no engine to read, so make up the same levels its window does.
-    func collectDemo() {
-        let mix = model.profiles.mix
-        let now = CACurrentMediaTime()
-        var levels = MeterHub.Levels()
-        for source in mix.sources where mix.unavailableReason(source) == nil && mix.channels[source]?.muted != true {
-            levels.sources[source.rawValue] = Float(decibels: source.simulatedLevel(at: now))
-        }
-        for bus in mix.buses where mix.connected(bus) && !mix.busMix(bus).muted {
-            let power = mix.sources.reduce(0.0) { $0 + pow($1.simulatedLevel(at: now) * mix.gain($1, bus), 2) }
-            levels.outputs[bus.key] = Float(decibels: min(1, sqrt(power)))
-        }
-        collect(levels)
-    }
-}
-
-private extension Float {
-    /// The peak that lights this much of a meter.
-    init(decibels position: Double) {
-        self = position <= 0 ? 0 : Float(pow(10, (position - 1) * 3))
+    static func explanation(of error: NWError?) -> String {
+        error?.isNotAllowed == true
+            ? "macOS is keeping MacMeeter off your network. Allow it in System Settings, under Privacy & Security, "
+            + "Local Network."
+            : "Devices can’t connect right now. MacMeeter will keep trying."
     }
 }
 
 /// One connected device, and what it has yet to hear.
 @MainActor
-private final class Remote {
+final class Remote {
     let channel: RemoteChannel
     /// Nil until it has introduced itself.
     var device: UUID?
@@ -496,20 +336,5 @@ private final class Remote {
 
     init(_ channel: RemoteChannel) {
         self.channel = channel
-    }
-}
-
-private extension NSImage {
-    func png(side: Int) -> Data? {
-        guard let bitmap = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
-            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ) else { return nil }
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-        NSGraphicsContext.current?.imageInterpolation = .high
-        draw(in: NSRect(x: 0, y: 0, width: side, height: side))
-        return bitmap.representation(using: .png, properties: [:])
     }
 }

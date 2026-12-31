@@ -79,9 +79,8 @@ struct MixerScreen: View {
         .onChange(of: keepsScreenOn && isConnected, initial: true) { _, keep in
             UIApplication.shared.isIdleTimerDisabled = keep
         }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         #if DEBUG
-            .onAppear {
+        .onAppear {
                 sheet = switch Launch.show {
                 case "source": .source(store.mix?.sources.first?.id ?? "")
                 case "addSource": .addSource
@@ -374,7 +373,11 @@ private struct LostScreen: View {
                 VStack(spacing: 20) {
                     Message(
                         title: "Can’t reach your Mac",
-                        text: "\(client.macName) isn’t answering. Check that it’s awake, on this network, and that MacMeeter is open. Its mix plays on without this device."
+                        text: """
+                        \(client
+                            .macName) isn’t answering. Check that it’s awake, on this network, and that MacMeeter is \
+                        open. Its mix plays on without this device.
+                        """
                     )
                     PrimaryButton("Try again") { client.tryAgain() }.controlSize(.large)
                 }

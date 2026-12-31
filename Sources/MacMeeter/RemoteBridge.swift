@@ -51,6 +51,7 @@ private extension RemoteOutput {
         let isConnected = mix.connected(bus)
         self.init(
             id: bus.key,
+            device: output.device?.id,
             name: output.name,
             detail: output.subtitle,
             symbol: (output.icon ?? bus.defaultIcon).rawValue,
@@ -130,19 +131,6 @@ private extension InputChannels {
     }
 }
 
-extension LevelKey {
-    init?(_ level: RemoteLevel) {
-        switch level {
-        case let .send(source, output):
-            guard let bus = Bus(key: output) else { return nil }
-            self = .send(Source(rawValue: source), bus)
-        case let .output(output):
-            guard let bus = Bus(key: output) else { return nil }
-            self = .output(bus)
-        }
-    }
-}
-
 extension RemoteLevel {
     init(_ key: LevelKey) {
         self = switch key {
@@ -154,155 +142,194 @@ extension RemoteLevel {
 
 // MARK: Commands
 
-extension MixerModel {
-    private enum Refusal {
-        static let profile = "Your Mac has switched to another profile."
-        static let gone = "That isn’t in the mixer any more."
-        static let name = "That name is already in use."
-        static let unavailable = "That isn’t available any more."
-        static let channels = "This device’s channels have just changed. Check your choice."
-    }
+private enum Refusal {
+    static let profile = "Your Mac has switched to another profile."
+    static let device = "That output is another device now. Look again before you change it."
+    static let gone = "That isn’t in the mixer any more."
+    static let name = "That name is already in use."
+    static let unavailable = "That isn’t available any more."
+    static let channels = "This device’s channels have just changed. Check your choice."
+}
 
+/// Why something wasn't done, in words for the user.
+private struct Refused: Error {
+    let reason: String
+
+    init(_ reason: String) {
+        self.reason = reason
+    }
+}
+
+extension MixerModel {
     /// Do what a remote asks. Returns why not, in words for the user, if it can't be done.
     func perform(_ command: RemoteCommand, profile: UUID) -> String? {
-        switch command {
-        case let .setMixing(isMixing):
-            if isMixing != self.isMixing { setMixing(isMixing) }
+        do {
+            // These say which profile they mean, whichever is showing.
+            if try performOnProfiles(command) { return nil }
+            // Someone may have switched profiles on the Mac since. What was meant for one mustn't land in another, and
+            // starting another could open its microphones.
+            guard profile == profiles.selected else { throw Refused(Refusal.profile) }
+            if try performOnMix(command) { return nil }
+            if try performOnParts(command) { return nil }
+            try performInSheet(command)
             return nil
-        case let .selectProfile(id):
-            guard profiles.items.contains(where: { $0.id == id }) else { return Refusal.unavailable }
-            if id != profiles.selected { profiles.select(id) }
-            return nil
-        case let .deleteProfile(id):
-            guard profiles.items.count > 1 else { return "The last profile can’t be deleted." }
-            profiles.delete(id)
-            return nil
-        default:
-            // Someone may have switched profiles on the Mac since. What was meant for one mustn't land in another.
-            guard profile == profiles.selected else { return Refusal.profile }
-            return performInProfile(command)
+        } catch {
+            return (error as? Refused)?.reason
         }
     }
 
-    private func performInProfile(_ command: RemoteCommand) -> String? {
+    private func performOnProfiles(_ command: RemoteCommand) throws -> Bool {
         switch command {
-        case let .setLevel(level, value):
-            guard let key = LevelKey(level), has(key) else { return Refusal.gone }
-            setLevel(value, for: key)
-        case let .setSend(source, output, isOn):
-            return change(source, output) { $0.setEnabled(isOn, $1, $2) }
-        case let .setSourceMuted(source, isMuted):
-            return change(source) { if $0.channels[$1]?.muted != isMuted { $0.toggleMute($1) } }
-        case let .setOutputMuted(output, isMuted):
-            return change(output: output) { if $0.busMix($1).muted != isMuted { $0.toggleMute($1) } }
-        case let .removeSource(source): return change(source) { $0.remove($1) }
-        case let .removeOutput(output): return change(output: output) { $0.removeOutput($1) }
-        case let .reconnect(source): reconnect(Source(rawValue: source))
-        case let .answer(notice, action):
-            guard let action = notices.first(where: { $0.id == notice })?.actions
-                .first(where: { $0.title == action && !$0.isLocal }) else { return Refusal.unavailable }
-            action.perform()
-        case .addDesktop: profiles.mix.addDesktop()
-        case let .addApp(bundleID):
-            guard let app = addableApps.first(where: { $0.bundleID == bundleID }) else { return Refusal.unavailable }
-            profiles.mix.add(app)
-        case let .addInput(id):
-            guard let device = profiles.mix.availableInputs.first(where: { $0.id == id })
-            else { return Refusal.unavailable }
-            profiles.mix.addInput(device)
-        case let .addPhysicalOutput(id):
-            guard let device = profiles.mix.availableOutputs.first(where: { $0.id == id })
-            else { return Refusal.unavailable }
-            profiles.mix.addPhysical(device)
-        case let .setDevice(output, id):
-            guard let device = profiles.mix.hardware.outputs.first(where: { $0.id == id }), let bus = existing(output),
-                  profiles.mix.canAssign(device, to: bus) else { return Refusal.unavailable }
-            profiles.mix.assign(device, to: bus)
-        default: return edit(command)
+        case let .selectProfile(id):
+            guard profiles.items.contains(where: { $0.id == id }) else { throw Refused(Refusal.unavailable) }
+            if id != profiles.selected { profiles.select(id) }
+        case let .deleteProfile(id):
+            guard profiles.items.count > 1 else { throw Refused("The last profile can’t be deleted.") }
+            profiles.delete(id)
+        default: return false
         }
-        return nil
+        return true
+    }
+
+    /// Levels and switches.
+    private func performOnMix(_ command: RemoteCommand) throws -> Bool {
+        switch command {
+        case let .setMixing(isMixing): if isMixing != self.isMixing { setMixing(isMixing) }
+        case let .setLevel(level, value): try setLevel(value, for: key(level))
+        case let .startSend(source, output, device):
+            let (source, bus) = try (existing(source: source), existing(output: output, device: device))
+            profiles.mix.setEnabled(true, source, bus)
+        case let .stopSend(source, output):
+            let (source, bus) = try (existing(source: source), existing(output: output))
+            profiles.mix.setEnabled(false, source, bus)
+        case .setSourceMuted, .setOutputMuted: try mute(command)
+        case let .answer(notice, action):
+            let actions = notices.first { $0.id == notice }?.actions ?? []
+            guard let action = actions.first(where: { $0.title == action && !$0.isLocal })
+            else { throw Refused(Refusal.unavailable) }
+            action.perform()
+        default: return false
+        }
+        return true
+    }
+
+    private func mute(_ command: RemoteCommand) throws {
+        if case let .setSourceMuted(source, isMuted) = command {
+            let source = try existing(source: source)
+            if profiles.mix.channels[source]?.muted != isMuted { profiles.mix.toggleMute(source) }
+        } else if case let .setOutputMuted(output, isMuted) = command {
+            let bus = try existing(output: output)
+            if profiles.mix.busMix(bus).muted != isMuted { profiles.mix.toggleMute(bus) }
+        }
+    }
+
+    /// Adding, removing and choosing.
+    private func performOnParts(_ command: RemoteCommand) throws -> Bool {
+        let mix = profiles.mix
+        switch command {
+        case .addDesktop: profiles.mix.addDesktop()
+        case let .addApp(bundleID): try profiles.mix.add(available(addableApps.first { $0.bundleID == bundleID }))
+        case let .addInput(id): try profiles.mix.addInput(available(mix.availableInputs.first { $0.id == id }))
+        case let .addPhysicalOutput(id):
+            try profiles.mix.addPhysical(available(mix.availableOutputs.first { $0.id == id }))
+        case let .setDevice(output, id):
+            let bus = try existing(output: output)
+            let device = try available(mix.hardware.outputs.first { $0.id == id })
+            guard mix.canAssign(device, to: bus) else { throw Refused(Refusal.unavailable) }
+            profiles.mix.assign(device, to: bus)
+        case let .removeSource(source): try profiles.mix.remove(existing(source: source))
+        case let .removeOutput(output, device):
+            try profiles.mix.removeOutput(existing(output: output, device: device))
+        case let .reconnect(source): try reconnect(existing(source: source))
+        default: return false
+        }
+        return true
     }
 
     /// Everything the window does in a sheet.
-    private func edit(_ command: RemoteCommand) -> String? {
+    private func performInSheet(_ command: RemoteCommand) throws {
         switch command {
-        case let .createProfile(name): return save(.newProfile) { $0.name = name }
-        case let .duplicateProfile(name): return save(.duplicate) { $0.name = name }
-        case let .renameProfile(name): return save(.rename) { $0.name = name }
-        case let .editInput(id, name, symbol, choice):
-            let source = Source(rawValue: id)
-            guard source.isInput, profiles.mix.channels[source] != nil else { return Refusal.gone }
-            // It may have moved its channels, which nothing else announces.
-            refreshDevices()
-            let draft = Draft(.input(source), of: profiles)
-            if let choice, choice.names != draft.channelNames { return Refusal.channels }
-            return save(.input(source)) { draft in
-                draft.name = name
-                if let icon = DeviceIcon(rawValue: symbol) { draft.icon = icon }
-                if let channels = choice.flatMap({ InputChannels($0.channels) }),
-                   draft.channelNames.names(of: channels) != nil { draft.inputChannels = channels }
-            }
-        case let .editPhysicalOutput(output, name, symbol):
-            guard let bus = existing(output), !bus.isVirtual else { return Refusal.gone }
-            return save(.output(bus)) { draft in
+        case let .createProfile(name): try save(.newProfile) { $0.name = name }
+        case let .duplicateProfile(name): try save(.duplicate) { $0.name = name }
+        case let .renameProfile(name): try save(.rename) { $0.name = name }
+        case let .editInput(id, name, symbol, choice): try editInput(id, name, symbol, choice)
+        case let .editPhysicalOutput(output, device, name, symbol):
+            try save(.output(existing(output: output, device: device))) { draft in
                 draft.name = name
                 if let icon = DeviceIcon(rawValue: symbol) { draft.icon = icon }
             }
-        case let .editVirtualOutput(output, name, excluded):
-            guard let bus = existing(output), bus.isVirtual else { return Refusal.gone }
-            return save(.virtual(bus)) { draft in
+        case let .editVirtualOutput(output, name, exclude, include):
+            try save(.virtual(existing(output: output))) { draft in
                 draft.name = name
-                draft.exclusions = Set(excluded.map(Source.init))
+                draft.exclusions.formUnion(exclude.map(Source.init))
+                draft.exclusions.subtract(include.map(Source.init))
             }
         case let .addVirtualOutput(name, shared, excluded):
             let endpoint = profiles.reusableEndpoints.first { $0.id == shared }
-            guard shared == nil ? profiles.canAddEndpoint : endpoint != nil else { return Refusal.unavailable }
-            return save(.virtual(.virtual(UUID().uuidString))) { draft in
+            guard shared == nil || endpoint != nil else { throw Refused(Refusal.unavailable) }
+            try save(.virtual(.virtual(UUID().uuidString))) { draft in
                 draft.reused = endpoint
                 draft.name = name
                 draft.exclusions = Set(excluded.map(Source.init))
             }
-        default: return nil
+        default: break
         }
     }
 
-    private func save(_ editor: Editor, _ fill: (inout Draft) -> Void) -> String? {
+    private func editInput(_ id: String, _ name: String, _ symbol: String, _ choice: RemoteChannelChoice?) throws {
+        let source = try existing(source: id)
+        // It may have moved its channels, which nothing else announces.
+        refreshDevices()
+        let names = Draft(.input(source), of: profiles).channelNames
+        if let choice, choice.names != names { throw Refused(Refusal.channels) }
+        try save(.input(source)) { draft in
+            draft.name = name
+            if let icon = DeviceIcon(rawValue: symbol) { draft.icon = icon }
+            if let channels = choice.flatMap({ InputChannels($0.channels) }), names.names(of: channels) != nil {
+                draft.inputChannels = channels
+            }
+        }
+    }
+
+    private func save(_ editor: Editor, _ fill: (inout Draft) -> Void) throws {
         var draft = Draft(editor, of: profiles)
         fill(&draft)
-        guard !draft.name.trimmed.isEmpty else { return "Enter a name." }
+        guard !draft.name.trimmed.isEmpty else { throw Refused("Enter a name.") }
+        guard draft.isValid else { throw Refused(Refusal.name) }
         var new = profiles
-        guard case .saved = draft.save(to: &new) else { return Refusal.name }
+        guard case .saved = draft.save(to: &new) else { throw Refused(Refusal.unavailable) }
         profiles = new
-        return nil
     }
 
-    private func has(_ key: LevelKey) -> Bool {
-        let mix = profiles.mix
-        return switch key {
-        case let .send(source, bus): mix.channels[source] != nil && mix.outputs[bus] != nil
-        case let .output(bus): mix.outputs[bus] != nil
-        }
+    // MARK: What a command names
+
+    private func available<Value>(_ value: Value?) throws -> Value {
+        guard let value else { throw Refused(Refusal.unavailable) }
+        return value
     }
 
-    private func existing(_ output: String) -> Bus? {
-        Bus(key: output).flatMap { profiles.mix.outputs[$0] == nil ? nil : $0 }
-    }
-
-    private func change(_ id: String, _ edit: (inout Mix, Source) -> Void) -> String? {
+    private func existing(source id: String) throws -> Source {
         let source = Source(rawValue: id)
-        guard profiles.mix.channels[source] != nil else { return Refusal.gone }
-        edit(&profiles.mix, source)
-        return nil
+        guard profiles.mix.channels[source] != nil else { throw Refused(Refusal.gone) }
+        return source
     }
 
-    private func change(_ id: String, _ output: String, _ edit: (inout Mix, Source, Bus) -> Void) -> String? {
-        guard let bus = existing(output) else { return Refusal.gone }
-        return change(id) { edit(&$0, $1, bus) }
+    private func existing(output key: String) throws -> Bus {
+        guard let bus = Bus(key: key), profiles.mix.outputs[bus] != nil else { throw Refused(Refusal.gone) }
+        return bus
     }
 
-    private func change(output: String, _ edit: (inout Mix, Bus) -> Void) -> String? {
-        guard let bus = existing(output) else { return Refusal.gone }
-        edit(&profiles.mix, bus)
-        return nil
+    /// A physical output's place in the mixer outlasts its device, and the user agreed to this one.
+    private func existing(output key: String, device: String?) throws -> Bus {
+        let bus = try existing(output: key)
+        guard profiles.mix.busMix(bus).device?.id == device else { throw Refused(Refusal.device) }
+        return bus
+    }
+
+    private func key(_ level: RemoteLevel) throws -> LevelKey {
+        switch level {
+        case let .send(source, output): try .send(existing(source: source), existing(output: output))
+        case let .output(output): try .output(existing(output: output))
+        }
     }
 }

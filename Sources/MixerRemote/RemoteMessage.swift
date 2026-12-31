@@ -16,6 +16,8 @@ public enum MacMessage: Codable, Equatable, Sendable {
     case icon(bundleID: String, Data?)
     /// Why the Mac didn't do what was asked, in words for the user.
     case refused(String)
+    /// The user has removed this device. The last message on the connection.
+    case removed
 }
 
 public struct RemoteLevelChange: Codable, Equatable, Sendable {

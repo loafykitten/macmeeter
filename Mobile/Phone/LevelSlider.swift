@@ -7,12 +7,12 @@ struct LevelSlider: UIViewRepresentable {
     let key: RemoteLevel
     let name: String
     let color: Color
-    var isMaster = false
+    var isOutput = false
     @Environment(MixerStore.self) private var store
     @Environment(\.isEnabled) private var isEnabled
 
     func makeUIView(context _: Context) -> LevelSliderView {
-        LevelSliderView(isMaster: isMaster)
+        LevelSliderView(isOutput: isOutput)
     }
 
     func updateUIView(_ view: LevelSliderView, context: Context) {
@@ -29,7 +29,7 @@ struct LevelSlider: UIViewRepresentable {
 }
 
 final class LevelSliderView: UIView, UIGestureRecognizerDelegate {
-    private let isMaster: Bool
+    private let isOutput: Bool
     private let track = CALayer()
     private let fill = CALayer()
     private let knob = CALayer()
@@ -45,12 +45,12 @@ final class LevelSliderView: UIView, UIGestureRecognizerDelegate {
     /// The level above the finger, which may be covering the other one.
     private var bubble: LevelBubble?
 
-    init(isMaster: Bool) {
-        self.isMaster = isMaster
+    init(isOutput: Bool) {
+        self.isOutput = isOutput
         super.init(frame: .zero)
         let radius = radius
         halo.opacity = 0.32
-        halo.isHidden = !isMaster
+        halo.isHidden = !isOutput
         halo.frame = CGRect(x: -radius - 3, y: -radius - 3, width: 2 * radius + 6, height: 2 * radius + 6)
         halo.cornerRadius = radius + 3
         cap.frame = CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius)
@@ -103,7 +103,7 @@ final class LevelSliderView: UIView, UIGestureRecognizerDelegate {
     // MARK: Drawing
 
     private var radius: CGFloat {
-        isMaster ? 13 : 11
+        isOutput ? 13 : 11
     }
 
     /// How far the knob can move.
@@ -117,7 +117,7 @@ final class LevelSliderView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func arrange() {
-        let thickness: CGFloat = isMaster ? 9 : 7
+        let thickness: CGFloat = isOutput ? 9 : 7
         let isMirrored = effectiveUserInterfaceLayoutDirection == .rightToLeft
         let position = travel * CGFloat(level) / 100 + radius
         track.frame = CGRect(x: 0, y: bounds.midY - thickness / 2, width: bounds.width, height: thickness)

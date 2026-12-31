@@ -52,6 +52,21 @@ private let level = RemoteLevel.output("personal")
     #expect(feed.next(.demo) == nil)
 }
 
+/// The screen goes dark before a mute has been passed on.
+@MainActor
+@Test func watchForgetsWhatItNeverSent() {
+    let watch = MixerStore()
+    watch.send = { _ in }
+    var feed = WatchFeed()
+    if let message = feed.next(.demo) { watch.receive(message) }
+    watch.perform(.setOutputMuted("personal", true))
+    #expect(watch.mix?.output("personal")?.isMuted == true)
+    watch.disconnected()
+    feed = WatchFeed()
+    if let message = feed.next(.demo) { watch.receive(message) }
+    #expect(watch.mix?.output("personal")?.isMuted == false)
+}
+
 @Test func watchMessagesSurviveBluetooth() throws {
     let request = WatchRequest(messages: [.command(.setLevel(level, 4), profile: UUID(), number: 9)], needsAll: true)
     #expect(try WatchCoder.decode(WatchRequest.self, from: #require(WatchCoder.encode(request))) == request)

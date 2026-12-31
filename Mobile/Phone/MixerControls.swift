@@ -80,7 +80,7 @@ struct SendCell: View {
                 .accessibilityLabel("\(source.name) is excluded from \(output.name)")
         } else if send.isOn {
             HStack(spacing: 4) {
-                Button { store.perform(.setSend(source: source.id, output: output.id, isOn: false)) } label: {
+                Button { store.perform(.stopSend(source: source.id, output: output.id)) } label: {
                     Image(systemName: "power.circle.fill").font(.system(size: 26)).foregroundStyle(output.color)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
@@ -135,7 +135,7 @@ struct SendCell: View {
     }
 
     private func start() {
-        store.perform(.setSend(source: source.id, output: output.id, isOn: true))
+        store.perform(.startSend(source: source.id, output: output.id, device: output.device))
     }
 }
 
@@ -154,6 +154,8 @@ private struct MonitoringQuestion: ViewModifier {
             } message: {
                 Text("Speakers can cause feedback. With hardware monitoring, you may hear yourself twice.")
             }
+            // The question was about this device. If the Mac puts another in its place, it has to be asked again.
+            .onChange(of: output.device) { isAsking = false }
         } else {
             content
         }
@@ -211,7 +213,7 @@ struct OutputHeader: View {
                 if style != .large { MuteButton(output: output, store: store) }
                 HStack(spacing: 8) {
                     LevelSlider(key: .output(output.id), name: output.name + " output", color: output.color,
-                                isMaster: true)
+                                isOutput: true)
                     if style != .narrow {
                         LevelText(key: .output(output.id)).font(.callout.weight(.medium))
                             .frame(minWidth: 46, alignment: .trailing)

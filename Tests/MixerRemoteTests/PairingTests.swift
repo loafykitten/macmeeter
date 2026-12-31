@@ -48,7 +48,8 @@ private func sent(_ message: PairingMessage?) throws -> PairingMessage {
         if phone.secret?.code == mac.secret?.code { matches += 1 }
         #expect(phone.secret?.key != mac.secret?.key)
     }
-    #expect(matches == 0)
+    // By chance one in a million would.
+    #expect(matches <= 1)
 }
 
 @Test func changedMessagesAreRefused() throws {

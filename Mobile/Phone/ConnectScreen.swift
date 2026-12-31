@@ -29,6 +29,12 @@ struct ConnectScreen: View {
         .onChange(of: pairing.state) {
             if case let .paired(mac) = pairing.state { model.paired(with: mac) }
         }
+        .alert("Something went wrong", isPresented: Binding(get: { model.problem != nil },
+                                                            set: { if !$0 { model.problem = nil } })) {
+            Button("OK") { pairing.cancel() }
+        } message: {
+            Text(model.problem ?? "")
+        }
         .sensoryFeedback(.success, trigger: pairing.state) { if case .paired = $1 { true } else { false } }
     }
 

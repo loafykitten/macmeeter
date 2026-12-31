@@ -30,14 +30,14 @@ private struct Rig {
 
     /// Pair a new phone the way a user does.
     func pair() async throws -> PairedMac {
-        control.startPairing()
+        control.pairing.start()
         try await until { control.ports.pairing?.rawValue ?? 0 != 0 }
         let phone = PairingClient(deviceName: "Test iPhone")
         phone.pair(at: endpoint(control.ports.pairing), name: "Mac")
         try await until { if case .comparing = phone.state { true } else { false } }
         guard case let .comparing(_, code) = phone.state else { throw Failure.unexpected }
-        try #require(control.pairing == .comparing(name: "Test iPhone", code: code))
-        control.allowPairing()
+        try #require(control.pairing.state == .comparing(name: "Test iPhone", code: code))
+        control.pairing.allow()
         try await until { if case .paired = phone.state { true } else { false } }
         guard case let .paired(mac) = phone.state else { throw Failure.unexpected }
         return mac
@@ -85,7 +85,7 @@ private func until(_ condition: () -> Bool) async throws {
     let level = RemoteLevel.send(source: Source.music.rawValue, output: "personal")
     store.perform(.setLevel(level, 12))
     store.perform(.setSourceMuted(Source.chat.rawValue, true))
-    store.perform(.setSend(source: Source.music.rawValue, output: "room", isOn: false))
+    store.perform(.stopSend(source: Source.music.rawValue, output: "room"))
     try await until { rig.model.profiles.mix.channels[.chat]?.muted == true }
     #expect(rig.model.profiles.mix.send(.music, .personal).level == 12)
     try await until { !rig.model.profiles.mix.send(.music, .room).enabled }
@@ -157,15 +157,16 @@ private func until(_ condition: () -> Bool) async throws {
 @Test func refusedPhoneIsTold() async throws {
     let rig = try Rig()
     defer { rig.close() }
-    rig.control.startPairing()
+    rig.control.pairing.start()
     try await until { rig.control.ports.pairing?.rawValue ?? 0 != 0 }
     let phone = PairingClient(deviceName: "Stranger")
     phone.pair(at: rig.endpoint(rig.control.ports.pairing), name: "Mac")
-    try await until { if case .comparing = rig.control.pairing { true } else { false } }
-    rig.control.refusePairing()
+    try await until { if case .comparing = rig.control.pairing.state { true } else { false } }
+    rig.control.pairing.refuse()
+    #expect(!rig.control.isOn)
     try await until { phone.state == .failed(.declined(mac: "Mac")) }
     #expect(rig.control.devices.isEmpty)
-    #expect(rig.control.pairing == .waiting)
+    #expect(rig.control.pairing.state == .waiting)
 }
 
 @MainActor
@@ -195,6 +196,7 @@ private func until(_ condition: () -> Bool) async throws {
     func perform(_ command: RemoteCommand) -> String? {
         model.perform(command, profile: model.profiles.selected)
     }
+    let headphones = model.profiles.mix.busMix(.personal).device?.id
     #expect(perform(.createProfile(name: "  Untitled ")) != nil)
     #expect(perform(.createProfile(name: " ")) != nil)
     #expect(perform(.duplicateProfile(name: "Evening")) == nil)
@@ -210,13 +212,13 @@ private func until(_ condition: () -> Bool) async throws {
 
     #expect(perform(.addVirtualOutput(name: "Calls", shared: nil, excluded: [Source.chat.rawValue])) == nil)
     let calls = try #require(model.profiles.mix.virtualBuses.last)
-    #expect(perform(.setSend(source: Source.chat.rawValue, output: calls.key, isOn: true)) == nil)
+    #expect(perform(.startSend(source: Source.chat.rawValue, output: calls.key, device: nil)) == nil)
     #expect(!model.profiles.mix.send(.chat, calls).enabled)
-    #expect(perform(.editVirtualOutput(calls.key, name: "Virtual Mic", excluded: [])) != nil)
-    #expect(perform(.editVirtualOutput(calls.key, name: "Meetings", excluded: [])) == nil)
+    #expect(perform(.editVirtualOutput(calls.key, name: "Virtual Mic", exclude: [], include: [])) != nil)
+    #expect(perform(.editVirtualOutput(calls.key, name: "Meetings", exclude: [], include: [])) == nil)
     #expect(model.profiles.mix.busMix(calls).name == "Meetings")
-    #expect(perform(.removeOutput(calls.key)) == nil)
-    #expect(perform(.editPhysicalOutput("personal", name: "Cans", symbol: "headphones")) == nil)
+    #expect(perform(.removeOutput(calls.key, device: nil)) == nil)
+    #expect(perform(.editPhysicalOutput("personal", device: headphones, name: "Cans", symbol: "headphones")) == nil)
     #expect(model.profiles.mix.busMix(.personal).name == "Cans")
 
     // Switches say what they should become, so asking twice changes nothing.
@@ -270,4 +272,32 @@ private func until(_ condition: () -> Bool) async throws {
         try await Task.sleep(for: .milliseconds(50))
     }
     #expect(isOver)
+}
+
+/// The only one there is. With nobody left to let in, the Mac stops listening, so it can't be turned away later.
+@MainActor
+@Test func removedPhoneIsToldAtOnce() async throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    let mac = try await rig.pair()
+    let (client, store) = try await rig.connect(mac)
+    defer { client.stop() }
+    let device = try #require(rig.control.devices.first)
+    rig.control.remove(device)
+    try await until { client.state == .forgotten }
+    let before = store.latest
+    store.perform(.setSourceMuted(Source.music.rawValue, true))
+    #expect(store.latest == before)
+}
+
+@MainActor
+@Test func cancellingLeavesRemoteControlOff() async throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    _ = try await rig.pair()
+    rig.control.setOn(false)
+    rig.control.pairing.start()
+    #expect(!rig.control.isOn)
+    rig.control.pairing.stop()
+    #expect(!rig.control.isOn && rig.control.ports.control == nil)
 }

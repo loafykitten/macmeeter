@@ -156,6 +156,10 @@ public final class RemoteClient {
             guard let message = try? JSONDecoder().decode(MacMessage.self, from: data) else { return }
             if case let .welcome(version, name) = message { welcomed(version, name) }
             store.receive(message)
+            if message == .removed {
+                channel?.close()
+                ended(.unknownKey)
+            }
         }
     }
 

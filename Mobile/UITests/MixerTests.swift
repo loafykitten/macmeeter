@@ -64,6 +64,22 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(level("Music to Headphones"), 65)
     }
 
+    /// Columns that don't fit have to be reachable, also where the headings make way for rows.
+    @MainActor
+    func testEveryOutputCanBeReachedSideways() {
+        app.launchArguments = ["-demo", "busy"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launch()
+        XCTAssert(app.buttons["Headphones settings"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Interview Mic settings"].exists)
+        app.buttons["Next output"].firstMatch.tap()
+        XCTAssert(app.buttons["Living Room TV settings"].waitForExistence(timeout: 2))
+        app.buttons["Virtual output 1 of 2"].tap()
+        app.buttons["Interview Mic"].tap()
+        XCTAssert(app.buttons["Interview Mic settings"].waitForExistence(timeout: 2))
+    }
+
     /// Hearing a microphone through headphones or speakers can feed back.
     @MainActor
     func testMonitoringAnInputAsksFirst() {
@@ -92,20 +108,19 @@ final class MixerTests: XCTestCase {
         XCTAssert(app.buttons["Stop mixing"].waitForExistence(timeout: 2))
     }
 
-    /// Needs a Mac to talk to: `REMOTE_HOST=600 swift test --filter hostsAMixer`.
+    /// Needs a made-up mixer to talk to: `REMOTE_HOST=600 swift test --filter hostsAMixer`. It keeps its own pairings
+    /// and touches nothing else, so it can't reach a real one.
     @MainActor
     func testPairsWithAMacAndControlsIt() throws {
-        app.launchArguments = []
+        app.launchArguments = ["-pairings", "tests"]
         app.launch()
-        // Ones that are waiting for a device come after the ones it knows.
-        let macs = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Mac' AND label CONTAINS '’s'"))
+        let host = app.buttons["MacMeeter test"].firstMatch
         if !app.buttons["Stop mixing"].waitForExistence(timeout: 3) {
             // One it knew before may be gone.
             let another = app.buttons["Choose another Mac"]
             if another.waitForExistence(timeout: 6) { another.tap() }
-            sleep(3)
-            guard macs.count > 0 else { throw XCTSkip("No Mac is offering a mixer.") }
-            macs.element(boundBy: macs.count - 1).tap()
+            guard host.waitForExistence(timeout: 5) else { throw XCTSkip("No mixer is offered for tests.") }
+            host.tap()
         }
         XCTAssert(app.buttons["Stop mixing"].waitForExistence(timeout: 15))
         let music = slider("Music to Headphones")
@@ -124,6 +139,13 @@ final class MixerTests: XCTestCase {
         app.buttons["Mute Music in this mix"].tap()
         XCTAssert(app.buttons["Unmute Music in this mix"].waitForExistence(timeout: 2))
         app.buttons["Unmute Music in this mix"].tap()
+        // The host keeps moving this one, and the slider follows.
+        var seen: Set<Int> = []
+        for _ in 0 ..< 12 where seen.count < 2 {
+            seen.insert(level("Voice Chat to Headphones"))
+            usleep(400_000)
+        }
+        XCTAssertEqual(seen, [20, 80])
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.lifetime = .keepAlways
         add(shot)

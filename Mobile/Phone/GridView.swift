@@ -51,7 +51,8 @@ struct GridView: View {
             .padding(.leading, 18)
             .frame(width: columns.source, alignment: .leading)
             VStack(spacing: 0) {
-                if !isShort {
+                // They are also the way to the outputs that don't fit.
+                if !isShort || columns.physical.isPaged || columns.virtual.isPaged {
                     HStack(spacing: 0) {
                         group("Physical", columns.physical, $physicalOffset, limit: 3, in: columns)
                             .frame(width: columns.output * CGFloat(columns.physical.outputs.count))
@@ -89,7 +90,7 @@ struct GridView: View {
             .overlay(alignment: .leading) { VerticalRule(isStrong: true) }
     }
 
-    private func group(_ title: String, _ page: Columns.Page, _ offset: Binding<Int>, limit: Int? = nil,
+    private func group(_ title: String, _ page: Page, _ offset: Binding<Int>, limit: Int? = nil,
                        in columns: Columns) -> some View {
         Group {
             // One narrow column has no room for arrows and a button.
@@ -105,7 +106,7 @@ struct GridView: View {
         .padding(.leading, 14)
     }
 
-    private func groupBar(_ title: String, _ page: Columns.Page, _ offset: Binding<Int>, limit: Int?,
+    private func groupBar(_ title: String, _ page: Page, _ offset: Binding<Int>, limit: Int?,
                           in columns: Columns) -> some View {
         HStack(spacing: 6) {
             // Short when it has to share the width.
@@ -194,7 +195,7 @@ struct GridView: View {
 /// Which one of a group's outputs to show, when there is only room for one.
 private struct GroupMenu: View {
     let title: String
-    let page: GridView.Columns.Page
+    let page: GridView.Page
     @Binding var offset: Int
     @Environment(\.showSheet) private var showSheet
 
@@ -261,29 +262,30 @@ private struct VerticalRule: View {
 }
 
 extension GridView {
+    /// The outputs of one group that are showing.
+    struct Page {
+        let first: Int
+        let outputs: [RemoteOutput]
+        let all: [RemoteOutput]
+
+        init(_ all: [RemoteOutput], capacity: Int, offset: Int) {
+            first = max(0, min(offset, all.count - capacity))
+            outputs = Array(all.dropFirst(first).prefix(capacity))
+            self.all = all
+        }
+
+        var total: Int {
+            all.count
+        }
+
+        var isPaged: Bool {
+            total > outputs.count
+        }
+    }
+
     /// Which outputs fit, as on the Mac: columns get narrower first, then they are paged. There is always one for a
     /// virtual output.
     struct Columns {
-        struct Page {
-            let first: Int
-            let outputs: [RemoteOutput]
-            let all: [RemoteOutput]
-
-            init(_ all: [RemoteOutput], capacity: Int, offset: Int) {
-                first = max(0, min(offset, all.count - capacity))
-                outputs = Array(all.dropFirst(first).prefix(capacity))
-                self.all = all
-            }
-
-            var total: Int {
-                all.count
-            }
-
-            var isPaged: Bool {
-                total > outputs.count
-            }
-        }
-
         let source: CGFloat
         let output: CGFloat
         let physical: Page

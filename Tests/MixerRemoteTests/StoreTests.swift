@@ -75,15 +75,18 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
     let before = sent().count
     store.receive(.mix(.demo, acknowledged: 0))
     #expect(sent().count == before)
+    // Nor does it look done while there is nobody to do it.
+    store.perform(.setSourceMuted("app:music", true))
+    #expect(store.mix?.source("app:music")?.isMuted == false)
 }
 
 @MainActor
 @Test func demoKeepsItsChanges() {
     let store = MixerStore(demo: .busyDemo)
-    store.perform(.setSend(source: "app:music", output: "room", isOn: false))
+    store.perform(.stopSend(source: "app:music", output: "room"))
     store.perform(.setLevel(.output("mic"), 250))
     // The profile keeps this one out.
-    store.perform(.setSend(source: "app:chat", output: "mic2", isOn: true))
+    store.perform(.startSend(source: "app:chat", output: "mic2", device: nil))
     #expect(store.latest?.source("app:music")?.send(to: "room") == RemoteSend(isOn: false, level: 45))
     #expect(store.level(.output("mic")).value == 100)
     #expect(store.mix?.source("app:chat")?.send(to: "mic2").isOn == false)

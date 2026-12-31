@@ -32,6 +32,13 @@ private enum Appearance: String, CaseIterable {
     }
 }
 
+/// An input someone is about to hear through an output.
+private struct Monitor {
+    let source: Source
+    let bus: Bus
+    let device: Device?
+}
+
 private struct MixerPanel: View {
     let model: MixerModel
     let remote: RemoteControl?
@@ -42,7 +49,7 @@ private struct MixerPanel: View {
     @State private var virtualOffset = 0
     @State private var showingSummary = false
     @Binding var animate: Bool
-    @State private var monitor: (source: Source, bus: Bus)?
+    @State private var monitor: Monitor?
     @State private var showMicWarning = false
     @State private var choosingApp = false
     @State private var showingRemote = false
@@ -122,7 +129,10 @@ private struct MixerPanel: View {
         }
         .confirmationDialog(monitoringQuestion, isPresented: $showMicWarning, titleVisibility: .visible) {
             Button("Enable monitoring") {
-                if let monitor { mix.setEnabled(true, monitor.source, monitor.bus) }
+                // A remote can choose another device meanwhile, and nobody agreed to that one.
+                if let monitor, mix.busMix(monitor.bus).device == monitor.device {
+                    mix.setEnabled(true, monitor.source, monitor.bus)
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -313,7 +323,7 @@ private extension MixerPanel {
     /// Hearing an input through a physical output can feed back, so ask first.
     func enable(_ source: Source, _ bus: Bus) {
         if source.isInput, !bus.isVirtual {
-            monitor = (source, bus)
+            monitor = Monitor(source: source, bus: bus, device: mix.busMix(bus).device)
             showMicWarning = true
         } else {
             mix.setEnabled(true, source, bus)

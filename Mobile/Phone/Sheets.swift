@@ -4,10 +4,16 @@ import SwiftUI
 struct SheetView: View {
     let sheet: MixerSheet
     @Environment(MixerStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         if let mix = store.mix {
             switch sheet {
+            // What a sheet is about can be removed on the Mac.
+            case let .source(id) where mix.source(id) == nil, let .editInput(id) where mix.source(id) == nil,
+                 let .editOutput(id) where mix.output(id) == nil,
+                 let .editMicrophone(id?) where mix.output(id) == nil:
+                Color.clear.onAppear { dismiss() }
             case let .source(id): SourceSheet(mix: mix, id: id)
             case .notices: NoticesSheet(mix: mix)
             case .summaries: SummariesSheet(mix: mix)
@@ -259,8 +265,8 @@ private struct AddOutputSheet: View {
             .tint(.primary)
         }
         .presentationDetents([.medium, .large])
-        .sheet(isPresented: $isAddingMicrophone, onDismiss: { dismiss() }) {
-            if let mix = store.mix { MicrophoneEditor(mix: mix, output: nil) }
+        .sheet(isPresented: $isAddingMicrophone) {
+            if let mix = store.mix { MicrophoneEditor(mix: mix, output: nil).onDisappear { dismiss() } }
         }
     }
 }
@@ -291,11 +297,14 @@ struct OutputMenu<Label: View>: View {
         .accessibilityValue(output.status ?? output.detail ?? "")
         .confirmationDialog("Remove “\(output.name)” and its sends?", isPresented: $isRemoving,
                             titleVisibility: .visible) {
-            Button("Remove output", role: .destructive) { store.perform(.removeOutput(output.id)) }
+            Button("Remove output", role: .destructive) {
+                store.perform(.removeOutput(output.id, device: output.device))
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             if output.isVirtual { Text("An app that uses it as its microphone may lose it.") }
         }
+        .onChange(of: output.device) { isRemoving = false }
     }
 
     private var devices: some View {

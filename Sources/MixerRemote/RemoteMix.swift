@@ -112,6 +112,8 @@ public struct RemoteOutput: Codable, Equatable, Identifiable, Sendable {
     }
 
     public let id: String
+    /// Which device a physical output is. Commands name it, because the user may have chosen another on the Mac since.
+    public var device: String?
     public var name: String
     /// The device behind a renamed output.
     public var detail: String?
@@ -126,10 +128,12 @@ public struct RemoteOutput: Codable, Equatable, Identifiable, Sendable {
     /// Sources that never reach this output, whatever their sends say.
     public var excluded: Set<String>
 
-    public init(id: String, name: String, detail: String? = nil, symbol: String, tint: Tint, isVirtual: Bool = false,
+    public init(id: String, device: String? = nil, name: String, detail: String? = nil, symbol: String, tint: Tint,
+                isVirtual: Bool = false,
                 level: Int, isMuted: Bool = false, isConnected: Bool = true, status: String? = nil,
                 excluded: Set<String> = []) {
         self.id = id
+        self.device = device
         self.name = name
         self.detail = detail
         self.symbol = symbol

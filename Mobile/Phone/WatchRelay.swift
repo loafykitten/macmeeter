@@ -93,10 +93,15 @@ final class WatchRelay: NSObject {
         }
         model.setRelaying(true)
         guard background == .invalid else { return }
+        // The next question asks for more time.
         background = UIApplication.shared.beginBackgroundTask(withName: "Apple Watch") { [weak self] in
-            // The next question wakes the phone again.
-            self?.end()
+            self?.endBackgroundTask()
         }
+    }
+
+    private func endBackgroundTask() {
+        if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        background = .invalid
     }
 
     private func end() {
@@ -106,8 +111,7 @@ final class WatchRelay: NSObject {
         session = nil
         meters = nil
         model.setRelaying(false)
-        if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
-        background = .invalid
+        endBackgroundTask()
     }
 }
 

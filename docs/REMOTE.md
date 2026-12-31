@@ -13,7 +13,9 @@ flowchart LR
 | Piece | Where | Job |
 | --- | --- | --- |
 | What both sides share | [MixerRemote](../Sources/MixerRemote) | The mix as a remote sees it, commands, pairing, the connection |
-| Mac | [RemoteControl.swift](../Sources/MacMeeter/RemoteControl.swift), [RemoteBridge.swift](../Sources/MacMeeter/RemoteBridge.swift) | Lets devices in, sends them what changes, does what they ask |
+| Mac | [RemoteControl.swift](../Sources/MacMeeter/RemoteControl.swift) | Listens for devices that are allowed, and sends them what changes |
+| | [RemoteBridge.swift](../Sources/MacMeeter/RemoteBridge.swift) | The mix as remotes see it, and what they may do to it |
+| | [PairingHost.swift](../Sources/MacMeeter/PairingHost.swift) | Meets new devices |
 | iPhone and iPad | [Mobile/Phone](../Mobile/Phone) | One app. Windows from 700 points wide get the Mac's grid, narrower ones a column of it. |
 | Watch | [Mobile/Watch](../Mobile/Watch) | Asks the phone, which passes everything on |
 
@@ -21,7 +23,8 @@ flowchart LR
 
 - **It is off until the user turns it on**, and then only devices they have allowed can connect.
 - **A remote's edits go the same way as the window's**, through `MixerModel` and the same checks. Its sheets use the same [Draft](../Sources/MacMeeter/Draft.swift).
-- **A command names the profile the user was looking at.** If the Mac has moved on to another, it is refused.
+- **What a remote shows is always a little behind, so a command says what the user was looking at.** It names the profile, and for a physical output the device in it. If the Mac has another there now, the command is refused. The answer to a notice names the device it offered. [RemoteRaceTests](../Tests/MacMeeterTests/RemoteRaceTests.swift) changes each of these between question and answer.
+- **An edit says only what it changes.** A sheet that was open while someone else excluded a source mustn't let it back in.
 - **Switches say what they should become, never "toggle".** One that arrives twice does no harm.
 - **Nothing is done later than the user meant it.** Whatever the Mac hasn't answered when the connection drops is forgotten.
 - **A slider never jumps to the finger.** It moves by as much as the finger does. Nothing around it moves until the finger lifts.

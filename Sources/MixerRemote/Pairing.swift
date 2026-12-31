@@ -100,11 +100,18 @@ public struct PhonePairing {
     private let phone: PairedName
     private let ownKey = Curve25519.KeyAgreement.PrivateKey()
     private let number = randomNumber()
-    private var offer: (mac: PairedName, key: Data, commitment: Data, transcript: Data)?
+    private var offer: Offer?
     /// Set once there is a code to compare.
     public private(set) var secret: PairingSecret?
     /// Set once the user has allowed it on the Mac.
     public private(set) var pairedMac: PairedMac?
+
+    private struct Offer {
+        let mac: PairedName
+        let key: Data
+        let commitment: Data
+        let transcript: Data
+    }
 
     public init(phone: PairedName) {
         self.phone = phone
@@ -127,7 +134,7 @@ public struct PhonePairing {
                 mac: mac,
                 macKey: key
             )
-            offer = (mac, key, commitment, transcript)
+            offer = Offer(mac: mac, key: key, commitment: commitment, transcript: transcript)
             return .phoneNumber(number)
         case let .macNumber(macNumber):
             guard let offer, secret == nil, macNumber.count == numberLength,
@@ -151,9 +158,15 @@ public struct MacPairing {
     private let mac: PairedName
     private let ownKey = Curve25519.KeyAgreement.PrivateKey()
     private let number = randomNumber()
-    private var request: (phone: PairedName, key: Data, transcript: Data)?
+    private var request: Request?
     /// Set once there is a code to compare.
     public private(set) var secret: PairingSecret?
+
+    private struct Request {
+        let phone: PairedName
+        let key: Data
+        let transcript: Data
+    }
 
     public init(mac: PairedName) {
         self.mac = mac
@@ -173,7 +186,7 @@ public struct MacPairing {
                 mac: mac,
                 macKey: ownKey.publicKey.rawRepresentation
             )
-            request = (phone, key, transcript)
+            request = Request(phone: phone, key: key, transcript: transcript)
             return .offer(
                 mac: mac,
                 key: ownKey.publicKey.rawRepresentation,

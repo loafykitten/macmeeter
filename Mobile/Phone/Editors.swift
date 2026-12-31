@@ -146,12 +146,15 @@ struct OutputEditor: View {
     let mix: RemoteMix
     let output: RemoteOutput
     @Environment(MixerStore.self) private var store
+    /// The one this sheet was opened for.
+    @State private var device: String?
     @State private var name: String
     @State private var symbol: String
 
     init(mix: RemoteMix, output: RemoteOutput) {
         self.mix = mix
         self.output = output
+        _device = State(initialValue: output.device)
         _name = State(initialValue: output.name)
         _symbol = State(initialValue: output.symbol)
     }
@@ -159,7 +162,7 @@ struct OutputEditor: View {
     var body: some View {
         let taken = mix.outputs.filter { $0.id != output.id }.map(\.name)
         Editor(title: "Edit physical output", action: "Save", isValid: name.isFree(in: taken)) {
-            store.perform(.editPhysicalOutput(output.id, name: name.trimmed, symbol: symbol))
+            store.perform(.editPhysicalOutput(output.id, device: device, name: name.trimmed, symbol: symbol))
         } content: {
             Section {
                 NameField(name: $name, taken: taken)
@@ -177,6 +180,7 @@ struct MicrophoneEditor: View {
     @Environment(MixerStore.self) private var store
     @State private var name = ""
     @State private var excluded: Set<String> = []
+    @State private var before: Set<String> = []
     /// Another profile's microphone to use, or nil for a new one.
     @State private var shared: String?
 
@@ -186,7 +190,9 @@ struct MicrophoneEditor: View {
         Editor(title: output == nil ? "Add virtual output" : "Edit virtual output",
                action: output == nil ? "Add output" : "Save", isValid: name.isFree(in: taken)) {
             if let output {
-                store.perform(.editVirtualOutput(output.id, name: name.trimmed, excluded: excluded))
+                // Compared with what this sheet showed at first, not with what the Mac may have now.
+                store.perform(.editVirtualOutput(output.id, name: name.trimmed, exclude: excluded.subtracting(before),
+                                                 include: before.subtracting(excluded)))
             } else {
                 store.perform(.addVirtualOutput(name: name.trimmed, shared: shared, excluded: excluded))
             }
@@ -220,7 +226,8 @@ struct MicrophoneEditor: View {
         .onAppear {
             name = output?.name ?? options.suggestedMicrophoneName
             // Including any whose source has left the mixer.
-            excluded = output?.excluded ?? []
+            before = output?.excluded ?? []
+            excluded = before
             if output == nil, !options.canAddMicrophone { shared = options.sharedMicrophones.first?.id }
         }
         .onChange(of: shared) { old, new in

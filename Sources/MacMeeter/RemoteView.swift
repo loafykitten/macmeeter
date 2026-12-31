@@ -10,7 +10,7 @@ struct RemoteSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Remote control").font(.title2.weight(.semibold))
-            switch remote.pairing {
+            switch remote.pairing.state {
             case nil: settings
             case .waiting: waiting
             case let .comparing(name, code): compare(name, code)
@@ -19,7 +19,7 @@ struct RemoteSheet: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(24).frame(width: 400)
-        .onDisappear { remote.stopPairing() }
+        .onDisappear { remote.pairing.stop() }
     }
 
     // MARK: Settings
@@ -41,7 +41,7 @@ struct RemoteSheet: View {
         }
         problem
         HStack {
-            Button("Add a device…") { remote.startPairing() }
+            Button("Add a device…") { remote.pairing.start() }
             Spacer()
             Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
         }
@@ -75,7 +75,7 @@ struct RemoteSheet: View {
 
     @ViewBuilder
     private var problem: some View {
-        if let problem = remote.problem {
+        if let problem = remote.pairing.problem ?? remote.problem {
             Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
         }
     }
@@ -92,7 +92,7 @@ struct RemoteSheet: View {
         problem
         HStack {
             Spacer()
-            Button("Cancel", role: .cancel) { remote.stopPairing() }.keyboardShortcut(.cancelAction)
+            Button("Cancel", role: .cancel) { remote.pairing.stop() }.keyboardShortcut(.cancelAction)
         }
     }
 
@@ -108,8 +108,8 @@ struct RemoteSheet: View {
         // Neither is the default, so nobody lets a device in by pressing Return.
         HStack {
             Spacer()
-            Button("Don’t Allow") { remote.refusePairing() }.keyboardShortcut(.cancelAction)
-            Button("Allow") { remote.allowPairing() }
+            Button("Don’t Allow") { remote.pairing.refuse() }.keyboardShortcut(.cancelAction)
+            Button("Allow") { remote.pairing.allow() }
         }
     }
 
@@ -119,7 +119,7 @@ struct RemoteSheet: View {
             .foregroundStyle(Palette.teal, .primary)
         HStack {
             Spacer()
-            Button("Done") { remote.stopPairing() }.keyboardShortcut(.defaultAction)
+            Button("Done") { remote.pairing.stop() }.keyboardShortcut(.defaultAction)
         }
     }
 }

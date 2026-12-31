@@ -93,9 +93,7 @@ struct EditSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(title).font(.title2.weight(.semibold))
             TextField("Name", text: $draft.name).textFieldStyle(.roundedBorder)
-            if !draft.name.trimmed.isEmpty, !draft.isValid {
-                Text("That name is already in use.").foregroundStyle(.orange)
-            }
+            if let problem = draft.problem { Text(problem).foregroundStyle(.orange) }
             details
             HStack {
                 Spacer()

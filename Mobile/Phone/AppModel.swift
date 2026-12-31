@@ -42,12 +42,16 @@ final class AppModel {
         }
     }
 
-    private(set) var macs = Keychain.load()
+    private(set) var macs: [PairedMac] = []
+    /// What went wrong with the list of Macs, until the user has seen it.
+    var problem: String?
     /// Nil until the user has chosen a Mac or the demo.
     private(set) var session: Session?
     /// Whether to show the list of Macs, even though there is a session.
     var isChoosing = false
 
+    /// Whether the keychain has said which Macs there are.
+    @ObservationIgnored private var isLoaded = false
     @ObservationIgnored private var isInForeground = false
     /// Whether a watch is using the connection.
     @ObservationIgnored private var isRelaying = false
@@ -61,6 +65,15 @@ final class AppModel {
                 return
             }
         #endif
+        loadIfNeeded()
+    }
+
+    /// A watch can start the app before the phone has been unlocked, when the keychain stays shut.
+    private func loadIfNeeded() {
+        guard !isLoaded, let saved = Keychain.load() else { return }
+        isLoaded = true
+        macs = saved
+        guard session == nil else { return }
         let last = UserDefaults.standard.string(forKey: Self.macKey)
         if let mac = macs.first(where: { $0.id.uuidString == last }) ?? macs.first { session = Session(mac) }
     }
@@ -82,16 +95,27 @@ final class AppModel {
     }
 
     func paired(with mac: PairedMac) {
-        macs.removeAll { $0.id == mac.id }
-        macs.append(mac)
-        Keychain.save(macs)
-        choose(mac)
+        if save(macs.filter { $0.id != mac.id } + [mac]) {
+            choose(mac)
+        } else {
+            problem = "This device couldn’t save its key for \(mac.mac.name). Remove it on your Mac, then pair again."
+        }
+    }
+
+    /// Changes the list only if it will still be so next time.
+    private func save(_ new: [PairedMac]) -> Bool {
+        loadIfNeeded()
+        guard isLoaded, Keychain.save(new) else { return false }
+        macs = new
+        return true
     }
 
     /// Forget a Mac's key. The Mac still lists this device until it is removed there too.
     func forget(_ mac: PairedMac) {
-        macs.removeAll { $0.id == mac.id }
-        Keychain.save(macs)
+        guard save(macs.filter { $0.id != mac.id }) else {
+            problem = "\(mac.mac.name) couldn’t be forgotten. Try again."
+            return
+        }
         guard session?.client?.mac.id == mac.id else { return }
         session?.client?.stop()
         session = nil
@@ -126,6 +150,7 @@ final class AppModel {
     }
 
     private func connectIfNeeded() {
+        loadIfNeeded()
         if isInForeground || isRelaying { session?.client?.start() }
     }
 
