@@ -29,21 +29,24 @@ public final class MixerStore {
 
     /// Sends a message to the Mac. Without it this is a demo, and what the user asks for just happens.
     @ObservationIgnored public var send: ((RemoteMessage) -> Void)?
-    /// Called for every frame of levels that belongs to this mix.
-    @ObservationIgnored public var onMeters: ((MeterFrame) -> Void)?
+    /// Called whenever levels arrive, with whose they are.
+    @ObservationIgnored public var onMeters: (([String], MeterFrame) -> Void)?
 
     /// What the Mac last said, without anything it hasn't answered yet.
     @ObservationIgnored private var confirmed: RemoteMix?
-    @ObservationIgnored private var pending: [(number: Int, command: RemoteCommand)] = []
+    @ObservationIgnored private var pending: [(number: Int, profile: UUID, command: RemoteCommand)] = []
     /// `confirmed` with everything pending done to it, levels included.
     @ObservationIgnored private var shown: RemoteMix?
     @ObservationIgnored private var levels: [RemoteLevel: Level] = [:]
     @ObservationIgnored private var lastNumber = 0
     @ObservationIgnored private var askedForIcons: Set<String> = []
+    /// How many sliders have a finger on them.
+    @ObservationIgnored private var holds = 0
 
     /// Starts empty, or with a mix that nothing is connected to.
     public init(demo: RemoteMix? = nil) {
         confirmed = demo
+        if demo != nil { options = .demo }
         show(demo)
     }
 
@@ -67,15 +70,36 @@ public final class MixerStore {
             // One that has gone keeps its last level while its slider leaves the screen.
             if let value = new?.level(key), value != level.value { level.value = value }
         }
-        let outline = new?.withoutLevels
+        showOutline()
+    }
+
+    private func showOutline() {
+        // Nothing may move under a finger. But another profile is another mixer, and its sliders start afresh.
+        guard holds == 0 || shown?.profile != mix?.profile else { return }
+        let outline = shown?.withoutLevels
         if outline != mix { mix = outline }
+    }
+
+    /// Keep everything where it is until `release`, except the levels.
+    public func hold() {
+        holds += 1
+    }
+
+    public func release() {
+        holds -= 1
+        if holds == 0 { showOutline() }
     }
 
     // MARK: Changing
 
     public func perform(_ command: RemoteCommand) {
-        guard let profile = shown?.profile else { return }
+        // The one the user is looking at, which isn't always the newest.
+        guard let profile = mix?.profile else { return }
         guard let send else {
+            guard command.showsAtOnce else {
+                refusal = "This is a demo. Connect to a Mac to change more than levels, sends and mutes."
+                return
+            }
             confirmed?.apply(command)
             show(confirmed)
             return
@@ -85,7 +109,7 @@ public final class MixerStore {
         if case let .setLevel(key, _) = command {
             pending.removeAll { if case .setLevel(key, _) = $0.command { true } else { false } }
         }
-        pending.append((lastNumber, command))
+        pending.append((lastNumber, profile, command))
         var new = shown
         new?.apply(command)
         show(new)
@@ -119,15 +143,17 @@ public final class MixerStore {
     }
 
     public func receive(_ meters: MeterFrame) {
-        // The order is only known for the mix on screen.
-        guard let mix, meters.layout == mix.meterLayout else { return }
-        onMeters?(meters)
+        // A frame only says which mix its order comes from.
+        guard let onMeters, let shown else { return }
+        let ids = shown.sources.map(\.id) + shown.outputs.map(\.id)
+        guard meters.layout == shown.meterLayout, meters.levels.count == ids.count else { return }
+        onMeters(ids, meters)
     }
 
     private func settle(_ acknowledged: Int) {
         pending.removeAll { $0.number <= acknowledged }
         var new = confirmed
-        for (_, command) in pending {
+        for (_, profile, command) in pending where profile == new?.profile {
             new?.apply(command)
         }
         show(new)

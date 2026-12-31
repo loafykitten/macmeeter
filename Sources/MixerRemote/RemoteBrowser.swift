@@ -25,7 +25,8 @@ final class RemoteBrowser {
         guard browser == nil else { return }
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: type, domain: nil), using: NWParameters())
         browser.browseResultsChangedHandler = { [weak self] results, _ in
-            let found = results.compactMap(Found.init).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let found = results.compactMap(Found.init)
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             MainActor.assumeIsolated { self?.onChange?(found) }
         }
         browser.stateUpdateHandler = { [weak self] state in

@@ -53,7 +53,8 @@ public struct PairingSecret: Equatable, Sendable {
         let shared = try ownKey.sharedSecretFromKeyAgreement(with: other)
         let numbers = phoneNumber + macNumber
         let key = shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: numbers,
-                                                 sharedInfo: Data("MacMeeter key".utf8) + transcript, outputByteCount: 32)
+                                                 sharedInfo: Data("MacMeeter key".utf8) + transcript,
+                                                 outputByteCount: 32)
         let digest = SHA256.hash(data: Data("MacMeeter code".utf8) + transcript + numbers)
         let number = digest.prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) } % 1_000_000
         return Self(code: String(format: "%06d", number), key: key.withUnsafeBytes { Data($0) })
@@ -120,7 +121,12 @@ public struct PhonePairing {
     public mutating func receive(_ message: PairingMessage) throws -> PairingMessage? {
         switch message {
         case let .offer(mac, key, commitment) where offer == nil:
-            let transcript = transcript(phone: phone, phoneKey: ownKey.publicKey.rawRepresentation, mac: mac, macKey: key)
+            let transcript = transcript(
+                phone: phone,
+                phoneKey: ownKey.publicKey.rawRepresentation,
+                mac: mac,
+                macKey: key
+            )
             offer = (mac, key, commitment, transcript)
             return .phoneNumber(number)
         case let .macNumber(macNumber):
@@ -161,9 +167,18 @@ public struct MacPairing {
         switch message {
         case let .request(version, phone, key) where request == nil:
             guard version == remoteProtocolVersion else { throw PairingFailure.unsupported }
-            let transcript = transcript(phone: phone, phoneKey: key, mac: mac, macKey: ownKey.publicKey.rawRepresentation)
+            let transcript = transcript(
+                phone: phone,
+                phoneKey: key,
+                mac: mac,
+                macKey: ownKey.publicKey.rawRepresentation
+            )
             request = (phone, key, transcript)
-            return .offer(mac: mac, key: ownKey.publicKey.rawRepresentation, commitment: commitment(to: number, transcript))
+            return .offer(
+                mac: mac,
+                key: ownKey.publicKey.rawRepresentation,
+                commitment: commitment(to: number, transcript)
+            )
         case let .phoneNumber(phoneNumber):
             guard let request, secret == nil, phoneNumber.count == numberLength else { throw PairingFailure.mismatch }
             secret = try .make(ownKey: ownKey, otherKey: request.key, transcript: request.transcript,

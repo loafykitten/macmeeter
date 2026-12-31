@@ -29,7 +29,8 @@ public extension RemoteMix {
                              tint: .indigo, level: 60),
                 RemoteOutput(id: "mic", name: "Stream Mic", symbol: "mic.fill", tint: .amber, isVirtual: true,
                              level: 90)
-            ]
+            ],
+            footnote: "Every app joins this mix at its first sound."
         )
     }()
 
@@ -65,7 +66,29 @@ public extension RemoteMix {
         var mix = demo
         mix.sources = []
         mix.outputs.removeAll { $0.id == "room" }
+        mix.footnote = "Your Mac plays as usual until you add something."
         return mix
+    }()
+}
+
+extension RemoteOptions {
+    static let demo: Self = {
+        var options = Self()
+        options.apps = [Choice(id: "demo.browser", name: "Browser"), Choice(id: "demo.player", name: "Media Player")]
+        options.inputs = [Choice(id: "guitar", name: "Guitar")]
+        options.outputs = [Choice(id: "tv", name: "Living Room TV")]
+        options.canAddPhysicalOutput = true
+        options.canAddVirtualOutput = true
+        options.canAddMicrophone = true
+        options.suggestedMicrophoneName = "Virtual Mic 2"
+        options.devices = ["personal": Choice(id: "headphones", name: "Headphones"),
+                           "room": Choice(id: "speakers", name: "LG UltraFine")]
+        options.channels = ["input:mic": Channels(names: ["Mic 1", "Mic 2", "Loopback L", "Loopback R"], picked: [0],
+                                                  loopback: [2, 3])]
+        options.symbols = ["mic.fill", "headphones", "hifispeaker.fill", "cable.connector", "guitars.fill", "pianokeys",
+                           "music.note", "waveform", "gamecontroller.fill", "video.fill", "radio.fill", "opticaldisc",
+                           "phone.fill", "laptopcomputer", "display", "slider.horizontal.3"]
+        return options
     }()
 }
 
@@ -98,5 +121,14 @@ public extension RemoteMix {
             return total + sample * sample
         }
         return min(1, sqrt(power))
+    }
+}
+
+public extension RemoteMix {
+    /// Made-up levels for everything in this mix.
+    func demoMeters(at time: Double) -> MeterFrame {
+        let levels = sources.map { isMixing ? $0.demoLevel(at: time) : 0 }
+            + outputs.map { isMixing ? demoLevel(of: $0, at: time) : 0 }
+        return MeterFrame(layout: meterLayout, positions: levels)
     }
 }

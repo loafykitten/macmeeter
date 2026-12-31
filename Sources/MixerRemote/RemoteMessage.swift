@@ -56,6 +56,11 @@ public struct MeterFrame: Equatable, Sendable {
         self.levels = levels
     }
 
+    /// From how much of each meter should be lit.
+    public init(layout: UInt32, positions: [Double]) {
+        self.init(layout: layout, levels: positions.map { UInt8((min(1, max(0, $0)) * Double(Self.steps)).rounded()) })
+    }
+
     /// From a peak, where 1 is full scale, to a byte.
     public static func byte(for peak: Float) -> UInt8 {
         if peak > 1 { return clipped }

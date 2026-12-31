@@ -93,8 +93,29 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
 @Test func metersForAnotherOrderAreIgnored() {
     let (store, _) = connectedStore()
     var frames = 0
-    store.onMeters = { _ in frames += 1 }
+    store.onMeters = { _, _ in frames += 1 }
     store.receive(MeterFrame(layout: RemoteMix.demo.meterLayout, levels: Array(repeating: 9, count: 8)))
     store.receive(MeterFrame(layout: RemoteMix.busyDemo.meterLayout, levels: Array(repeating: 9, count: 8)))
     #expect(frames == 1)
+}
+
+@MainActor
+@Test func nothingMovesUnderAFinger() {
+    let (store, _) = connectedStore()
+    store.hold()
+    var other = RemoteMix.demo
+    other.sources.removeFirst(2)
+    other.outputs[0].level = 3
+    store.receive(.mix(other, acknowledged: 0))
+    #expect(store.mix?.sources.count == 5)
+    #expect(store.level(.output("personal")).value == 3)
+    store.release()
+    #expect(store.mix?.sources.count == 3)
+
+    // Another profile can't wait: its levels would land in this one's sliders.
+    store.hold()
+    other.profile = other.profiles[1].id
+    store.receive(.mix(other, acknowledged: 0))
+    #expect(store.mix?.profile == other.profile)
+    store.release()
 }

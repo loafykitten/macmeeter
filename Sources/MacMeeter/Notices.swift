@@ -23,6 +23,18 @@ struct MixerNotice: Identifiable {
 }
 
 extension MixerModel {
+    /// Whether what is playing goes through the mixer.
+    var footnote: String {
+        let mix = profiles.mix
+        if isDemo { return "Demo only. Your Mac’s audio is unchanged." }
+        if !isMixing { return "Stopped. Added apps play at their own volume." }
+        if mix.sources.isEmpty { return "Your Mac plays as usual until you add something." }
+        if !mix.session.captureAllowed { return "Added apps are playing outside this mix." }
+        if appsMayPlayOutside { return "Some added apps may be playing outside this mix." }
+        if mix.hasDesktop { return "Every app joins this mix at its first sound." }
+        return "Added apps are heard only through this mix."
+    }
+
     /// The most important first. The mixer shows the first two.
     var notices: [MixerNotice] {
         var result: [MixerNotice] = []

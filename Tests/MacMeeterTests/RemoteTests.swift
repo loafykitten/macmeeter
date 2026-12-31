@@ -176,7 +176,7 @@ private func until(_ condition: () -> Bool) async throws {
     let (client, store) = try await rig.connect(mac)
     defer { client.stop() }
     var frames = 0
-    store.onMeters = { _ in frames += 1 }
+    store.onMeters = { _, _ in frames += 1 }
     client.showMeters(true)
     try await until { frames > 5 }
     client.showMeters(false)
@@ -234,7 +234,8 @@ private func until(_ condition: () -> Bool) async throws {
     let names = try #require(rig.model.profiles.mix.hardware.channelNames[device.id])
     func edit(_ names: [String]) -> String? {
         rig.model.perform(.editInput(source: input.rawValue, name: "Mic", symbol: "mic.fill",
-                                     channels: .init(channels: [0], names: names)), profile: rig.model.profiles.selected)
+                                     channels: .init(channels: [0], names: names)),
+                          profile: rig.model.profiles.selected)
     }
     #expect(edit(names + ["Loopback"]) != nil)
     #expect(rig.model.profiles.mix.name(input) != "Mic")

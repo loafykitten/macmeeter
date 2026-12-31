@@ -25,7 +25,7 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case removeSource(String)
     case reconnect(source: String)
 
-    // Outputs
+    /// Outputs
     case addPhysicalOutput(device: String)
     /// `shared` is another profile's microphone to use, or nil for a new one.
     case addVirtualOutput(name: String, shared: String?, excluded: Set<String>)
@@ -54,6 +54,16 @@ public struct RemoteChannelChoice: Codable, Equatable, Sendable {
     public init(channels: [Int], names: [String]) {
         self.channels = channels
         self.names = names
+    }
+}
+
+extension RemoteCommand {
+    /// Whether a remote can work out by itself what this will do.
+    var showsAtOnce: Bool {
+        switch self {
+        case .setMixing, .setLevel, .setSend, .setSourceMuted, .setOutputMuted: true
+        default: false
+        }
     }
 }
 

@@ -323,7 +323,7 @@ private extension MixerPanel {
     var footer: some View {
         HStack(spacing: 7) {
             Image(systemName: "info.circle")
-            Text(footnote)
+            Text(model.footnote)
             Spacer(minLength: 18)
             if let first = mix.virtualBuses.first {
                 Button { showingSummary.toggle() } label: { summaryLabel(first) }
@@ -335,16 +335,6 @@ private extension MixerPanel {
         .foregroundStyle(Palette.subdued)
         .padding(.horizontal, 5)
         .frame(height: 42)
-    }
-
-    var footnote: String {
-        if model.isDemo { return "Demo only. Your Mac’s audio is unchanged." }
-        if !model.isMixing { return "Stopped. Added apps play at their own volume." }
-        if mix.sources.isEmpty { return "Your Mac plays as usual until you add something." }
-        if !mix.session.captureAllowed { return "Added apps are playing outside this mix." }
-        if model.appsMayPlayOutside { return "Some added apps may be playing outside this mix." }
-        if mix.hasDesktop { return "Every app joins this mix at its first sound." }
-        return "Added apps are heard only through this mix."
     }
 
     func summaryLabel(_ first: Bus) -> some View {

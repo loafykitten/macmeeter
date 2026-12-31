@@ -19,7 +19,8 @@ extension RemoteMix {
             notices: model.notices.map { notice in
                 RemoteNotice(id: notice.id, text: notice.text, isWarning: notice.isWarning,
                              actions: notice.actions.filter { !$0.isLocal }.map(\.title))
-            }
+            },
+            footnote: model.footnote
         )
     }
 }

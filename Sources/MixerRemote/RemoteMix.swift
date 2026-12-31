@@ -13,15 +13,30 @@ public struct RemoteMix: Codable, Equatable, Sendable {
     public var outputs: [RemoteOutput]
     /// The most important first.
     public var notices: [RemoteNotice]
+    /// Whether what is playing goes through the mixer.
+    public var footnote: String
 
     public init(isMixing: Bool, profiles: [RemoteProfile], profile: UUID, sources: [RemoteSource],
-                outputs: [RemoteOutput], notices: [RemoteNotice] = []) {
+                outputs: [RemoteOutput], notices: [RemoteNotice] = [], footnote: String = "") {
         self.isMixing = isMixing
         self.profiles = profiles
         self.profile = profile
         self.sources = sources
         self.outputs = outputs
         self.notices = notices
+        self.footnote = footnote
+    }
+
+    /// What an output carries, in words.
+    public func summary(of output: RemoteOutput) -> String {
+        guard output.isConnected else { return output.status ?? "Not connected" }
+        if output.isMuted { return "Muted" }
+        let names = sources.filter { source in
+            let send = source.send(to: output.id)
+            return send.isOn && send.level > 0 && !source.isMuted && source.isAvailable && output.level > 0
+                && !output.excluded.contains(source.id)
+        }.map(\.name)
+        return names.isEmpty ? "Silence" : names.joined(separator: " + ")
     }
 }
 

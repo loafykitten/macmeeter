@@ -118,9 +118,14 @@ public final class RemoteChannel {
         guard !isOver else { return }
         isOver = true
         let connection = connection
-        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
+        connection.send(
+            content: nil,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { _ in
+                connection.cancel()
+            }
+        )
     }
 
     private func changed(_ state: NWConnection.State) {
@@ -144,19 +149,20 @@ public final class RemoteChannel {
     }
 
     private func receive() {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [weak self] data, _, isComplete, error in
-            MainActor.assumeIsolated {
-                guard let self, !self.isOver else { return }
-                if let data { self.received(data) }
-                if let error {
-                    self.end(self.reason(for: error))
-                } else if isComplete {
-                    self.end(.closed)
-                } else if !self.isOver {
-                    self.receive()
+        connection
+            .receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [weak self] data, _, isComplete, error in
+                MainActor.assumeIsolated {
+                    guard let self, !self.isOver else { return }
+                    if let data { self.received(data) }
+                    if let error {
+                        self.end(self.reason(for: error))
+                    } else if isComplete {
+                        self.end(.closed)
+                    } else if !self.isOver {
+                        self.receive()
+                    }
                 }
             }
-        }
     }
 
     private func received(_ data: Data) {

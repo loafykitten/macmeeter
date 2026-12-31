@@ -42,30 +42,3 @@ extension RemoteOutput {
         }
     }
 }
-
-/// A stand-in for an app's icon, as the Mac's demo draws it, or an input's symbol.
-struct SourceIcon: View {
-    let source: RemoteSource
-    var size: CGFloat = 32
-
-    var body: some View {
-        Image(systemName: source.symbol)
-            .font(.system(size: size * 0.53, weight: .medium))
-            .foregroundStyle(source.kind == .input ? Color.primary.opacity(0.82) : .white)
-            .frame(width: size, height: size)
-            .background(tint.gradient, in: RoundedRectangle(cornerRadius: size * 0.28))
-            .accessibilityHidden(true)
-    }
-
-    private var tint: Color {
-        switch source.id {
-        case "app:music": .pink
-        case "app:chat": .indigo
-        case "app:browser": .blue
-        case "app:player": .orange
-        case "app:game": .purple
-        case "desktop": .teal
-        default: source.kind == .input ? Palette.track : .gray
-        }
-    }
-}
