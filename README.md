@@ -4,6 +4,13 @@
 
 A mixer for the apps and microphones on your Mac. Give each one its own volume in each output, and send any mix to other apps as a virtual microphone. For macOS 26 or later.
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/mixer-light.png">
+  <img src="docs/images/mixer-dark.png" width="1040" alt="The mixer window. Each row is an app or microphone, each column an output, and every crossing has its own volume.">
+</picture>
+
+<sub>Pictures show made-up apps, devices and levels.</sub>
+
 - Send an app to your headphones at 80% and your speakers at 30%, at the same time.
 - Control everything else on the Mac as one source, **Desktop audio**, without changing your system output.
 - Mix up to three physical outputs and any number of microphones and interfaces.
@@ -53,7 +60,11 @@ To look around without touching any audio, run the demo:
 4. Use **+** to add outputs. The menu under an output's name switches its device or removes it. An unplugged output stays silent until it returns, and is never sent anywhere else.
 5. **Mixing** in the toolbar stops and starts everything. Closing the window doesn't. When you stop or quit, added apps go straight back to their own volume and output.
 
+<img src="docs/images/levels.gif" width="1040" alt="Music is turned down in the headphones and up on the speakers. Voice Chat is muted and unmuted. The game is sent to the speakers too.">
+
 **Desktop audio** is every app you don’t add by itself, plus alert sounds, whichever output they use. It is at the top of **Add source**. Apps you add keep their own row, and leave it. The first sound of each other app may play as usual for a moment.
+
+<img src="docs/images/desktop.gif" width="1040" alt="Desktop audio is chosen from Add source, turned down in the headphones, and sent to the speakers.">
 
 **Interfaces with several inputs:** click the input's name to choose one channel or a pair. Channels the device names as loopback are never chosen for you, because they carry your Mac's own sound. A device that doesn't name its channels can't be recognised.
 
