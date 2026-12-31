@@ -23,6 +23,16 @@ import Testing
     #expect(ProcessDirectory.bundleURL(inPath: "/usr/sbin/coreaudiod") == nil)
 }
 
+private func runTool(_ path: String, _ arguments: String...) throws {
+    let process = Process()
+    process.executableURL = URL(filePath: path)
+    process.arguments = arguments
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    process.waitUntilExit()
+    try #require(process.terminationStatus == 0, "\(path) failed")
+}
+
 /// Launched from a terminal, an app is still itself, though macOS holds the terminal responsible for it.
 @Test func bundledProcessIsCreditedToItsOwnApp() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "MacMeeterTests." + UUID().uuidString)
@@ -33,10 +43,13 @@ import Testing
     try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         .write(to: contents.appending(path: "Info.plist"))
     let executable = contents.appending(path: "MacOS/Sleeper")
-    try FileManager.default.copyItem(at: URL(filePath: "/bin/sleep"), to: executable)
+    let code = folder.appending(path: "sleeper.c")
+    try "#include <unistd.h>\nint main(void) { sleep(30); }".write(to: code, atomically: true, encoding: .utf8)
+    try runTool("/usr/bin/xcrun", "clang", code.path, "-o", executable.path)
+    // Built and signed here. A copy of a system tool runs too, but macOS tells the user that the app is damaged.
+    try runTool("/usr/bin/codesign", "--force", "--sign", "-", contents.deletingLastPathComponent().path)
     let process = Process()
     process.executableURL = executable
-    process.arguments = ["30"]
     try process.run()
     defer { process.terminate() }
     #expect(ProcessDirectory.app(for: process.processIdentifier)?.bundleID == "test.sleeper")
