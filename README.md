@@ -91,3 +91,7 @@ scripts/live-test.sh list                    # `run` uses your real outputs
 ```
 
 [How the engine works](docs/ENGINE.md) · [Hardware checklist](docs/HARDWARE_CHECKLIST.md) · [Plan](docs/MACMEETER_PLAN.md)
+
+## License
+
+[MIT](LICENSE)
