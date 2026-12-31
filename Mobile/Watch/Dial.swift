@@ -165,7 +165,8 @@ struct MuteButton: View {
         let symbol = isMic ? "mic" : "speaker"
         Button(action: toggle) {
             ActionLabel(title: scope.map { isMuted ? "Unmute" : $0 },
-                        symbol: isMuted ? symbol + ".slash.fill" : isMic ? "mic.fill" : "speaker.fill",
+                        symbol: isMuted ? symbol + ".slash.fill" : isMic ? "mic.fill"
+                            : scope == nil ? "speaker.wave.2.fill" : "speaker.fill",
                         color: isMuted ? Palette.muted : .primary)
         }
         .accessibilityLabel((isMuted ? "Unmute " : "Mute ") + name)
