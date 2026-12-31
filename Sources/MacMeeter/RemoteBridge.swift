@@ -185,6 +185,8 @@ extension MixerModel {
 
     /// Do what a remote asks. Returns why not, in words for the user, if it can't be done.
     func perform(_ command: RemoteCommand, in place: RemotePlace) -> String? {
+        // An interface may have moved its channels, which nothing else announces.
+        if case .editInput = command { refreshDevices() }
         do {
             guard place.allows(command, in: self.place) else { throw Refused(Refusal.place) }
             if try performOnProfiles(command) { return nil }
@@ -273,7 +275,11 @@ extension MixerModel {
         case let .createProfile(name): try save(.newProfile) { $0.name = name }
         case let .duplicateProfile(name): try save(.duplicate) { $0.name = name }
         case let .renameProfile(name): try save(.rename) { $0.name = name }
-        case let .editInput(id, name, symbol, choice): try editInput(id, name, symbol, choice)
+        case let .editInput(id, name, symbol, choice, outputs):
+            let source = try existing(source: id)
+            let isHeardElsewhere = !profiles.mix.outputs(hearing: source).allSatisfy { outputs.contains($0.key) }
+            guard choice == nil || !isHeardElsewhere else { throw Refused(Refusal.place) }
+            try editInput(source, name, symbol, choice)
         case .editPhysicalOutput, .editVirtualOutput: try editOutput(command)
         case let .addVirtualOutput(name, shared, excluded):
             let endpoint = profiles.reusableEndpoints.first { $0.id == shared }
@@ -302,10 +308,8 @@ extension MixerModel {
         }
     }
 
-    private func editInput(_ id: String, _ name: String?, _ symbol: String?, _ choice: RemoteChannelChoice?) throws {
-        let source = try existing(source: id)
-        // It may have moved its channels, which nothing else announces.
-        refreshDevices()
+    private func editInput(_ source: Source, _ name: String?, _ symbol: String?,
+                           _ choice: RemoteChannelChoice?) throws {
         let names = Draft(.input(source), of: profiles).channelNames
         if let choice, choice.names != names { throw Refused(Refusal.channels) }
         try save(.input(source)) { draft in

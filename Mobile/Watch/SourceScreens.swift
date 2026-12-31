@@ -90,6 +90,7 @@ struct SendScreen: View {
                 .disabled(isExcluded || !send.isOn && !output.isConnected)
                 .accessibilityLabel((send.isOn ? "Stop sending " : "Send ") + source.name + " to " + output.name)
                 MuteButton(
+                    id: source.id,
                     name: source.name + " in every output",
                     isMuted: source.isMuted,
                     isMic: source.kind == .input,

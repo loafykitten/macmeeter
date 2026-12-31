@@ -30,6 +30,7 @@ private final class Pair {
             guard let self, self.isReachable else { return nil }
             self.requests.append(request)
             if request.isLast {
+                _ = self.desk.answer(request, status: self.status)
                 self.desk = WatchDesk(self.phone)
                 return nil
             }
@@ -153,24 +154,32 @@ private final class Pair {
     #expect(!pair.requests.flatMap(\.messages).isEmpty)
 }
 
-/// The screen goes dark before a mute has been passed on.
+/// The screen goes dark before anything has been passed on.
 @MainActor
 @Test func watchForgetsWhatItNeverSent() async throws {
     let pair = Pair()
     pair.watch.start()
     try await pair.until { pair.watch.isConnected }
+    pair.phone.perform(.setOutputMuted("room", true), in: pair.place)
+    try await pair.until { pair.watch.store.mix?.output("room")?.isMuted == true }
     try await pair.hold()
-    pair.watch.store.perform(.setOutputMuted("personal", true), in: pair.place)
-    #expect(pair.watch.store.mix?.output("personal")?.isMuted == true)
+    pair.watch.store.perform(.setOutputMuted("room", false), in: pair.place)
+    pair.watch.store.perform(.setSourceMuted("input:mic", true), in: pair.place)
+    #expect(pair.watch.store.mix?.output("room")?.isMuted == false)
+    // It looks done, but the watch knows that it isn't.
+    #expect(pair.watch.store.mix?.source("input:mic")?.isMuted == true)
+    #expect(!pair.watch.store.confirmedMutes.contains("input:mic"))
     pair.watch.stop()
     #expect(!pair.watch.isConnected)
-    #expect(pair.watch.store.mix?.output("personal")?.isMuted == false)
+    #expect(pair.watch.store.mix?.output("room")?.isMuted == true)
     pair.release()
     pair.watch.start()
     defer { pair.watch.stop() }
     try await pair.until { pair.watch.isConnected }
-    #expect(pair.phone.mix?.output("personal")?.isMuted == false)
-    #expect(pair.watch.store.mix?.output("personal")?.isMuted == false)
+    // Someone who puts their arm down after a mute counts on it. Anything else would be a surprise by now.
+    #expect(pair.phone.mix?.source("input:mic")?.isMuted == true)
+    #expect(pair.phone.mix?.output("room")?.isMuted == true)
+    #expect(pair.watch.store.confirmedMutes.isSuperset(of: ["input:mic", "room"]))
 }
 
 @MainActor
@@ -214,12 +223,15 @@ private final class Pair {
 @MainActor
 @Test func oldWishesAreDropped() {
     let phone = MixerStore(demo: .demo)
+    let desk = WatchDesk(phone), status = WatchUpdate.Status.connected(mac: "Mac")
     var request = WatchRequest(messages: [.command(.setMixing(false), place: RemoteMix.demo.place, number: 3)])
+    // A desk that has just been set up doesn't know what the watch has seen.
+    #expect(desk.answer(request, status: status).startsOver)
     request.date = .now - 60
-    #expect(WatchDesk(phone).answer(request, status: .connected(mac: "Mac")).wasLate)
+    #expect(desk.answer(request, status: status).startsOver)
     #expect(phone.mix?.isMixing == true)
     request.date = .now
-    #expect(!WatchDesk(phone).answer(request, status: .connected(mac: "Mac")).wasLate)
+    #expect(!desk.answer(request, status: status).startsOver)
     #expect(phone.mix?.isMixing == false)
 }
 
@@ -268,19 +280,26 @@ private final class Pair {
     var sent: [RemoteMessage] = []
     phone.receive(.mix(mix, acknowledged: 0))
     phone.send = { sent.append($0) }
+    _ = desk.answer(WatchRequest(needsAll: true), status: status)
     let down = RemoteMessage.command(.setLevel(level, 5), place: mix.place, number: 1)
-    _ = desk.answer(WatchRequest(messages: [down], needsAll: true), status: status)
+    // It isn't done until the Mac says so.
+    #expect(desk.answer(WatchRequest(messages: [down]), status: status).messages.isEmpty)
     #expect(sent == [down])
     // Back before the watch asks again.
     phone.disconnected()
     phone.receive(.mix(mix, acknowledged: 0))
     let unmute = RemoteMessage.command(.setOutputMuted("personal", false), place: mix.place, number: 2)
     let update = desk.answer(WatchRequest(messages: [unmute]), status: status)
-    #expect(update.wasLate && sent == [down])
-    #expect(update.messages == [.levels([.init(key: level, level: 85)], acknowledged: 2)])
+    #expect(update.startsOver && sent == [down])
     // Now that it knows, it can ask again.
-    #expect(!desk.answer(WatchRequest(messages: [unmute]), status: status).wasLate)
+    #expect(!desk.answer(WatchRequest(messages: [unmute]), status: status).startsOver)
     #expect(sent.count == 2)
+    mix.outputs[0].isMuted = false
+    phone.receive(.mix(mix, acknowledged: 2))
+    guard case .mix(_, acknowledged: 2) = desk.answer(WatchRequest(), status: status).messages.first else {
+        Issue.record("The watch waits for ever")
+        return
+    }
 }
 
 /// The phone knows more than the watch: another device is in that output now.
@@ -295,14 +314,18 @@ private final class Pair {
     let seen = mix.place
     mix.outputs[0].device = "speakers"
     phone.receive(.mix(mix, acknowledged: 0))
+    let desk = WatchDesk(phone)
+    var shown = mix
+    shown.notices = []
+    shown.footnote = ""
+    #expect(desk.answer(WatchRequest(needsAll: true), status: .connected(mac: "Mac")).messages
+        == [.mix(shown, acknowledged: 0)])
     let late = RemoteMessage.command(.setOutputMuted("personal", false), place: seen, number: 5)
-    let update = WatchDesk(phone).answer(WatchRequest(messages: [late], needsAll: true), status: .connected(mac: "Mac"))
+    let update = desk.answer(WatchRequest(messages: [late]), status: .connected(mac: "Mac"))
     #expect(sent.isEmpty && phone.refusal == nil)
     #expect(phone.mix?.output("personal")?.isMuted == true)
-    // It hears that the command is over, and how things are.
-    var shown = mix
-    shown.footnote = ""
-    #expect(update.messages == [.mix(shown, acknowledged: 5)])
+    // It hears that the command is over.
+    #expect(update.messages == [.levels([], acknowledged: 5)])
 }
 
 @Test func watchMessagesSurviveBluetooth() throws {

@@ -22,8 +22,10 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case addDesktop
     case addApp(bundleID: String)
     case addInput(device: String)
-    // In these, nil leaves something as it is by now.
-    case editInput(source: String, name: String?, symbol: String?, channels: RemoteChannelChoice?)
+    /// In these, nil leaves something as it is by now.
+    /// `heardIn` is where the user saw it go. Other channels must not come out anywhere else.
+    case editInput(source: String, name: String?, symbol: String?, channels: RemoteChannelChoice?,
+                   heardIn: Set<String> = [])
     case removeSource(String)
     case reconnect(source: String)
 

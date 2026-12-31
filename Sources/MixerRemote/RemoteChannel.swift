@@ -127,7 +127,7 @@ public final class RemoteChannel {
     }
 
     /// Close at once, along with whatever is still on its way. A plain `cancel` would go on trying to deliver it.
-    func drop() {
+    public func drop() {
         isOver = true
         connection.forceCancel()
     }

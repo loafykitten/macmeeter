@@ -51,6 +51,18 @@ public struct RemoteProfile: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// An app, Desktop audio or an input: one row of the mixer.
+public extension RemoteMix {
+    /// The outputs a source comes out of, or would if it and they were connected.
+    func outputs(hearing source: RemoteSource) -> Set<String> {
+        guard !source.isMuted else { return [] }
+        return Set(outputs.filter { output in
+            let send = source.send(to: output.id)
+            return send.isOn && send.level > 0 && output.level > 0 && !output.isMuted
+                && !output.excluded.contains(source.id)
+        }.map(\.id))
+    }
+}
+
 public struct RemoteSource: Codable, Equatable, Identifiable, Sendable {
     public enum Kind: Codable, Equatable, Sendable {
         case app(bundleID: String)

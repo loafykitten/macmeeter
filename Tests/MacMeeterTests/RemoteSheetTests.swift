@@ -79,8 +79,9 @@ import Testing
     var input = Draft(.input(capture), of: rig.model.profiles)
     input.name = rig.model.profiles.mix.name(.input(.interface))
     let second = RemoteChannelChoice(channels: [1], names: ["Left", "Right"])
-    #expect(rig
-        .now(.editInput(source: capture.rawValue, name: "Capture Card", symbol: "waveform", channels: second)) == nil)
+    let heardIn = try rig.seen.outputs(hearing: #require(rig.seen.source(capture.rawValue)))
+    #expect(rig.now(.editInput(source: capture.rawValue, name: "Capture Card", symbol: "waveform", channels: second,
+                               heardIn: heardIn)) == nil)
     #expect(input.save(to: &rig.model.profiles) == .refused)
     input.name = "Console"
     #expect(input.save(to: &rig.model.profiles) == .saved(new: nil))
@@ -116,6 +117,44 @@ import Testing
     // By now this would let the other microphone through.
     #expect(microphone.save(to: &rig.model.profiles) == .refused)
     #expect(rig.model.profiles.mix.busMix(.virtualMic).exclusions == [capture])
+}
+
+/// The sheet says which microphone. Meanwhile someone sends the input, as it was, to one more output.
+@MainActor
+@Test func otherChannelsNeverComeOutWhereTheUserDidNotSeeThem() throws {
+    let rig = try RaceRig()
+    defer { rig.close() }
+    rig.model.profiles.mix.setInputChannels(.mono(0), of: capture)
+    rig.model.profiles.mix.setEnabled(true, capture, .personal)
+    rig.model.profiles.mix.setEnabled(false, capture, .room)
+    let seen = rig.seen
+    let edit = try RemoteCommand.editInput(
+        source: capture.rawValue, name: nil, symbol: nil, channels: .init(channels: [1], names: ["Left", "Right"]),
+        heardIn: seen.outputs(hearing: #require(seen.source(capture.rawValue)))
+    )
+    var draft = Draft(.input(capture), of: rig.model.profiles)
+    draft.inputChannels = .mono(1)
+    #expect(rig.now(.startSend(source: capture.rawValue, output: "room")) == nil)
+    #expect(draft.save(to: &rig.model.profiles) == .refused)
+    #expect(rig.model.perform(edit, in: seen.place) != nil)
+    #expect(rig.model.profiles.mix.usableChannels(capture) == .mono(0))
+    // Being heard in fewer is no reason to ask again.
+    #expect(rig.now(.stopSend(source: capture.rawValue, output: "room")) == nil)
+    #expect(rig.now(.setOutputMuted("personal", true)) == nil)
+    #expect(rig.model.perform(edit, in: seen.place) == nil)
+    #expect(rig.model.profiles.mix.usableChannels(capture) == .mono(1))
+}
+
+/// The Mac only finds out while it is doing the edit.
+@MainActor
+@Test func editsLookAtTheHardwareFirst() throws {
+    let rig = try RaceRig()
+    defer { rig.close() }
+    let seen = rig.seen
+    rig.hardware.channelNames[Device.interface.id] = ["Talkback", "Vocal"]
+    let edit = RemoteCommand.editInput(source: capture.rawValue, name: "Guest", symbol: nil, channels: nil)
+    #expect(rig.model.perform(edit, in: seen.place) != nil)
+    #expect(rig.model.profiles.mix.name(capture) != "Guest")
 }
 
 /// The last free microphone goes to someone else. Sharing one can send private things to apps that already use it.

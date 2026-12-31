@@ -31,6 +31,7 @@ final class RemoteControl {
     @ObservationIgnored private var options: RemoteOptions?
     @ObservationIgnored private var isStale = true
     @ObservationIgnored private var isUpdating = false
+    @ObservationIgnored private let start = ContinuousClock.now
     @ObservationIgnored var peaks = MeterHub.Levels()
     @ObservationIgnored var ticks = 0
     @ObservationIgnored var demoTimer: Timer?
@@ -166,6 +167,11 @@ final class RemoteControl {
 
     // MARK: Connections
 
+    /// In seconds. Unlike the time of day, nothing sets this one while a remote counts on it.
+    private var time: Double {
+        (ContinuousClock.now - start) / .seconds(1)
+    }
+
     private func accept(_ connection: NWConnection) {
         // Strangers can fill the room, but not keep anyone out.
         if remotes.count >= Self.connectionLimit {
@@ -216,11 +222,11 @@ final class RemoteControl {
     }
 
     private func receive(_ frame: Frame, from remote: Remote) {
-        guard case let .message(data) = frame, let message = try? JSONDecoder().decode(RemoteMessage.self, from: data)
+        guard case let .message(data) = frame, let timed = try? JSONDecoder().decode(TimedMessage.self, from: data)
         else { return }
-        switch message {
+        switch timed.message {
         case let .hello(version, device):
-            remote.channel.send(MacMessage.welcome(version: remoteProtocolVersion, name: name))
+            remote.channel.send(MacMessage.welcome(version: remoteProtocolVersion, name: name, time: time))
             guard version == remoteProtocolVersion else {
                 remote.channel.close()
                 return drop(ObjectIdentifier(remote))
@@ -229,6 +235,10 @@ final class RemoteControl {
             remotesChanged()
             changed()
         case _ where remote.device == nil: break
+        case .command where time - timed.time > TimedMessage.limit:
+            // Start over, so that nothing after it is done either. It may count on this one.
+            remote.channel.drop()
+            drop(ObjectIdentifier(remote))
         case let .command(command, place, number):
             if let reason = model.perform(command, in: place) {
                 // A slider goes back by itself, and one that is being dragged would say so at every step.
@@ -291,22 +301,9 @@ final class RemoteControl {
         changed()
     }
 
-    /// Send what this remote doesn't know yet, unless the network is still busy with the last of it.
     private func bringUpToDate(_ remote: Remote) {
-        guard let mix, remote.device != nil, remote.channel.unsent == 0 else { return }
-        if remote.needsMix {
-            remote.channel.send(MacMessage.mix(mix, acknowledged: remote.acknowledged))
-        } else if !remote.levels.isEmpty || remote.acknowledged != remote.told {
-            let changes = remote.levels.map { RemoteLevelChange(key: $0.key, level: $0.value) }
-            remote.channel.send(MacMessage.levels(changes, acknowledged: remote.acknowledged))
-        }
-        remote.needsMix = false
-        remote.levels = [:]
-        remote.told = remote.acknowledged
-        if remote.needsOptions, let options {
-            remote.needsOptions = false
-            remote.channel.send(MacMessage.options(options))
-        }
+        // If the mix is out of date, `update` is about to run. Until then nothing may count as done.
+        if !isStale, let mix { remote.bringUpToDate(with: mix, options) }
     }
 }
 
@@ -339,5 +336,23 @@ final class Remote {
 
     init(_ channel: RemoteChannel) {
         self.channel = channel
+    }
+
+    /// Send what it doesn't know yet, unless the network is still busy with the last of it.
+    func bringUpToDate(with mix: RemoteMix, _ options: RemoteOptions?) {
+        guard device != nil, channel.unsent == 0 else { return }
+        if needsMix {
+            channel.send(MacMessage.mix(mix, acknowledged: acknowledged))
+        } else if !levels.isEmpty || acknowledged != told {
+            let changes = levels.map { RemoteLevelChange(key: $0.key, level: $0.value) }
+            channel.send(MacMessage.levels(changes, acknowledged: acknowledged))
+        }
+        needsMix = false
+        levels = [:]
+        told = acknowledged
+        if needsOptions, let options {
+            needsOptions = false
+            channel.send(MacMessage.options(options))
+        }
     }
 }

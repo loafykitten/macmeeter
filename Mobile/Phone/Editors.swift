@@ -129,6 +129,8 @@ struct InputEditor: View {
     @State private var before: Original
     @State private var name: String
     @State private var symbol: String
+    /// Where it was heard then.
+    @State private var outputs: Set<String>
     /// Nil until the user picks some here. Saving other changes must not choose for them.
     @State private var picked: [Int]?
 
@@ -136,6 +138,7 @@ struct InputEditor: View {
         self.mix = mix
         self.source = source
         _before = State(initialValue: Original(name: source.name, symbol: source.symbol))
+        _outputs = State(initialValue: mix.outputs(hearing: source))
         _name = State(initialValue: source.name)
         _symbol = State(initialValue: source.symbol)
     }
@@ -145,7 +148,8 @@ struct InputEditor: View {
         let channels = store.options.channels[source.id]
         Editor(title: "Edit input", action: "Save", isValid: name.isFree(in: taken)) {
             perform(.editInput(source: source.id, name: name.unless(before.name), symbol: symbol.unless(before.symbol),
-                               channels: picked.map { .init(channels: $0, names: channels?.names ?? []) }))
+                               channels: picked.map { .init(channels: $0, names: channels?.names ?? []) },
+                               heardIn: outputs))
         } content: {
             Section {
                 NameField(name: $name, taken: taken)

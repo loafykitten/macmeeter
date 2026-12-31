@@ -83,10 +83,12 @@ public final class WatchConversation {
         guard talk != nil else { return }
         talk?.cancel()
         talk = nil
-        // Whatever hasn't been passed on never will be, so it mustn't look done.
+        // Someone who puts their arm down after a mute counts on it. Nothing else is passed on any more, so it mustn't
+        // look done.
+        let last = WatchRequest(messages: outbox.filter(\.onlySilences), isLast: true, date: oldest)
         lose(.connecting(mac: macName))
         let ask = ask
-        Task { _ = await ask(WatchRequest(isLast: true)) }
+        Task { _ = await ask(last) }
     }
 
     /// Ask now, because something about the phone has changed.
@@ -139,8 +141,8 @@ public final class WatchConversation {
     }
 
     private func receive(_ update: WatchUpdate) {
-        // Whatever the user has asked since counted on it being done.
-        if update.wasLate { lose(state) }
+        // Whatever the user has asked since may count on it.
+        if update.startsOver { lose(state) }
         update.messages.forEach(store.receive)
         if let meters = update.meters { store.receive(meters) }
         switch update.status {
@@ -163,6 +165,10 @@ public final class WatchConversation {
 }
 
 private extension RemoteMessage {
+    var onlySilences: Bool {
+        if case let .command(command, _, _) = self { command.onlySilences } else { false }
+    }
+
     /// The slider this moves, if it does.
     var levelKey: RemoteLevel? {
         if case let .command(.setLevel(key, _), _, _) = self { key } else { nil }

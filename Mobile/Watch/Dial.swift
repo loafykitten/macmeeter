@@ -172,23 +172,28 @@ private struct MeterLine: View {
 }
 
 struct MuteButton: View {
+    /// A source or an output.
+    let id: String
     let name: String
     let isMuted: Bool
     var isMic = false
     /// Said beside the symbol when it mutes more than this screen shows.
     var scope: String?
     let toggle: () -> Void
+    @Environment(MixerStore.self) private var store
 
     var body: some View {
         let symbol = isMic ? "mic" : "speaker"
+        let isConfirmed = store.confirmedMutes.contains(id)
         Button(action: toggle) {
             ActionLabel(title: scope.map { isMuted ? "Unmute" : $0 },
                         symbol: isMuted ? symbol + ".slash.fill" : isMic ? "mic.fill"
                             : scope == nil ? "speaker.wave.2.fill" : "speaker.fill",
                         color: isMuted ? Palette.muted : .primary)
         }
+        .waiting(isConfirmed != isMuted)
         .accessibilityLabel((isMuted ? "Unmute " : "Mute ") + name)
-        .sensoryFeedback(.impact, trigger: isMuted)
+        .sensoryFeedback(.impact, trigger: isConfirmed)
     }
 }
 

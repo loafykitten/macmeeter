@@ -194,6 +194,10 @@ struct Mix: Codable, Equatable {
                 outputs[bus]?.device = current
             } else if let device = devices.outputs.first(where: { canAssign($0, to: bus) }) {
                 assign(device, to: bus)
+                // Nobody has agreed to this one.
+                for source in channels.keys {
+                    channels[source]?.sends[bus]?.enabled = false
+                }
             } else {
                 outputs[bus]?.name = "Output \(index + 1)"
             }
@@ -226,11 +230,6 @@ struct Mix: Codable, Equatable {
               availableOutputs.contains(device) else { return }
         outputs[bus] = BusMix(name: device.name, level: 75)
         assign(device, to: bus)
-    }
-
-    struct OutputStyle: Codable, Equatable {
-        let nickname: String?
-        let icon: DeviceIcon?
     }
 
     private mutating func rememberStyle(of bus: Bus) {
@@ -309,23 +308,6 @@ struct Mix: Codable, Equatable {
     }
 }
 
-extension Mix {
-    func gain(_ source: Source, _ bus: Bus) -> Double {
-        let route = send(source, bus)
-        let output = busMix(bus)
-        guard route.enabled, !isProtected(source, bus), channels[source]?.muted == false,
-              !output.muted, connected(bus), unavailableReason(source) == nil else { return 0 }
-        return Double(route.level * output.level) / 10000
-    }
-
-    func summary(_ bus: Bus) -> String {
-        guard connected(bus) else { return "Not connected" }
-        if busMix(bus).muted { return "Muted" }
-        let names = sources.filter { gain($0, bus) > 0 }.map { name($0) }
-        return names.isEmpty ? "Silence" : names.joined(separator: " + ")
-    }
-}
-
 // Some devices get a new identity when they are plugged into another port. Matching them by name is a guess, and
 // guessing wrong could open the wrong microphone, so these only offer a match for the user to accept.
 
@@ -395,5 +377,12 @@ extension Mix {
             outputs[bus]?.exclusions.insert(new)
         }
         session.problems[source] = nil
+    }
+}
+
+extension Mix {
+    struct OutputStyle: Codable, Equatable {
+        let nickname: String?
+        let icon: DeviceIcon?
     }
 }

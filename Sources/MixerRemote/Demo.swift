@@ -24,9 +24,23 @@ public extension RemoteMix {
                              symbol: "mic.fill", sends: ["mic": RemoteSend(isOn: true, level: 85)])
             ],
             outputs: [
-                RemoteOutput(id: "personal", name: "Headphones", symbol: "headphones", tint: .teal, level: 85),
-                RemoteOutput(id: "room", name: "Desk Speakers", detail: "LG UltraFine", symbol: "hifispeaker.fill",
-                             tint: .indigo, level: 60),
+                RemoteOutput(
+                    id: "personal",
+                    device: "headphones",
+                    name: "Headphones",
+                    symbol: "headphones",
+                    tint: .teal,
+                    level: 85
+                ),
+                RemoteOutput(
+                    id: "room",
+                    device: "speakers",
+                    name: "Desk Speakers",
+                    detail: "LG UltraFine",
+                    symbol: "hifispeaker.fill",
+                    tint: .indigo,
+                    level: 60
+                ),
                 RemoteOutput(id: "mic", name: "Stream Mic", symbol: "mic.fill", tint: .amber, isVirtual: true,
                              level: 90)
             ],

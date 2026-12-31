@@ -45,15 +45,21 @@ public final class MixerStore {
     /// Called whenever levels arrive, with whose they are.
     @ObservationIgnored public var onMeters: (([String], MeterFrame) -> Void)?
 
+    /// The sources and outputs that the Mac says are muted. `mix` is ahead of it for a moment, and with a microphone
+    /// that matters.
+    public private(set) var confirmedMutes: Set<String> = []
+
     /// What the Mac last said, without anything it hasn't answered yet.
-    @ObservationIgnored private var confirmed: RemoteMix?
+    @ObservationIgnored private(set) var confirmed: RemoteMix?
     @ObservationIgnored private var pending: [Pending] = []
     /// How often the connection was lost, and what the Mac hadn't answered with it.
     @ObservationIgnored private(set) var losses = 0
     /// `confirmed` with everything pending done to it, levels included.
     @ObservationIgnored private var shown: RemoteMix?
     @ObservationIgnored private var levels: [RemoteLevel: Level] = [:]
-    @ObservationIgnored private var lastNumber = 0
+    /// The last command, and the last one the Mac has answered.
+    @ObservationIgnored private(set) var lastNumber = 0
+    @ObservationIgnored private(set) var acknowledged = 0
     /// Icons that a view has asked for, until they are here.
     @ObservationIgnored private var wantedIcons: Set<String> = []
     /// Those the Mac has been asked for over this connection.
@@ -89,6 +95,8 @@ public final class MixerStore {
             // One that has gone keeps its last level while its slider leaves the screen.
             if let value = new?.level(key), value != level.value { level.value = value }
         }
+        let mutes = confirmed?.mutes ?? []
+        if mutes != confirmedMutes { confirmedMutes = mutes }
         showOutline()
     }
 
@@ -189,6 +197,7 @@ public final class MixerStore {
     }
 
     private func settle(_ acknowledged: Int) {
+        self.acknowledged = acknowledged
         pending.removeAll { $0.number <= acknowledged }
         var new = confirmed
         for item in pending {
@@ -208,6 +217,10 @@ public final class MixerStore {
 }
 
 extension RemoteMix {
+    var mutes: Set<String> {
+        Set(sources.filter(\.isMuted).map(\.id) + outputs.filter(\.isMuted).map(\.id))
+    }
+
     /// Every level as either 0 or 1, because whether something is at 0% shows in more places than its slider.
     var withoutLevels: Self {
         var mix = self

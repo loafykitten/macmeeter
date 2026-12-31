@@ -25,6 +25,7 @@ final class WatchRelay: NSObject {
 
     private func answer(_ request: WatchRequest) -> WatchUpdate {
         if request.isLast {
+            _ = desk?.answer(request, status: status)
             end()
             return WatchUpdate(status: status)
         }

@@ -199,7 +199,9 @@ private struct AddSourceSheet: View {
                     }
                 }
                 section("Apps", options.apps) { .addApp(bundleID: $0) } footer: {
-                    Text("New apps go to \(mix.outputs.first?.name ?? "your first output") only.")
+                    let output = mix.outputs.first
+                    Text(output?.device == nil ? "New apps start with all sends off."
+                        : "New apps go to \(output?.name ?? "your first output") only.")
                 }
                 section("Inputs", options.inputs) { .addInput(device: $0) } footer: {
                     Text(options.inputs.isEmpty ? "No other inputs available." : "New inputs start with all sends off.")

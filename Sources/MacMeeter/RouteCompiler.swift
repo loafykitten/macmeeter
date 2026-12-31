@@ -97,3 +97,31 @@ extension Bus {
         }
     }
 }
+
+// MARK: What is heard where
+
+extension Mix {
+    func gain(_ source: Source, _ bus: Bus) -> Double {
+        let route = send(source, bus)
+        let output = busMix(bus)
+        guard route.enabled, !isProtected(source, bus), channels[source]?.muted == false,
+              !output.muted, connected(bus), unavailableReason(source) == nil else { return 0 }
+        return Double(route.level * output.level) / 10000
+    }
+
+    /// The outputs a source comes out of, or would if it and they were connected.
+    func outputs(hearing source: Source) -> Set<Bus> {
+        guard channels[source]?.muted == false else { return [] }
+        return Set(buses.filter { bus in
+            let route = send(source, bus), output = busMix(bus)
+            return route.enabled && route.level > 0 && output.level > 0 && !output.muted && !isProtected(source, bus)
+        })
+    }
+
+    func summary(_ bus: Bus) -> String {
+        guard connected(bus) else { return "Not connected" }
+        if busMix(bus).muted { return "Muted" }
+        let names = sources.filter { gain($0, bus) > 0 }.map { name($0) }
+        return names.isEmpty ? "Silence" : names.joined(separator: " + ")
+    }
+}

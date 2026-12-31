@@ -150,6 +150,8 @@ let capture = Source.input(.capture)
     // New apps come in, but don't start there either. The same goes for those added in the window.
     #expect(rig.now(.addDesktop) == nil)
     rig.model.profiles.mix.add(.music)
+    // Versions before this one did start them there, and saved that.
+    rig.model.profiles.mix.setEnabled(true, .music, .personal)
     let sources = rig.model.profiles.mix.sources
     #expect(sources.count == 3)
     var hardware = nothing

@@ -2,13 +2,17 @@ import MixerRemote
 import SwiftUI
 
 struct MuteButton: View {
+    /// A source or an output.
+    let id: String
     let name: String
     let isMuted: Bool
     var isMic = false
     let toggle: () -> Void
+    @Environment(MixerStore.self) private var store
 
     var body: some View {
         let symbol = isMic ? "mic" : "speaker"
+        let isConfirmed = store.confirmedMutes.contains(id)
         Button(action: toggle) {
             Image(systemName: isMuted ? "\(symbol).slash.fill" : isMic ? "mic.fill" : "speaker.wave.2.fill")
                 .font(.system(size: 17, weight: .medium))
@@ -20,20 +24,21 @@ struct MuteButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .waiting(isConfirmed != isMuted)
         .accessibilityLabel((isMuted ? "Unmute " : "Mute ") + name + " in this mix")
-        .sensoryFeedback(.impact(weight: .light), trigger: isMuted)
+        .sensoryFeedback(.impact(weight: .light), trigger: isConfirmed)
     }
 }
 
 extension MuteButton {
     init(source: RemoteSource, perform: Perform) {
-        self.init(name: source.name, isMuted: source.isMuted, isMic: source.kind == .input) {
+        self.init(id: source.id, name: source.name, isMuted: source.isMuted, isMic: source.kind == .input) {
             perform(.setSourceMuted(source.id, !source.isMuted))
         }
     }
 
     init(output: RemoteOutput, perform: Perform) {
-        self.init(name: output.name, isMuted: output.isMuted) {
+        self.init(id: output.id, name: output.name, isMuted: output.isMuted) {
             perform(.setOutputMuted(output.id, !output.isMuted))
         }
     }

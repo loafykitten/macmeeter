@@ -33,6 +33,8 @@ public final class RemoteClient {
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var showsMeters = false
     @ObservationIgnored private var lastHeard = ContinuousClock.now
+    /// When the Mac's clock was at 0.
+    @ObservationIgnored private var macStart: ContinuousClock.Instant?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
 
     public init(_ mac: PairedMac, store: MixerStore) {
@@ -83,7 +85,12 @@ public final class RemoteClient {
         guard show != showsMeters else { return }
         showsMeters = show
         lastHeard = .now
-        if state == .connected { channel?.send(RemoteMessage.showMeters(show)) }
+        if state == .connected { send(.showMeters(show)) }
+    }
+
+    private func send(_ message: RemoteMessage) {
+        let time = macStart.map { (ContinuousClock.now - $0) / .seconds(1) }
+        channel?.send(TimedMessage(message, time: time ?? 0))
     }
 
     // MARK: Connecting
@@ -105,10 +112,11 @@ public final class RemoteClient {
         let parameters = RemoteService.parameters(keys: [(mac.phone, mac.key)])
         let channel = RemoteChannel(NWConnection(to: endpoint, using: parameters))
         let hello = RemoteMessage.hello(version: remoteProtocolVersion, device: mac.phone)
-        channel.onReady = { [weak channel] in channel?.send(hello) }
+        channel.onReady = { [weak self] in self?.send(hello) }
         channel.onFrame = { [weak self] in self?.receive($0) }
         channel.onEnd = { [weak self] in self?.ended($0) }
         self.channel = channel
+        macStart = nil
         lastHeard = .now
         channel.start()
         watch(channel)
@@ -123,7 +131,8 @@ public final class RemoteClient {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, let channel, self.channel === channel else { return }
                 let quiet = ContinuousClock.now - self.lastHeard
-                guard self.state == .connected ? self.showsMeters && quiet > .seconds(3) : quiet > .seconds(6)
+                guard self.state == .connected ? self
+                    .showsMeters && quiet > .seconds(TimedMessage.limit) : quiet > .seconds(6)
                 else { continue }
                 channel.drop()
                 return self.ended(.closed)
@@ -161,7 +170,9 @@ public final class RemoteClient {
             guard let message = try? JSONDecoder().decode(MacMessage.self, from: data) else { return }
             store.receive(message)
             switch message {
-            case let .welcome(version, name): welcomed(version, name)
+            case let .welcome(version, name, time):
+                macStart = .now - .seconds(time)
+                welcomed(version, name)
             // Until now everything on screen was from before, and nobody may act on that.
             case .mix where state == .connecting: ready()
             case .removed:
@@ -185,7 +196,7 @@ public final class RemoteClient {
     private func ready() {
         failures = 0
         state = .connected
-        store.send = { [weak self] in self?.channel?.send($0) }
-        if showsMeters { channel?.send(RemoteMessage.showMeters(true)) }
+        store.send = { [weak self] in self?.send($0) }
+        if showsMeters { send(.showMeters(true)) }
     }
 }

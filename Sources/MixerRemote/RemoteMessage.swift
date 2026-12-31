@@ -5,8 +5,8 @@ public let remoteProtocolVersion = 1
 
 /// From the Mac to a remote.
 public enum MacMessage: Codable, Equatable, Sendable {
-    /// The first message on every connection.
-    case welcome(version: Int, name: String)
+    /// The first message on every connection. `time` is the Mac's clock, for `TimedMessage`.
+    case welcome(version: Int, name: String, time: Double)
     /// Everything. `acknowledged` is the last command from this remote that the mix takes into account.
     case mix(RemoteMix, acknowledged: Int)
     /// Only levels changed since the last message.
@@ -38,6 +38,22 @@ public enum RemoteMessage: Codable, Equatable, Sendable {
     case command(RemoteCommand, place: RemotePlace, number: Int)
     case showMeters(Bool)
     case icon(bundleID: String)
+}
+
+/// How a remote's messages travel. A busy network or Mac can hold one up for seconds, and by then the remote has shown
+/// that it wasn't done.
+public struct TimedMessage: Codable, Sendable {
+    /// How late the Mac still does something, in seconds. By then a remote that hears nothing has given up too.
+    public static let limit = 3.0
+
+    public let message: RemoteMessage
+    /// When it was sent, in seconds on the Mac's clock. 0 until the Mac has said what that is.
+    public let time: Double
+
+    public init(_ message: RemoteMessage, time: Double) {
+        self.message = message
+        self.time = time
+    }
 }
 
 /// Peaks since the last frame, one byte each: the mix's sources, then its outputs, in order.

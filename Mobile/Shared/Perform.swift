@@ -23,6 +23,14 @@ extension EnvironmentValues {
 }
 
 extension View {
+    /// Pale while the Mac hasn't confirmed what this shows. Usually that takes no time, so it only shows after a
+    /// moment.
+    func waiting(_ isWaiting: Bool) -> some View {
+        opacity(isWaiting ? 0.4 : 1)
+            .animation(isWaiting ? .easeOut(duration: 0.15).delay(0.15) : .easeOut(duration: 0.1), value: isWaiting)
+            .accessibilityValue(isWaiting ? "Waiting for your Mac" : "")
+    }
+
     /// Everything inside acts on this mix. When it becomes another one, whatever was being dragged or asked is over.
     func acting(on mix: RemoteMix, in store: MixerStore) -> some View {
         let place = mix.place

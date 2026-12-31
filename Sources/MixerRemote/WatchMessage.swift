@@ -41,16 +41,17 @@ public struct WatchUpdate: Codable, Equatable, Sendable {
     }
 
     public var status: Status
-    /// Whether nothing the question asked for was done: it came too late, or counted on something that was lost on its
-    /// way to the Mac.
-    public var wasLate: Bool
+    /// Whether nothing the question asked for was done: it came too late, or may have counted on something that was
+    /// lost
+    /// on its way to the Mac. The watch has to forget what it is waiting for, and go on from this answer.
+    public var startsOver: Bool
     public var messages: [MacMessage]
     private var levels: [UInt8]?
     private var layout: UInt32?
 
-    public init(status: Status, wasLate: Bool = false, messages: [MacMessage] = [], meters: MeterFrame? = nil) {
+    public init(status: Status, startsOver: Bool = false, messages: [MacMessage] = [], meters: MeterFrame? = nil) {
         self.status = status
-        self.wasLate = wasLate
+        self.startsOver = startsOver
         self.messages = messages
         levels = meters?.levels
         layout = meters?.layout
@@ -82,7 +83,9 @@ public final class WatchDesk {
     private let shrink: (Data) -> Data
     /// What the watch knows, if every answer arrived.
     private var known: RemoteMix?
-    /// Its last command, and the last one it knows was passed on.
+    /// Its commands that the Mac hasn't answered yet, each with the number it has in the store.
+    private var passed: [(number: Int, inStore: Int)] = []
+    /// The last one the Mac has answered, and the last one the watch knows of.
     private var acknowledged = 0
     private var told = 0
     /// The store's, at the last answer.
@@ -99,27 +102,32 @@ public final class WatchDesk {
     }
 
     public func answer(_ request: WatchRequest, status: WatchUpdate.Status) -> WatchUpdate {
-        if request.needsAll {
-            known = nil
-            acknowledged = 0
-        }
-        let isLate = request.isLate || store.losses != losses
+        if request.needsAll { known = nil }
+        // Without anything known, this one can't tell what the watch is counting on.
+        let startsOver = request.isLate || known == nil || store.losses != losses
         losses = store.losses
+        if startsOver {
+            known = nil
+            passed = []
+        }
         for message in request.messages {
-            pass(message, isLate: isLate)
+            pass(message, startsOver: startsOver)
         }
         defer { meters = nil }
-        return WatchUpdate(status: status, wasLate: isLate, messages: news(), meters: meters)
+        return WatchUpdate(status: status, startsOver: startsOver, messages: news(), meters: meters)
     }
 
-    private func pass(_ message: RemoteMessage, isLate: Bool) {
+    private func pass(_ message: RemoteMessage, startsOver: Bool) {
         switch message {
         case let .command(command, place, number):
-            // One that comes too late is dropped here, without a word on the phone. The watch shows what became of it.
-            if !isLate, let current = store.latest?.place, place.allows(command, in: current) {
+            guard !startsOver else { return }
+            let last = store.lastNumber
+            // One for another place is dropped here, without a word on the phone. The watch shows what became of it.
+            if let current = store.latest?.place, place.allows(command, in: current) {
                 store.perform(command, in: place)
             }
-            acknowledged = number
+            // If there is nothing to wait for, it is done as soon as those before it are.
+            passed.append((number, store.lastNumber > last ? store.lastNumber : passed.last?.inStore ?? 0))
         case let .icon(bundleID):
             wantedIcons.insert(bundleID)
             store.wantIcon(bundleID)
@@ -140,7 +148,11 @@ public final class WatchDesk {
 
     /// What brings the watch up to date, or nil if it is.
     private func nextMix() -> MacMessage? {
-        guard var mix = store.latest else { return nil }
+        guard var mix = store.confirmed else { return nil }
+        while let first = passed.first, first.inStore <= store.acknowledged {
+            acknowledged = first.number
+            passed.removeFirst()
+        }
         // Answering these takes a bigger screen.
         mix.notices = []
         mix.footnote = ""

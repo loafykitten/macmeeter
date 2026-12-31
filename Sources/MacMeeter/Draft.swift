@@ -187,6 +187,12 @@ struct Draft {
         inputChannels != start.inputChannels || !start.exclusions.isSubset(of: exclusions)
     }
 
+    /// Whether an input comes out of more outputs than it did.
+    private func isHeardElsewhere(in profiles: Profiles) -> Bool {
+        guard case let .input(source) = editor else { return false }
+        return !profiles.mix.outputs(hearing: source).isSubset(of: mix.outputs(hearing: source))
+    }
+
     /// Inputs to exclude that aren't there any more. One that was given another device goes on under another name, and
     /// excluding the old one would only look as if it had worked.
     private func goneInputs(from mix: Mix) -> Set<Source> {
@@ -206,7 +212,7 @@ struct Draft {
         guard isStillThere(in: profiles) else { return .outdated }
         let gone = goneInputs(from: profiles.mix)
         inputsMoved = !gone.isEmpty
-        placeMoved = letsMoreThrough && profiles.place != original.place
+        placeMoved = letsMoreThrough && (profiles.place != original.place || isHeardElsewhere(in: profiles))
         guard couldChoose, accepts(in: profiles), hasRoom(in: profiles), gone.isEmpty, !placeMoved else {
             original = profiles
             exclusions.subtract(gone)

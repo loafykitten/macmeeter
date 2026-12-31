@@ -27,7 +27,7 @@ struct MixerScreen: View {
                     Dial(key: .output(output.id), meter: output.id, title: output.name,
                          color: output.color, problem: mix.isMixing ? problem(output) : "Stopped",
                          isShown: selected == output.id) {
-                        MuteButton(name: output.name, isMuted: output.isMuted) {
+                        MuteButton(id: output.id, name: output.name, isMuted: output.isMuted) {
                             perform(.setOutputMuted(output.id, !output.isMuted))
                         }
                         NavigationLink(value: output.id) {

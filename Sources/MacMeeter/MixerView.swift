@@ -21,18 +21,6 @@ struct MixerView: View {
     }
 }
 
-private enum Appearance: String, CaseIterable {
-    case system = "System", light = "Light", dark = "Dark"
-
-    var colorScheme: ColorScheme? {
-        switch self {
-        case .system: nil
-        case .light: .light
-        case .dark: .dark
-        }
-    }
-}
-
 /// An input someone is about to hear through an output.
 private struct Monitor {
     let source: Source
@@ -225,7 +213,8 @@ private extension MixerPanel {
                 }
                 .fixedSize()
                 .controlSize(.regular)
-                .help("New apps go to \(mix.busMix(mix.primary).name) only. New inputs start with all sends off.")
+                .help(firstOutput.map { "New apps go to \($0) only. New inputs start with all sends off." }
+                    ?? "New sources start with all sends off.")
             }
             .padding(.leading, 19)
             .frame(width: sizes.source, alignment: .leading)
@@ -264,6 +253,12 @@ private extension MixerPanel {
         editor = .virtual(.virtual(UUID().uuidString))
     }
 
+    /// Where new apps start. Nil without a device, because then they start off.
+    var firstOutput: String? {
+        let output = mix.busMix(mix.primary)
+        return output.device == nil ? nil : output.name
+    }
+
     /// New apps start on the first output. While someone is choosing one, a remote can put other speakers there.
     func add(to place: RemotePlace?, _ add: () -> Void) {
         if model.place == place { add() }
@@ -279,7 +274,7 @@ private extension MixerPanel {
             }
             Divider()
         }
-        Section("Apps · \(mix.busMix(mix.primary).name) only") {
+        Section(firstOutput.map { "Apps · \($0) only" } ?? "Apps") {
             ForEach(model.addableApps) { app in
                 Button(app.name) { add(to: place) { mix.add(app) } }
             }

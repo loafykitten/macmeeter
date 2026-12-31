@@ -33,8 +33,8 @@ public extension RemoteMix {
     }
 }
 
-private extension RemoteCommand {
-    var namesItsProfile: Bool {
+extension RemoteCommand {
+    fileprivate var namesItsProfile: Bool {
         switch self {
         case .selectProfile, .deleteProfile: true
         default: false

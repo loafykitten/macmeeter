@@ -8,7 +8,7 @@ import Testing
 // A phone's client and a Mac's mixer, talking over this Mac's own loopback.
 
 @MainActor
-private struct Rig {
+struct RemoteRig {
     let model: MixerModel
     let control: RemoteControl
     let defaults: UserDefaults
@@ -62,7 +62,7 @@ private enum Failure: Error {
 }
 
 @MainActor
-private func until(_ condition: () -> Bool) async throws {
+func until(_ condition: () -> Bool) async throws {
     let start = ContinuousClock.now
     while !condition() {
         guard ContinuousClock.now - start < .seconds(10) else { throw Failure.timeout }
@@ -72,7 +72,7 @@ private func until(_ condition: () -> Bool) async throws {
 
 @MainActor
 @Test func pairedPhoneControlsTheMixer() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     let mac = try await rig.pair()
     let (client, store) = try await rig.connect(mac)
@@ -100,7 +100,7 @@ private func until(_ condition: () -> Bool) async throws {
 
 @MainActor
 @Test func commandsForAnotherProfileAreRefused() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     let mac = try await rig.pair()
     let (client, store) = try await rig.connect(mac)
@@ -118,7 +118,7 @@ private func until(_ condition: () -> Bool) async throws {
 
 @MainActor
 @Test func removedPhoneIsForgottenAndOthersComeBack() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     let first = try await rig.pair(), second = try await rig.pair()
     #expect(rig.control.devices.count == 2)
@@ -138,7 +138,7 @@ private func until(_ condition: () -> Bool) async throws {
 
 @MainActor
 @Test func strangersGetNowhere() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     let mac = try await rig.pair()
     try await until { rig.control.ports.control?.rawValue ?? 0 != 0 }
@@ -155,7 +155,7 @@ private func until(_ condition: () -> Bool) async throws {
 
 @MainActor
 @Test func refusedPhoneIsTold() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     rig.control.pairing.start()
     try await until { rig.control.ports.pairing?.rawValue ?? 0 != 0 }
@@ -171,7 +171,7 @@ private func until(_ condition: () -> Bool) async throws {
 
 @MainActor
 @Test func levelsAreReadOnlyWhileARemoteShowsThem() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     let mac = try await rig.pair()
     let (client, store) = try await rig.connect(mac)
@@ -190,7 +190,7 @@ private func until(_ condition: () -> Bool) async throws {
 /// Everything a remote can ask for besides levels, straight to the model.
 @MainActor
 @Test func editsFollowTheWindowsRules() throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     let model = rig.model
     func perform(_ command: RemoteCommand) -> String? {
@@ -228,14 +228,15 @@ private func until(_ condition: () -> Bool) async throws {
 
 @MainActor
 @Test func channelsPickedFromAnOldListAreRefused() throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     let input = try #require(rig.model.profiles.mix.sources.first { $0.isInput })
     let device = try #require(rig.model.profiles.mix.channels[input]?.device)
     let names = try #require(rig.model.profiles.mix.hardware.channelNames[device.id])
     func edit(_ names: [String]) -> String? {
         rig.model.perform(.editInput(source: input.rawValue, name: "Mic", symbol: "mic.fill",
-                                     channels: .init(channels: [0], names: names)),
+                                     channels: .init(channels: [0], names: names),
+                                     heardIn: Set(rig.model.profiles.mix.buses.map(\.key))),
                           in: rig.model.place)
     }
     #expect(edit(names + ["Loopback"]) != nil)
@@ -246,7 +247,7 @@ private func until(_ condition: () -> Bool) async throws {
 
 @MainActor
 @Test func secondPhoneGetsANameOfItsOwn() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     _ = try await rig.pair()
     _ = try await rig.pair()
@@ -268,7 +269,7 @@ private func until(_ condition: () -> Bool) async throws {
 /// Someone without a key can connect, but that is all.
 @MainActor
 @Test func silentStrangerDoesNotStay() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     _ = try await rig.pair()
     try await until { rig.control.ports.control?.rawValue ?? 0 != 0 }
@@ -288,7 +289,7 @@ private func until(_ condition: () -> Bool) async throws {
 /// The only one there is. With nobody left to let in, the Mac stops listening, so it can't be turned away later.
 @MainActor
 @Test func removedPhoneIsToldAtOnce() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     let mac = try await rig.pair()
     let (client, store) = try await rig.connect(mac)
@@ -303,7 +304,7 @@ private func until(_ condition: () -> Bool) async throws {
 
 @MainActor
 @Test func cancellingLeavesRemoteControlOff() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     _ = try await rig.pair()
     rig.control.setOn(false)
@@ -316,7 +317,7 @@ private func until(_ condition: () -> Bool) async throws {
 /// After a break, what the phone still shows is from before. Nobody may act on that.
 @MainActor
 @Test func nothingWorksUntilTheMacHasSaidHowThingsAre() async throws {
-    let rig = try Rig()
+    let rig = try RemoteRig()
     defer { rig.close() }
     let mac = try await rig.pair()
     let (client, store) = try await rig.connect(mac)
@@ -336,10 +337,10 @@ private func until(_ condition: () -> Bool) async throws {
             let channel = RemoteChannel(connection)
             channel.onFrame = { [weak channel] frame in
                 guard case let .message(data) = frame,
-                      let message = try? JSONDecoder().decode(RemoteMessage.self, from: data) else { return }
+                      let message = try? JSONDecoder().decode(TimedMessage.self, from: data).message else { return }
                 server.received.append(message)
                 if case .hello = message {
-                    channel?.send(MacMessage.welcome(version: remoteProtocolVersion, name: "Slow Mac"))
+                    channel?.send(MacMessage.welcome(version: remoteProtocolVersion, name: "Slow Mac", time: 0))
                 }
             }
             channel.start()

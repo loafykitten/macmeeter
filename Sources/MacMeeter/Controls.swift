@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+enum Appearance: String, CaseIterable {
+    case system = "System", light = "Light", dark = "Dark"
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
 enum Palette {
     static let base = pair(0xF2F3F5, 0x1A1C20)
     static let surface = pair(0xFFFFFF, 0x23262B)
