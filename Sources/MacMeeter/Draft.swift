@@ -38,6 +38,8 @@ struct Draft {
     private(set) var channelsMoved = false
     /// Whether an input was given another device just as it was being excluded.
     private var inputsMoved = false
+    /// Whether what the user is about to let through would now be heard somewhere else.
+    private var placeMoved = false
     /// The other profile's microphone to use, or nil for a new one.
     var reused: Endpoint? {
         didSet {
@@ -100,8 +102,12 @@ struct Draft {
     var problem: String? {
         if name.trimmed.isEmpty { return nil }
         if !accepts(in: original) { return "That name is already in use." }
-        if !hasRoom(in: original) { return "Your profiles already use every virtual output available." }
-        return inputsMoved ? "An input has just changed. Check which sources are excluded." : nil
+        if !hasRoom(in: original) {
+            return "Your profiles already use every virtual output available."
+                + (original.reusableEndpoints.isEmpty ? "" : " Choose one to share.")
+        }
+        if inputsMoved { return "An input has just changed. Check which sources are excluded." }
+        return placeMoved ? "The mixer has just changed. Check your choice, then save again." : nil
     }
 
     private func accepts(in profiles: Profiles) -> Bool {
@@ -176,6 +182,11 @@ struct Draft {
         !isNew || reused.map(profiles.reusableEndpoints.contains) ?? profiles.canAddEndpoint
     }
 
+    /// Whether saving lets something be heard that wasn't: other channels, or a source that was excluded.
+    private var letsMoreThrough: Bool {
+        inputChannels != start.inputChannels || !start.exclusions.isSubset(of: exclusions)
+    }
+
     /// Inputs to exclude that aren't there any more. One that was given another device goes on under another name, and
     /// excluding the old one would only look as if it had worked.
     private func goneInputs(from mix: Mix) -> Set<Source> {
@@ -195,10 +206,10 @@ struct Draft {
         guard isStillThere(in: profiles) else { return .outdated }
         let gone = goneInputs(from: profiles.mix)
         inputsMoved = !gone.isEmpty
-        guard couldChoose, accepts(in: profiles), hasRoom(in: profiles), gone.isEmpty else {
+        placeMoved = letsMoreThrough && profiles.place != original.place
+        guard couldChoose, accepts(in: profiles), hasRoom(in: profiles), gone.isEmpty, !placeMoved else {
             original = profiles
             exclusions.subtract(gone)
-            if isNew, reused == nil, !profiles.canAddEndpoint { reused = profiles.reusableEndpoints.first }
             return .refused
         }
         apply(to: &profiles)

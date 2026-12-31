@@ -128,7 +128,9 @@ struct Mix: Codable, Equatable {
 
     private mutating func add(_ source: Source, name: String) {
         guard channels[source] == nil else { return }
-        channels[source] = Channel(name: name, icon: nil, sends: [primary: Send(enabled: true, level: 100)])
+        // Without a device it stays off, or whichever came next would play it.
+        let send = Send(enabled: busMix(primary).device != nil, level: 100)
+        channels[source] = Channel(name: name, icon: nil, sends: [primary: send])
         order.append(source)
     }
 

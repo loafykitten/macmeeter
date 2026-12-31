@@ -106,7 +106,8 @@ private final class Pair {
     #expect(pair.requests.flatMap { $0.messages }.count == 2)
 }
 
-/// The watch turns an output down, unmutes it and turns it down a little less, all before the phone hears of any.
+/// Turned down and then unmuted mustn't become unmuted and then turned down. Nor may one slider overtake another: an
+/// output that went down before its source went up would play at full level for a moment.
 @MainActor
 @Test func watchKeepsTheOrderOfWhatMatters() async throws {
     let pair = Pair()
@@ -116,8 +117,8 @@ private final class Pair {
     try await pair.until { pair.watch.isConnected }
     try await pair.hold()
     let wishes: [RemoteCommand] = [
-        .setLevel(level, 9), .setLevel(.output("room"), 20), .setLevel(level, 10), .setOutputMuted("personal", false),
-        .setLevel(level, 11), .setLevel(.output("room"), 21), .setLevel(level, 12)
+        .setLevel(level, 9), .setLevel(level, 5), .setLevel(.send(source: "app:music", output: "personal"), 100),
+        .setLevel(level, 6), .setOutputMuted("personal", false), .setLevel(level, 11), .setLevel(level, 12)
     ]
     for wish in wishes {
         pair.watch.store.perform(wish, in: pair.place)
@@ -128,7 +129,7 @@ private final class Pair {
         guard case let .command(command, _, _) = message else { return nil }
         return command
     }
-    #expect(heard == [wishes[1], wishes[2], wishes[3], wishes[5], wishes[6]])
+    #expect(heard == [wishes[1], wishes[2], wishes[3], wishes[4], wishes[6]])
 }
 
 /// A view can still act while it leaves the screen. By the next time, nobody remembers asking.
@@ -215,11 +216,47 @@ private final class Pair {
     let phone = MixerStore(demo: .demo)
     var request = WatchRequest(messages: [.command(.setMixing(false), place: RemoteMix.demo.place, number: 3)])
     request.date = .now - 60
-    _ = WatchDesk(phone).answer(request, status: .connected(mac: "Mac"))
+    #expect(WatchDesk(phone).answer(request, status: .connected(mac: "Mac")).wasLate)
     #expect(phone.mix?.isMixing == true)
     request.date = .now
-    _ = WatchDesk(phone).answer(request, status: .connected(mac: "Mac"))
+    #expect(!WatchDesk(phone).answer(request, status: .connected(mac: "Mac")).wasLate)
     #expect(phone.mix?.isMixing == false)
+}
+
+/// Someone turns an output down, which takes seconds to arrive, and unmutes it meanwhile. That would be too loud.
+@MainActor
+@Test func lateWishesTakeLaterOnesAlong() async throws {
+    let phone = MixerStore(demo: .demo), desk = WatchDesk(phone), place = RemoteMix.demo.place
+    phone.perform(.setOutputMuted("personal", true), in: place)
+    var watch: WatchConversation!
+    var asked = 0, late = 0
+    watch = WatchConversation { request in
+        var request = request
+        asked += 1
+        if !request.messages.isEmpty, late == 0 {
+            late = asked
+            watch.store.perform(.setOutputMuted("personal", false), in: place)
+            request.date -= WatchRequest.limit + 0.1
+        }
+        return desk.answer(request, status: .connected(mac: "Mac"))
+    }
+    func until(_ condition: () -> Bool) async throws {
+        let start = ContinuousClock.now
+        while !condition() {
+            try #require(ContinuousClock.now - start < .seconds(5))
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+    watch.start()
+    defer { watch.stop() }
+    try await until { watch.isConnected }
+    watch.store.perform(.setLevel(level, 3), in: place)
+    try await until { late > 0 && asked > late + 2 }
+    for store in [phone, watch.store] {
+        #expect(store.level(level).value == 85)
+        #expect(store.mix?.output("personal")?.isMuted == true)
+    }
+    #expect(watch.isConnected && watch.store.isLive && !watch.store.isWaiting)
 }
 
 /// The phone knows more than the watch: another device is in that output now.

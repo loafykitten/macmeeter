@@ -24,10 +24,13 @@ public final class WatchConversation {
     @ObservationIgnored public let store: MixerStore
     /// Takes a question to the phone, and brings the answer or nil if there is none.
     @ObservationIgnored private let ask: (WatchRequest) async -> WatchUpdate?
-    /// How long to wait for an answer. Waking the phone's app takes a second or two.
+    /// How long to wait for an answer. Waking the phone's app takes a second or two. Longer than `WatchRequest.limit`,
+    /// so that what the watch takes back is never done after all.
     @ObservationIgnored private let patience: Duration
     @ObservationIgnored private let isDemo: Bool
     @ObservationIgnored private var outbox: [RemoteMessage] = []
+    /// When the user asked for the first of those.
+    @ObservationIgnored private var oldest = Date.now
     @ObservationIgnored private var needsAll = true
     @ObservationIgnored private var talk: Task<Void, Never>?
     @ObservationIgnored private var pause: Task<Void, Never>?
@@ -93,17 +96,17 @@ public final class WatchConversation {
 
     /// Goes with the next question, which it brings forward.
     private func enqueue(_ message: RemoteMessage) {
-        // Only the last level of a turn of the crown still matters. But one from before a switch stays there: turned
-        // down and then unmuted mustn't become unmuted and then turned down.
-        if let key = message.levelKey, let last = outbox.lastIndex(where: { $0.levelKey == key || $0.levelKey == nil }),
-           outbox[last].levelKey == key { outbox.remove(at: last) }
+        // Only the last level of a turn of the crown still matters. But one from before anything else stays there:
+        // turned down and then unmuted mustn't become unmuted and then turned down.
+        if let key = message.levelKey, outbox.last?.levelKey == key { outbox.removeLast() }
+        if outbox.isEmpty { oldest = .now }
         outbox.append(message)
         pause?.cancel()
     }
 
     /// One question and its answer. There is never more than one on its way, so nothing arrives in the wrong order.
     private func exchange() async {
-        let request = WatchRequest(messages: outbox, needsAll: needsAll)
+        let request = WatchRequest(messages: outbox, needsAll: needsAll, date: outbox.isEmpty ? .now : oldest)
         outbox = []
         let update = await answer(to: request)
         guard !Task.isCancelled else { return }
@@ -136,6 +139,8 @@ public final class WatchConversation {
     }
 
     private func receive(_ update: WatchUpdate) {
+        // Whatever the user has asked since counted on it being done.
+        if update.wasLate { lose(state) }
         update.messages.forEach(store.receive)
         if let meters = update.meters { store.receive(meters) }
         switch update.status {

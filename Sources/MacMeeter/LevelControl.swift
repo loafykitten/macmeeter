@@ -68,7 +68,8 @@ final class LevelSliderView: NSView {
     private weak var model: MixerModel?
     private var key: LevelKey?
     private var dragging = false
-    /// The mixer the drag began on. Once a remote has put other speakers in this output, it is over.
+    /// The mixer the drag began on, or the key was pressed on. Once a remote has put other speakers in this output, it
+    /// is over.
     private var place: RemotePlace?
 
     init() {
@@ -236,6 +237,8 @@ final class LevelSliderView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if !event.isARepeat { place = model?.place }
+        guard place == model?.place else { return }
         let step = event.modifierFlags.contains(.shift) ? 10 : 1
         switch event.specialKey {
         case .leftArrow, .downArrow: setLevel(level - step)

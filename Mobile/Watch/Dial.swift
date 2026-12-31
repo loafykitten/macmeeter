@@ -79,7 +79,8 @@ struct Dial<Actions: View>: View {
         .onChange(of: crown) {
             // Catching up with the Mac ends at the same level, so that sends nothing back.
             let next = Int(crown.rounded())
-            if next != store.level(key).value { perform(.setLevel(key, next)) }
+            guard next != store.level(key).value else { return }
+            if Turn.belongs(to: perform.place) { perform(.setLevel(key, next)) } else { crown = Double(level) }
         }
         .onChange(of: level) { if !isTurning { crown = Double(level) } }
         .onAppear {
@@ -87,6 +88,22 @@ struct Dial<Actions: View>: View {
             isFocused = isShown
         }
         .onChange(of: isShown) { isFocused = isShown }
+    }
+}
+
+/// Someone can put other speakers in an output while the crown is turning. That replaces the dial, but the finger goes
+/// on, so the rest of the turn is ignored.
+@MainActor
+private enum Turn {
+    private static var place: RemotePlace?
+    private static var last: ContinuousClock.Instant?
+
+    /// Whether a step of the crown is for this mixer: the one its turn began on.
+    static func belongs(to shown: RemotePlace?) -> Bool {
+        let now = ContinuousClock.now
+        if last.map({ now - $0 > .milliseconds(500) }) ?? true { place = shown }
+        last = now
+        return place == shown
     }
 }
 

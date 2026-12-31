@@ -62,14 +62,17 @@ struct SendScreen: View {
     var body: some View {
         if let mix = store.mix, let source = mix.source(source), let output = mix.output(output) {
             let send = source.send(to: output.id)
+            // The Mac can exclude it while this is open.
+            let isExcluded = output.excluded.contains(source.id)
             Dial(
                 key: .send(source: source.id, output: output.id),
                 meter: source.id,
                 title: source.name,
                 destination: output.name,
                 color: output.color,
-                problem: !send.isOn ? "Off" : source.isMuted ? "Muted" : source.isAvailable ? nil : source.status,
-                isShown: send.isOn
+                problem: isExcluded ? "Excluded" : !send.isOn ? "Off" : source.isMuted ? "Muted" : source
+                    .isAvailable ? nil : source.status,
+                isShown: send.isOn && !isExcluded
             ) {
                 Button {
                     if send.isOn {
@@ -84,7 +87,7 @@ struct SendScreen: View {
                                 color: send.isOn ? output.color : .primary)
                 }
                 // It can't be turned on for whichever device comes next.
-                .disabled(!send.isOn && !output.isConnected)
+                .disabled(isExcluded || !send.isOn && !output.isConnected)
                 .accessibilityLabel((send.isOn ? "Stop sending " : "Send ") + source.name + " to " + output.name)
                 MuteButton(
                     name: source.name + " in every output",

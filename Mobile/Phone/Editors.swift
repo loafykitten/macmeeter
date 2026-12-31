@@ -208,8 +208,9 @@ struct MicrophoneEditor: View {
     var body: some View {
         let options = store.options
         let taken = mix.outputs.filter { $0.id != output?.id }.map(\.name)
+        let hasRoom = output != nil || shared != nil || options.canAddMicrophone
         Editor(title: output == nil ? "Add virtual output" : "Edit virtual output",
-               action: output == nil ? "Add output" : "Save", isValid: name.isFree(in: taken)) {
+               action: output == nil ? "Add output" : "Save", isValid: name.isFree(in: taken) && hasRoom) {
             if let output {
                 // Compared with what this sheet showed at first, not with what the Mac may have now.
                 perform(.editVirtualOutput(output.id, name: name.unless(oldName), exclude: excluded.subtracting(before),
@@ -222,7 +223,11 @@ struct MicrophoneEditor: View {
             if output == nil, !options.sharedMicrophones.isEmpty {
                 Section {
                     Picker("Microphone", selection: $shared) {
-                        if options.canAddMicrophone { Text("New microphone").tag(String?.none) }
+                        if options.canAddMicrophone {
+                            Text("New microphone").tag(String?.none)
+                        } else if shared == nil {
+                            Text("Choose…").tag(String?.none)
+                        }
                         ForEach(options.sharedMicrophones) { Text($0.name).tag(Optional($0.id)) }
                     }
                 } footer: {

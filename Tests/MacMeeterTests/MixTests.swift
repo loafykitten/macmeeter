@@ -54,7 +54,7 @@ import Testing
 }
 
 @Test func newSourcesArePrivateByDefault() {
-    var mix = Mix()
+    var mix = Mix(hardware: .fixture)
     for app in AppInfo.demo {
         let source = Source.app(app.bundleID)
         mix.add(app)

@@ -253,6 +253,18 @@ private func until(_ condition: () -> Bool) async throws {
     #expect(rig.control.devices.map(\.name.name) == ["Test iPhone", "Test iPhone 2"])
 }
 
+@Test func longNamesAreToldApart() throws {
+    let suite = "MacMeeterTests." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var settings = RemoteSettings(defaults: defaults)
+    let long = String(repeating: "A", count: 60)
+    let names = (0 ..< 12)
+        .map { _ in settings.add(PairedDevice(name: PairedName(id: UUID(), name: long), key: Data())) }
+    #expect(Set(names).count == 12)
+    #expect(settings.devices.map(\.name.name) == names)
+}
+
 /// Someone without a key can connect, but that is all.
 @MainActor
 @Test func silentStrangerDoesNotStay() async throws {

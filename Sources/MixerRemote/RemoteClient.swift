@@ -125,7 +125,7 @@ public final class RemoteClient {
                 let quiet = ContinuousClock.now - self.lastHeard
                 guard self.state == .connected ? self.showsMeters && quiet > .seconds(3) : quiet > .seconds(6)
                 else { continue }
-                channel.close()
+                channel.drop()
                 return self.ended(.closed)
             }
         }

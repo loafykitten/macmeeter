@@ -11,13 +11,23 @@ public struct WatchRequest: Codable, Equatable, Sendable {
     public var needsAll: Bool
     /// Whether the mixer is leaving the watch's screen. If it can't say so, the phone notices by itself.
     public var isLast: Bool
-    /// When it was asked. Waking the phone can take a while, and then what the user wanted may be long past.
-    public var date = Date.now
+    /// When the user asked for the first of them.
+    public var date: Date
 
-    public init(messages: [RemoteMessage] = [], needsAll: Bool = false, isLast: Bool = false) {
+    /// How late something may still be done, in seconds. Waking the phone can take a while, and then what the user
+    /// wanted may be long past.
+    static let limit = 6.0
+
+    public init(messages: [RemoteMessage] = [], needsAll: Bool = false, isLast: Bool = false, date: Date = .now) {
         self.messages = messages
         self.needsAll = needsAll
         self.isLast = isLast
+        self.date = date
+    }
+
+    /// All of them or none, because each may count on the one before.
+    var isLate: Bool {
+        !messages.isEmpty && Date.now.timeIntervalSince(date) > Self.limit
     }
 }
 
@@ -31,12 +41,15 @@ public struct WatchUpdate: Codable, Equatable, Sendable {
     }
 
     public var status: Status
+    /// Whether the question came too late, and nothing it asked for was done.
+    public var wasLate: Bool
     public var messages: [MacMessage]
     private var levels: [UInt8]?
     private var layout: UInt32?
 
-    public init(status: Status, messages: [MacMessage] = [], meters: MeterFrame? = nil) {
+    public init(status: Status, wasLate: Bool = false, messages: [MacMessage] = [], meters: MeterFrame? = nil) {
         self.status = status
+        self.wasLate = wasLate
         self.messages = messages
         levels = meters?.levels
         layout = meters?.layout
@@ -72,8 +85,6 @@ public final class WatchDesk {
     private var acknowledged = 0
     private var told = 0
     private var wantedIcons: Set<String> = []
-    /// How late something may still be done, in seconds.
-    private static let patience = 10.0
     /// The newest levels it hasn't had.
     public var meters: MeterFrame?
 
@@ -88,12 +99,12 @@ public final class WatchDesk {
             known = nil
             acknowledged = 0
         }
-        let isLate = Date.now.timeIntervalSince(request.date) > Self.patience
+        let isLate = request.isLate
         for message in request.messages {
             pass(message, isLate: isLate)
         }
         defer { meters = nil }
-        return WatchUpdate(status: status, messages: news(), meters: meters)
+        return WatchUpdate(status: status, wasLate: isLate, messages: news(), meters: meters)
     }
 
     private func pass(_ message: RemoteMessage, isLate: Bool) {

@@ -114,22 +114,22 @@ public final class RemoteChannel {
         if let frame = try? Frame(message) { send(frame) }
     }
 
-    /// Finish sending, then close. `onEnd` isn't called.
+    /// Finish sending, then close. `onEnd` isn't called. What can't be sent within a second never is, because this side
+    /// has already taken it back.
     public func close() {
         guard !isOver else { return }
         isOver = true
         let connection = connection
         // Nothing can be sent before then, and waiting for it would keep a silent stranger connected.
         guard wasReady else { return connection.cancel() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { connection.cancel() }
-        connection.send(
-            content: nil,
-            contentContext: .finalMessage,
-            isComplete: true,
-            completion: .contentProcessed { _ in
-                connection.cancel()
-            }
-        )
+        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { connection.forceCancel() }
+    }
+
+    /// Close at once, along with whatever is still on its way. A plain `cancel` would go on trying to deliver it.
+    func drop() {
+        isOver = true
+        connection.forceCancel()
     }
 
     private func changed(_ state: NWConnection.State) {
@@ -182,8 +182,7 @@ public final class RemoteChannel {
 
     private func end(_ end: End) {
         guard !isOver else { return }
-        isOver = true
-        connection.cancel()
+        drop()
         onEnd?(end)
     }
 }

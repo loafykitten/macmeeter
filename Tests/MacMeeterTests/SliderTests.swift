@@ -81,14 +81,14 @@ private struct SliderRig {
         try slider.mouseDragged(with: mouse(.leftMouseDragged, slider, at: (slider.bounds.width - 47) * position))
     }
 
-    func press(_ key: Int, _ code: UInt16, shift: Bool = false) throws {
+    func press(_ key: Int, _ code: UInt16, shift: Bool = false, isHeld: Bool = false) throws {
         let text = try String(#require(UnicodeScalar(key)))
         var flags: NSEvent.ModifierFlags = [.numericPad, .function]
         if shift { flags.insert(.shift) }
         // AppKit gives keys to the first responder of the key window, and this app is never active.
         try window.firstResponder?.keyDown(with: #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code
+            context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: isHeld, keyCode: code
         )))
     }
 
@@ -264,4 +264,23 @@ private final class Flag: @unchecked Sendable {
     try rig.press(slider)
     try rig.drag(slider, to: 0.5)
     #expect(rig.level != level)
+}
+
+@MainActor
+@Test func heldKeysStopWhenTheOutputBecomesAnother() async throws {
+    let rig = try await SliderRig()
+    defer { rig.close() }
+    try rig.click(#require(rig.slider("Music to Microphone")))
+    let start = rig.level
+    try rig.press(NSRightArrowFunctionKey, 124)
+    try rig.press(NSRightArrowFunctionKey, 124, isHeld: true)
+    #expect(rig.level == start + 2)
+    #expect(rig.model.perform(.setDevice(output: "personal", device: Device.display.id), in: rig.model.place) == nil)
+    try await Task.sleep(for: .milliseconds(200))
+    for _ in 1 ... 3 {
+        try rig.press(NSRightArrowFunctionKey, 124, isHeld: true)
+    }
+    #expect(rig.level == start + 2)
+    try rig.press(NSRightArrowFunctionKey, 124)
+    #expect(rig.level == start + 3)
 }

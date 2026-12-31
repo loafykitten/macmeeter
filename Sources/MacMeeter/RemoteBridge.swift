@@ -157,7 +157,6 @@ private enum Refusal {
     static let unavailable = "That isn’t available any more."
     static let channels = "This device’s channels have just changed. Check your choice."
     static let disconnected = "That output isn’t connected."
-    static let nowhere = "Your Mac has no output to play it on. Connect one first."
 }
 
 /// Why something wasn't done, in words for the user.
@@ -169,14 +168,19 @@ private struct Refused: Error {
     }
 }
 
-extension MixerModel {
+extension Profiles {
     /// What a command has to be meant for.
     var place: RemotePlace {
-        let mix = profiles.mix
         let devices = mix.buses.map { ($0.key, mix.busMix($0).device?.id) }
         let inputs = mix.sources.map { ($0.rawValue, mix.pickedChannels(of: $0)) }
-        return RemotePlace(profile: profiles.selected, devices: Dictionary(uniqueKeysWithValues: devices),
+        return RemotePlace(profile: selected, devices: Dictionary(uniqueKeysWithValues: devices),
                            inputs: Dictionary(uniqueKeysWithValues: inputs))
+    }
+}
+
+extension MixerModel {
+    var place: RemotePlace {
+        profiles.place
     }
 
     /// Do what a remote asks. Returns why not, in words for the user, if it can't be done.
@@ -245,12 +249,8 @@ extension MixerModel {
     private func performOnParts(_ command: RemoteCommand) throws -> Bool {
         let mix = profiles.mix
         switch command {
-        case .addDesktop:
-            try checkFirstOutput()
-            profiles.mix.addDesktop()
-        case let .addApp(bundleID):
-            try checkFirstOutput()
-            try profiles.mix.add(available(addableApps.first { $0.bundleID == bundleID }))
+        case .addDesktop: profiles.mix.addDesktop()
+        case let .addApp(bundleID): try profiles.mix.add(available(addableApps.first { $0.bundleID == bundleID }))
         case let .addInput(id): try profiles.mix.addInput(available(mix.availableInputs.first { $0.id == id }))
         case let .addPhysicalOutput(id):
             try profiles.mix.addPhysical(available(mix.availableOutputs.first { $0.id == id }))
@@ -265,11 +265,6 @@ extension MixerModel {
         default: return false
         }
         return true
-    }
-
-    /// New apps start there at 100%. If it has no device, whichever came next would play them.
-    private func checkFirstOutput() throws {
-        guard profiles.mix.busMix(profiles.mix.primary).device != nil else { throw Refused(Refusal.nowhere) }
     }
 
     /// Everything the window does in a sheet.

@@ -34,7 +34,7 @@ struct RemoteSettings {
     /// apart.
     mutating func add(_ new: PairedDevice) -> String {
         let taken = devices.map(\.name.name)
-        let name = ([new.name.name] + (2 ... 99).lazy.map { "\(new.name.name) \($0)" })
+        let name = ([new.name.name] + (2 ... 99).lazy.map { "\(new.name.name.prefix(PairedName.limit - 3)) \($0)" })
             .first { !taken.contains($0) } ?? new.name.name
         devices.append(PairedDevice(name: PairedName(id: new.id, name: name), key: new.key))
         return name

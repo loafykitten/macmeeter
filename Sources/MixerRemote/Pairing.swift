@@ -26,6 +26,9 @@ public enum PairingMessage: Codable, Equatable, Sendable {
 
 /// A name for the user to see, and an identifier that stays the same if it changes.
 public struct PairedName: Codable, Hashable, Sendable {
+    /// The most characters a name has.
+    public static let limit = 40
+
     public let id: UUID
     public var name: String
 
@@ -242,6 +245,7 @@ private extension String {
                                                     .privateUse, .unassigned]
         // Emoji are joined by a character of the format kind.
         let kept = unicodeScalars.filter { $0 == "\u{200D}" || !hidden.contains($0.properties.generalCategory) }
-        return String(String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        return String(String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(PairedName.limit))
     }
 }

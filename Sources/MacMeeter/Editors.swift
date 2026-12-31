@@ -147,7 +147,11 @@ struct EditSheet: View {
     private var endpointPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
             Picker("Microphone", selection: $draft.reused) {
-                if draft.original.canAddEndpoint { Text("New microphone").tag(Endpoint?.none) }
+                if draft.original.canAddEndpoint {
+                    Text("New microphone").tag(Endpoint?.none)
+                } else if draft.reused == nil {
+                    Text("Choose…").tag(Endpoint?.none)
+                }
                 ForEach(draft.original.reusableEndpoints, id: \.self) { Text($0.name).tag(Optional($0)) }
             }
             Text("Share one with another profile, and apps that use it won’t need setting up again.")
