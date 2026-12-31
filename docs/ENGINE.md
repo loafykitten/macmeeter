@@ -47,6 +47,26 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 - **Old sound is never replayed.** A send never goes back past what it has played, and one that ran dry skips to what comes after the pause. A reader that was held up drops the block if the history changed underneath it. After an output stopped for a while, as when the Mac sleeps, it starts again from silence with only what is captured from then on.
 - **The driver never calls the audio server from inside a property setter.** Doing so can hang all audio on the Mac. See [BlackHole issue 910](https://github.com/ExistentialAudio/BlackHole/issues/910).
 
+## Desktop audio
+
+The desktop is one row in the mixer, but not one capture. The engine replaces it in the plan with an ordinary source for each app that has none of its own, at the desktop’s levels: see [DesktopApps](../Sources/MixerEngine/DesktopApps.swift). So every rule above holds for each of those apps.
+
+macOS can also tap everything but a list of processes, and other mixers have you play into a virtual output device. Neither was used:
+
+- A tap of everything can’t be told that a new helper belongs to an app that is kept out of a mix. For a moment that app would be heard there.
+- With an output device, sound stops when the mixer does, apps that choose their own output are missed, and the volume keys stop working.
+
+| Behaviour | Reason |
+| --- | --- |
+| An app is captured once it first plays, and then until it quits. | A Mac lists 30 to 60 processes that could play something. Most never do. |
+| macOS says when a process starts to play or record. | Waiting for the next look, once a second, would leave the first sound outside the mix for longer. |
+| An app is never sent to a microphone while it records from it. | On a call, people would hear themselves. It is turned down as soon as macOS says that the app has changed, without waiting for the engine. |
+| Nothing goes from the desktop to a microphone unless it is certain who is recording from it. | Any app could be. The window says when that is why something is missing. |
+| An app that is given a row of its own plays on without a break. | Its source has the same name either way, so its tap and routes are kept. |
+| An app excluded from an output stays excluded without a row. | The exclusion is by app. |
+| Processes that belong to no app count too, such as the one that plays alert sounds. | They are part of what the Mac plays. If it isn’t clear that one belongs to no app, it plays as usual. |
+| VoiceOver is left alone, by its name. Not tried yet. | Muting it could leave someone unable to unmute it. |
+
 ## Things macOS does that shaped this
 
 | Behaviour | Response |
@@ -112,6 +132,23 @@ On an M2 Max with macOS 27.3. The reports are in [docs/measurements](measurement
 | Quitting and force quitting | Both apps went back to playing normally |
 | CPU, with the measuring | 1.3% of one core |
 
+**[Desktop audio](measurements/2026-12-31-desktop.md)** with the three test apps, on the USB interface:
+
+| | Result |
+| --- | --- |
+| Every app, and an alert sound | In the mix, at the desktop’s level |
+| Giving one app its own row, and taking it away | Not one bad sample, for that app or the others |
+
+**[The installed driver](measurements/2026-12-31-microphone.md)**, without a certificate, as in a release:
+
+| | Result |
+| --- | --- |
+| Installing it | Sound stopped for about two seconds |
+| Two microphones with different mixes, and two processes on one of them | Each heard exactly its own mix, without a gap for a minute |
+| An app in the desktop starts to record from a microphone | Out of its mix within an eighth of a second |
+| Killing the mixer | Silence at once, and no loop |
+| Starting it again | Back, without choosing the microphone again |
+
 **[One stereo USB input](measurements/2026-12-30-devices-hour.md)** to a USB interface, the built-in speakers and a display for an hour:
 
 | | Result |
@@ -130,4 +167,4 @@ Work through the [hardware checklist](HARDWARE_CHECKLIST.md). Until then, treat 
 - Taps on everyday apps. The captured ones were made for the test.
 - Latency from end to end. The devices add their own to the mixer's share above.
 - Unplugging, sleep, and other Macs and devices.
-- Whether the installed driver works in the audio server's sandbox. In particular, it has to be told which process is asking, and to be able to look up whose that is. Otherwise no app can use the microphone, and the driver logs why.
+- Virtual microphones in everyday call and recording apps, for longer than a minute, and with two people logged in.

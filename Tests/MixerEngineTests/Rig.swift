@@ -12,6 +12,13 @@ func app(_ id: String, everyCopy: Bool = false) -> RoutePlan.Source {
     RoutePlan.Source(id: id, kind: .app(bundleID: id, everyCopy: everyCopy))
 }
 
+/// An app with a source of its own, called what MacMeeter calls it.
+func ownApp(_ bundleID: String) -> RoutePlan.Source {
+    RoutePlan.Source(id: RoutePlan.appID(bundleID), kind: .app(bundleID: bundleID, everyCopy: false))
+}
+
+let desktop = RoutePlan.Source(id: "desktop", kind: .desktop)
+
 func input(_ id: String, _ channels: InputChannels = .mono(0)) -> RoutePlan.Source {
     // As many unnamed channels as the simulated devices have.
     let layout = Array(repeating: "", count: id == "line" ? 8 : 1)
@@ -30,6 +37,7 @@ struct Rig {
 
     init() {
         engine = MixerEngine(backend: mac)
+        mac.onProcessChangeAtOnce = { [levels = engine.levels] in levels.suspect($0) }
         mac.outputDevices = [desk: .init(drift: 35), room: .init(rate: 44100, drift: -50, block: 441),
                              headset: .init(rate: 96000, drift: 80, block: 1024), stream: .init(block: 256)]
         mac.inputDevices = ["mic": .init(drift: 20, signal: tone(400, 0.5)),

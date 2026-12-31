@@ -5,14 +5,28 @@
 A mixer for the apps and microphones on your Mac. Give each one its own volume in each output, and send any mix to other apps as a virtual microphone. For macOS 26 or later.
 
 - Send an app to your headphones at 80% and your speakers at 30%, at the same time.
+- Control everything else on the Mac as one source, **Desktop audio**, without changing your system output.
 - Mix up to three physical outputs and any number of microphones and interfaces.
 - Create virtual microphones, and keep a call's own sound out of the mix that goes back to it.
 - Save each setup as a profile.
 
-Only apps you add are affected. Everything else plays as usual, and your default devices never change. Nothing is recorded or leaves your Mac.
+Only what you add is affected. Everything else plays as usual, and your default devices never change. Nothing is recorded or leaves your Mac.
 
 > [!IMPORTANT]
-> The mixer is complete. It has mixed captured apps and a real input for an hour each [without an interruption](docs/ENGINE.md#measured-on-real-devices). The virtual microphone driver has only been tested in simulation, and there is no notarized release yet. See [what is left](docs/MACMEETER_PLAN.md).
+> MacMeeter is new. It has been [measured on one Mac](docs/ENGINE.md#measured-on-real-devices): an hour of captured apps, an hour of a real input, and the virtual microphones for a minute, without an interruption. Other Macs and many everyday apps haven’t been tried. See [what is left](docs/MACMEETER_PLAN.md).
+
+## Install it
+
+1. Download the zip from [Releases](https://github.com/loafykitten/macmeeter/releases), open it, and move MacMeeter to your Applications folder.
+2. MacMeeter has no Apple developer certificate, so macOS blocks downloaded copies. If you trust this one, allow it in Terminal:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/MacMeeter.app
+   ```
+
+   Or try to open it, then choose **Open Anyway** in System Settings › Privacy & Security. The driver’s installer will need the same.
+
+**To update,** quit MacMeeter and replace it with the new version. Your profiles stay. macOS takes each unsigned version for a new app, so it asks for audio permission again. If it doesn’t ask and nothing is captured, run `tccutil reset All io.github.loafykitten.MacMeeter` and reopen it.
 
 ## Build it
 
@@ -23,7 +37,7 @@ scripts/build.sh
 open .build/MacMeeter.app
 ```
 
-The script signs with your Apple Development or Developer ID certificate if you have one. Without one, macOS asks for audio permission again after every build.
+The script signs with your Apple Development or Developer ID certificate if you have one. Without one, macOS asks for audio permission again after every build. `scripts/release.sh` makes the unsigned zip for GitHub, and with `--publish` it releases it.
 
 To look around without touching any audio, run the demo:
 
@@ -39,9 +53,11 @@ To look around without touching any audio, run the demo:
 4. Use **+** to add outputs. The menu under an output's name switches its device or removes it. An unplugged output stays silent until it returns, and is never sent anywhere else.
 5. **Mixing** in the toolbar stops and starts everything. Closing the window doesn't. When you stop or quit, added apps go straight back to their own volume and output.
 
+**Desktop audio** is every app you don’t add by itself, plus alert sounds, whichever output they use. It is at the top of **Add source**. Apps you add keep their own row, and leave it. The first sound of each other app may play as usual for a moment.
+
 **Interfaces with several inputs:** click the input's name to choose one channel or a pair. Channels the device names as loopback are never chosen for you, because they carry your Mac's own sound. A device that doesn't name its channels can't be recognised.
 
-**Virtual microphones** need a small driver. Press **Set up…** under a virtual output. macOS asks for your password, and all sound stops for a moment while it installs. Then choose the microphone by name in any app. In its settings, exclude the app that is listening, so it never hears itself. To remove the driver, use **View options**.
+**Virtual microphones** need a small driver. Press **Set up…** under a virtual output. macOS asks for your password, and all sound stops for a moment while it installs. Then choose the microphone by name in any app. If you send it the call app’s own row, everyone on the call hears themselves, so exclude that app in the microphone’s settings. Desktop audio leaves it out by itself, for as long as the app is recording from that microphone. To remove the driver, use **View options**.
 
 **Latency** is in **View options**. Low is best for hearing yourself. Safe leaves more room on a busy Mac.
 

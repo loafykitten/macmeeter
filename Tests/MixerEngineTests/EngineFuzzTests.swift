@@ -20,7 +20,7 @@ func nothingReachesACallUninvited(group: Int) {
 /// that a tap doesn't work.
 @Test(arguments: 0 ..< 8)
 func appsAreAlwaysHeardOnce(group: Int) {
-    for seed in 0 ..< 2 * rounds {
+    for seed in 0 ..< 4 * rounds {
         let fuzz = AppFuzz(seed: UInt64(group * 1_000_000 + seed))
         let problem = fuzz.run(steps: 12)
         #expect(problem == nil, "seed \(group * 1_000_000 + seed): \(problem ?? "")")
@@ -34,9 +34,13 @@ private final class AppFuzz {
     private var log: [String] = []
     /// Each process has a tone of its own, so that how loud that is says how often it is heard.
     private var tones: [UInt32: Double] = [10: 1000, 11: 700, 20: 1500]
+    /// In every other run, apps move in and out of the desktop.
+    private let hasDesktop: Bool
+    private var own: Set<String> = ["music", "chat"]
 
     init(seed: UInt64) {
         random = SplitMix(seed: seed)
+        hasDesktop = seed % 2 == 1
         // One of the apps has a helper. Together they stay under the limiter.
         rig.mac.apps = [10: .init("music", signal: tone(1000, 0.3)), 11: .init("music", signal: tone(700, 0.3)),
                         20: .init("chat", signal: tone(1500, 0.3))]
@@ -52,8 +56,16 @@ private final class AppFuzz {
         case 1: rig.mac.breakTaps()
         case 2: rig.mac.freezeTaps()
         case 3: rig.mac.newTapsAreFrozen.toggle()
-        default: rig.engine.reconnect(oneIn(2) ? "music" : "chat")
+        default: rig.engine.reconnect(hasDesktop && oneIn(3) ? "desktop" : RoutePlan.appID(oneIn(2) ? "music" : "chat"))
         }
+    }
+
+    private var plan: RoutePlan {
+        let sources = own.sorted().map(ownApp) + (hasDesktop ? [desktop] : [])
+        return RoutePlan(sources: sources, outputs: [
+            output(desk, Dictionary(uniqueKeysWithValues: sources.map { ($0.id, 1) })),
+            output(stream, own.contains("chat") ? [RoutePlan.appID("chat"): 1] : [:])
+        ])
     }
 
     private func upsetTheRest(_ kind: Int) {
@@ -69,7 +81,11 @@ private final class AppFuzz {
             mac.apps[nextProcess] = mac.apps.removeValue(forKey: old)
             tones[nextProcess] = tones[old]
         case 8: mac.outputDevices[stream] = mac.outputDevices[stream] == nil ? .init(block: 256) : nil
-        default: rig.engine.setBufferFrames(oneIn(2) ? 128 : 1024)
+        case 9: rig.engine.setBufferFrames(oneIn(2) ? 128 : 1024)
+        default:
+            own.formSymmetricDifference([oneIn(2) ? "music" : "chat"])
+            rig.engine.levels.limit(to: plan)
+            rig.engine.apply(plan)
         }
     }
 
@@ -94,10 +110,9 @@ private final class AppFuzz {
         rig.mac.whileOpeningTap = { [unowned self] in
             if oneIn(6) { rig.mac.wait(random.next() * 5) }
         }
-        rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")],
-                                   outputs: [output(desk, ["music": 1, "chat": 1]), output(stream, ["chat": 1])]))
+        rig.engine.apply(plan)
         for _ in 0 ..< steps {
-            let kind = Int(random.next() * 10)
+            let kind = Int(random.next() * (hasDesktop ? 13 : 10))
             log.append("\(kind)")
             if kind < 5 { upsetTaps(kind) } else { upsetTheRest(kind) }
             rig.run(random.next() * 6)
@@ -118,25 +133,43 @@ private let rounds = ProcessInfo.processInfo.environment["FUZZ"].flatMap { Int($
 private final class EngineFuzz {
     private struct Mix {
         /// By source: its level on the call, nil if it isn't sent there, and whether the call excludes it.
-        var sends: [String: Float?] = ["mic": 1, "music": 1]
+        var sends: [String: Float?] = ["mic": 1, "app:music": 1]
         var excluded: Set<String> = []
         var isCallMuted = false
         var callExists = true
+        var hasDesktop = false
+        /// Apps with a source of their own. The others are part of the desktop, or not mixed.
+        var own: Set<String> = ["music"]
+        /// Whether one of them is on the call itself.
+        var gameIsListening = false
 
-        func allows(_ source: String) -> Bool {
-            callExists && !isCallMuted && !excluded.contains(source) && (sends[source].flatMap(\.self) ?? 0) > 0
+        /// Whether the call may hear a sound from the microphone or one of the apps.
+        func allows(_ sound: String) -> Bool {
+            let id = sound == "mic" ? sound : RoutePlan.appID(sound)
+            let isPartOfDesktop = sound != "mic" && !own.contains(sound)
+            if isPartOfDesktop, !hasDesktop || (sound == "game" && gameIsListening) { return false }
+            let source = isPartOfDesktop ? "desktop" : id
+            return callExists && !isCallMuted && excluded.isDisjoint(with: [source, id]) &&
+                (sends[source].flatMap(\.self) ?? 0) > 0
         }
 
         var plan: RoutePlan {
             var call: [RoutePlan.Send] = []
-            for (source, level) in sends.sorted(by: { $0.key < $1.key }) where !excluded.contains(source) {
+            let sources = [input("mic"), ownApp("chat")] + own.sorted().map(ownApp) + (hasDesktop ? [desktop] : [])
+            let ids = Set(sources.map(\.id))
+            for (source, level) in sends.sorted(by: { $0.key < $1.key })
+                where ids.contains(source) && !excluded.contains(source) {
                 if let level { call.append(.init(source: source, gain: level)) }
             }
-            let outputs = [output(desk, ["mic": 0.5, "music": 1, "chat": 1])] + (callExists ? [
+            var levels: [String: Float] = ["mic": 0.5]
+            for source in ids where source != "mic" {
+                levels[source] = 1
+            }
+            let outputs = [output(desk, levels)] + (callExists ? [
                 RoutePlan.Output(id: "call", destination: stream, gain: isCallMuted ? 0 : 1, excluded: excluded,
                                  sends: call)
             ] : [])
-            return RoutePlan(sources: [input("mic"), app("music"), app("chat")], outputs: outputs)
+            return RoutePlan(sources: sources, outputs: outputs)
         }
     }
 
@@ -151,6 +184,12 @@ private final class EngineFuzz {
 
     init(seed: UInt64) {
         random = SplitMix(seed: seed)
+        guard seed % 2 == 1 else { return }
+        // Every other run has a desktop as well.
+        mix.hasDesktop = true
+        mix.sends["desktop"] = 1
+        mix.sends["app:game"] = 1
+        rig.mac.apps[30] = .init("game") { _, _ in 0 }
     }
 
     private func upTo(_ most: Double) -> Double {
@@ -164,11 +203,15 @@ private final class EngineFuzz {
     /// As the app does it: limits at once, the rest when the engine gets to it.
     private func change(_ edit: (inout Mix) -> Void) {
         edit(&mix)
-        for source in ["mic", "music"] where history[source]?.last?.isAllowed != mix.allows(source) {
-            history[source, default: []].append((rig.mac.now, mix.allows(source)))
-        }
+        record()
         rig.engine.levels.limit(to: mix.plan)
         pending = mix.plan
+    }
+
+    private func record() {
+        for sound in ["mic", "music", "game"] where history[sound]?.last?.isAllowed != mix.allows(sound) {
+            history[sound, default: []].append((rig.mac.now, mix.allows(sound)))
+        }
     }
 
     private func applyPending() {
@@ -178,8 +221,9 @@ private final class EngineFuzz {
     }
 
     private func editAnything() {
-        let source = oneIn(2) ? "mic" : "music"
-        let kind = Int(upTo(5))
+        let app = mix.hasDesktop && oneIn(2) ? "game" : "music"
+        let source = mix.hasDesktop && oneIn(2) ? "desktop" : oneIn(2) ? "mic" : RoutePlan.appID(app)
+        let kind = Int(upTo(mix.hasDesktop ? 6 : 5))
         log.append("edit \(kind) \(source)")
         change { mix in
             switch kind {
@@ -187,7 +231,8 @@ private final class EngineFuzz {
             case 1: mix.sends[source] = .some(mix.sends[source].flatMap(\.self) == nil ? 1 : nil)
             case 2: mix.excluded.formSymmetricDifference([source])
             case 3: mix.isCallMuted.toggle()
-            default: mix.callExists.toggle()
+            case 4: mix.callExists.toggle()
+            default: mix.own.formSymmetricDifference([app])
             }
         }
     }
@@ -210,7 +255,7 @@ private final class EngineFuzz {
     }
 
     private func upsetApps() {
-        let mac = rig.mac, kind = Int(upTo(6))
+        let mac = rig.mac, kind = Int(upTo(mix.hasDesktop ? 9 : 6))
         log.append("app \(kind)")
         switch kind {
         case 0: mac.apps = mac.apps.filter { $0.value.identity.bundleID != "music" }
@@ -220,13 +265,33 @@ private final class EngineFuzz {
             mac.captureAllowed = mac.captureAllowed == false
             mac.captureWorks = mac.captureAllowed != false
         case 4: mac.stopHearing()
-        default: rig.engine.reconnect("music")
+        case 5: rig.engine.reconnect(mix.hasDesktop && oneIn(2) ? "desktop" : "app:music")
+        case 6: launch("game")
+        case 7: mac.apps = mac.apps.filter { $0.value.identity.bundleID != "game" }
+        default: joinOrLeaveCall()
         }
     }
 
     private func launch(_ name: String) {
         nextProcess += 1
-        rig.mac.apps[nextProcess] = .init(name) { _, _ in 0 }
+        let app = SimulatedMac.App(name) { _, _ in 0 }
+        if name == "game", mix.gameIsListening { app.listensTo = "stream" }
+        rig.mac.apps[nextProcess] = app
+    }
+
+    /// The app may be on the call until macOS says that it records, but no longer, however busy the engine is.
+    private func joinOrLeaveCall() {
+        let endpoint = mix.gameIsListening ? nil : "stream"
+        if endpoint == nil { change { $0.gameIsListening = false } }
+        for (process, app) in rig.mac.apps where app.identity.bundleID == "game" {
+            rig.mac.record(process, from: endpoint)
+        }
+        if endpoint != nil {
+            mix.gameIsListening = true
+            record()
+        }
+        if oneIn(2) { rig.mac.wait(upTo(0.1)) }
+        rig.engine.somethingChanged()
     }
 
     /// What happened before something was heard on the call, or nil if nothing was.

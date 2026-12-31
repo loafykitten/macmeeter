@@ -5,16 +5,16 @@ import MixerKernel
 
 /// Two apps to two outputs with a third app left alone, checked step by step on real devices.
 final class LiveTest {
-    private let one: String
+    let one: String
     private let two: String
     private let standard: String
-    private let report = Report()
+    let report = Report()
     private let backend = CoreAudioBackend(queue: .main)
-    private let system = AudioHardwareSystem.shared
+    let system = AudioHardwareSystem.shared
     private let status = LockedStatus()
     private let labels: DeviceLabels
     private let usesLoopback: Bool
-    private var ears: [String: Listener] = [:]
+    private(set) var ears: [String: Listener] = [:]
 
     init(first: String, second: String, usesLoopback: Bool) throws {
         one = first
@@ -51,6 +51,7 @@ final class LiveTest {
         stopListening()
         engine.shutDown()
         try await checkDirectPlayback("Apps play normally after quitting")
+        try await checkDesktop()
         try await checkForceQuit()
 
         try report.check("Default output unchanged", system.defaultOutputDevice?.uid == standard, name(standard))
@@ -224,20 +225,20 @@ final class LiveTest {
         try listen(to: [process.id] + [bystander.process].compactMap(\.self))
     }
 
-    private func listen(to processes: [AudioObjectID]) throws {
+    func listen(to processes: [AudioObjectID]) throws {
         for uid in Set([one, two, standard]) {
             ears[uid] = try Listener(backend: backend, processes: Set(processes), uid: uid,
                                      frequencies: tones.map(\.frequency))
         }
     }
 
-    private func stopListening() {
+    func stopListening() {
         ears.values.forEach { $0.close() }
         ears = [:]
     }
 
     /// Check what is playing on one device against what should be. With nothing to go on, that is a failure.
-    private func check(_ title: String, on uid: String, _ wanted: [Double]) {
+    func check(_ title: String, on uid: String, _ wanted: [Double]) {
         guard let readings = ears[uid]?.latest(), !readings.isEmpty else {
             report.check(title, false, "nothing was measured")
             return
@@ -264,7 +265,7 @@ final class LiveTest {
         }
     }
 
-    private func describe(_ levels: [Double]) -> String {
+    func describe(_ levels: [Double]) -> String {
         zip(tones, levels).map { "\(Int($0.frequency)) Hz \(decibels($1))" }.joined(separator: ", ")
     }
 

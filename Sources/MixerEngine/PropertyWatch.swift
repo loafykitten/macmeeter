@@ -76,3 +76,34 @@ package final class PropertyWatch {
         return listener != nil
     }
 }
+
+/// Tells when any of a set of processes starts or stops playing or recording, or does so on another device.
+final class ProcessWatch {
+    private let queue: DispatchQueue
+    private let atOnce: @Sendable (AudioObjectID) -> Void
+    private let onChange: () -> Void
+    private var watches: [AudioObjectID: PropertyWatch] = [:]
+
+    /// Both as for `PropertyWatch`.
+    init(_ queue: DispatchQueue, atOnce: @escaping @Sendable (AudioObjectID) -> Void,
+         onChange: @escaping () -> Void) {
+        self.queue = queue
+        self.atOnce = atOnce
+        self.onChange = onChange
+    }
+
+    /// Watch these from now on, and no others.
+    func follow(_ processes: [AudioProcess]) {
+        let old = watches
+        watches = [:]
+        let anything = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertySelectorWildcard,
+            mScope: kAudioObjectPropertyScopeWildcard,
+            mElement: kAudioObjectPropertyElementWildcard
+        )
+        for id in processes.map(\.id) {
+            watches[id] = old[id] ??
+                PropertyWatch(id, anything, queue: queue, atOnce: { [atOnce] in atOnce(id) }, onChange: onChange)
+        }
+    }
+}

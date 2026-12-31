@@ -25,24 +25,34 @@ final class SimulatedMac: AudioBackend {
         let identity: AppIdentity
         var signal: (Double, Int) -> Float
         var isPlaying = true
+        /// The endpoint it records from.
+        var listensTo: String?
 
-        init(_ bundleID: String, copy: String = "", signal: @escaping (Double, Int) -> Float) {
+        init(_ bundleID: String, copy: String = "", isApp: Bool = true, signal: @escaping (Double, Int) -> Float) {
             identity = AppIdentity(
                 bundleID: bundleID,
                 name: bundleID,
-                url: URL(filePath: "/Applications\(copy)/\(bundleID).app")
+                url: URL(filePath: "/Applications\(copy)/\(bundleID).app"),
+                isApp: isApp
             )
             self.signal = signal
         }
     }
 
     var onChange: () -> Void = {}
+    var onProcessChange: () -> Void = {}
+    var onProcessChangeAtOnce: @Sendable (AudioObjectID) -> Void = { _ in }
+    var watchesProcesses = false
+    /// Whether macOS will say who is recording.
+    var saysWhoListens = true
     var bufferFrames = 512
     var canUseEndpoints = true
     let simulation = Simulation()
     var outputDevices: [RoutePlan.Destination: OutputDevice] = [:]
     var inputDevices: [String: InputDevice] = [:]
     var apps: [AudioObjectID: App] = [:]
+    /// Processes that are recording and can't be identified.
+    var strangers: Set<AudioObjectID> = []
     var microphoneAllowed = true
     /// A denied permission delivers silence and no error. Whether a muting tap still mutes then isn't known, so take
     /// the
@@ -85,6 +95,17 @@ final class SimulatedMac: AudioBackend {
 
     func forgetProcesses() {
         log.append("forget processes")
+    }
+
+    /// A process starts or stops recording from an endpoint, and macOS says that it changed.
+    func record(_ process: AudioObjectID, from endpoint: String?) {
+        apps[process]?.listensTo = endpoint
+        if watchesProcesses { onProcessChangeAtOnce(process) }
+    }
+
+    func listeners(to endpoint: String) -> Set<AudioObjectID>? {
+        guard saysWhoListens else { return nil }
+        return Set(apps.filter { $0.value.listensTo == endpoint }.keys).union(strangers)
     }
 
     var now: Double {

@@ -68,7 +68,7 @@ func list() {
         print("\(uid)\t\(name)\t\((try? device.nominalSampleRate) ?? 0) Hz")
     }
     print("\nApps")
-    for process in ProcessDirectory().read().sorted(by: { $0.app.name < $1.app.name }) {
+    for process in ProcessDirectory().read().filter(\.app.isApp).sorted(by: { $0.app.name < $1.app.name }) {
         print("\(process.app.bundleID)\t\(process.app.name)\(process.isPlaying ? "\tplaying" : "")")
     }
 }
@@ -116,6 +116,32 @@ case "devices":
         print("Stopped: \(error.localizedDescription)")
         exit(2)
     }
+case "hear":
+    do {
+        let isRight = try await MicrophoneTest.hear(seconds: Double(option("--seconds") ?? "1") ?? 1)
+        exit(isRight ? 0 : 1)
+    } catch {
+        print(error.localizedDescription)
+        exit(2)
+    }
+case "feed":
+    do { try await MicrophoneTest.feed() } catch { exit(2) }
+case "tidy":
+    do { try MicrophoneTest.tidy() } catch { exit(2) }
+case "microphone":
+    guard let file = option("--report") else {
+        print("microphone needs --report")
+        exit(64)
+    }
+    do {
+        let failures = try await MicrophoneTest().run(minutes: Double(option("--minutes") ?? "1") ?? 1,
+                                                      to: URL(filePath: file))
+        exit(failures == 0 ? 0 : 1)
+    } catch {
+        tones.forEach { $0.quit() }
+        print("Stopped: \(error.localizedDescription)")
+        exit(2)
+    }
 default:
-    print("Use list, run, devices or hold. scripts/live-test.sh explains.")
+    print("Use list, run, devices, microphone or hold. scripts/live-test.sh explains.")
 }

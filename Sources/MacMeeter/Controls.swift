@@ -69,6 +69,7 @@ struct SourceIcon: View {
         case .browser: ("globe", .blue)
         case .player: ("play.fill", .orange)
         case .gameApp: ("gamecontroller.fill", .purple)
+        case .desktop: ("macwindow.on.rectangle", .teal)
         default: source.isInput ? (inputIcon?.rawValue ?? "waveform", Palette.track) : ("app.fill", .gray)
         }
     }

@@ -106,8 +106,8 @@ extension MixerEngine {
 
     func publishMeters(_ wanted: RoutePlan) {
         var captures: [String: [OpaquePointer]] = [:]
-        for source in wanted.sources {
-            captures[source.id] = sources[source.id]?.captures.map(\.unit.capture)
+        for source in wanted.sources.isEmpty ? [] : plan.sources {
+            captures[source.id] = runtimes(of: source.id).flatMap(\.captures).map(\.unit.capture)
         }
         var mixers: [String: OpaquePointer] = [:]
         for output in wanted.outputs {
@@ -118,9 +118,13 @@ extension MixerEngine {
 
     func state(of destination: RoutePlan.Destination, isUseful: Bool) -> EngineStatus.OutputState {
         guard backend.isConnected(destination) else { return .disconnected }
+        if isUseful, let message = outputs[destination]?.retry.message { return .failed(message) }
+        // That can leave nothing else to play here.
+        if isDesktopHeldBack(from: destination) {
+            return .partial("MacMeeter can’t tell which app is recording from it, so Desktop audio is left out.")
+        }
         guard isUseful else { return .idle }
         guard let runtime = outputs[destination] else { return .disconnected }
-        if let message = runtime.retry.message { return .failed(message) }
         if runtime.isIncomplete { return .partial("Some of its sources couldn’t be connected.") }
         return runtime.unit == nil ? .disconnected : .running
     }

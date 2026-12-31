@@ -46,7 +46,7 @@ struct SourceState: Equatable {
         let channel = mix.channels[source]
         self.source = source
         name = mix.name(source)
-        subtitle = channel?.subtitle
+        subtitle = source == .desktop ? "Everything else" : channel?.subtitle
         deviceName = channel?.device?.name ?? name
         inputIcon = channel?.icon
         muted = channel?.muted == true

@@ -46,6 +46,7 @@ package final class LiveEngine: @unchecked Sendable {
     private var serverRestarts = 0
     private var deviceChanges = 0
     private var isChangePending = false
+    private var isProcessChangePending = false
     private var otherDevices: Set<AudioObjectID> = []
     private let pending = Mutex<Request?>(nil)
 
@@ -62,6 +63,8 @@ package final class LiveEngine: @unchecked Sendable {
         self.onReport = onReport
         queue.async { [self] in
             backend.onChange = { [weak self] in self?.openDeviceChanged() }
+            backend.onProcessChange = { [weak self] in self?.processChanged() }
+            backend.onProcessChangeAtOnce = { [levels] in levels.suspect($0) }
             startWatching()
             perform(checkingDriver: true) { _ in }
         }
@@ -199,7 +202,15 @@ package final class LiveEngine: @unchecked Sendable {
 
     private func tick() {
         engine.tick()
-        if engine.status != report?.status { perform { _ in } } else { schedule() }
+        // The driver may have loaded since. It is quick to ask.
+        let isDriverNew = endpoints?.isEmpty == false && report?.driver == .missing && VirtualAudio.state != .missing
+        if isDriverNew {
+            perform(checkingDriver: true) { $0.refresh() }
+        } else if engine.status != report?.status {
+            perform { _ in }
+        } else {
+            schedule()
+        }
     }
 
     // MARK: Watching Core Audio
@@ -211,7 +222,17 @@ package final class LiveEngine: @unchecked Sendable {
         queue.async { [self] in
             isChangePending = false
             deviceChanges += 1
-            perform { $0.deviceChanged() }
+            perform { $0.somethingChanged() }
+        }
+    }
+
+    /// One process starting to play brings several changes, so look once for all of them.
+    private func processChanged() {
+        guard !isProcessChangePending else { return }
+        isProcessChangePending = true
+        queue.async { [self] in
+            isProcessChangePending = false
+            perform { $0.somethingChanged() }
         }
     }
 
@@ -230,6 +251,10 @@ package final class LiveEngine: @unchecked Sendable {
             engine.perform(checkingDriver: true) { $0.refresh() }
         }
         watch(kAudioHardwarePropertyProcessObjectList) { $0.perform { $0.refresh() } }
+        // The driver can take a while to load after the audio server has started. Without microphones to publish, it
+        // adds
+        // no devices, so nothing else announces it.
+        watch(kAudioHardwarePropertyPlugInList) { $0.perform(checkingDriver: true) { $0.refresh() } }
         watch(kAudioHardwarePropertyServiceRestarted) { engine in
             engine.serverRestarts += 1
             engine.startWatching()

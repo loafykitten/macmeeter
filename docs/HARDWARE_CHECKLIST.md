@@ -19,6 +19,12 @@ Add `--loopback` if the default output is an interface that offers its own playb
 scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' --minutes 60
 ```
 
+`microphone` tests the installed driver. Quit MacMeeter first, because only one mixer can feed the microphones. It checks two microphones, two processes on one of them, that an app in the desktop isn't sent to a microphone it records from, and a mixer that is killed and comes back.
+
+```sh
+scripts/live-test.sh microphone --minutes 60
+```
+
 ## Routing
 
 - [x] The hour-long live test passes on two outputs with separate clocks.
@@ -36,6 +42,13 @@ scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' --minutes 60
 - [ ] Leave a tapped app playing for an hour, to catch taps that go silent.
 - [ ] Two copies of one app.
 
+## Desktop audio
+
+- [x] The test’s own apps and an alert sound, on one output.
+- [ ] Everyday apps, for a day. Note any app whose first sound is a nuisance, and CPU with ten apps captured.
+- [ ] A call on a virtual microphone that the desktop is sent to. The other side never hears itself. The same with FaceTime.
+- [ ] VoiceOver keeps talking while the desktop is muted.
+
 ## Permission
 
 - [ ] First launch: say no to audio capture. Apps play normally and MacMeeter says why.
@@ -49,8 +62,11 @@ scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' --minutes 60
 
 ## Virtual microphones
 
-- [ ] Install, upgrade and remove the driver. Note how long sound is interrupted.
-- [ ] Pick the microphone in two apps at once, and two endpoints in two apps.
+- [x] Install the driver. Sound was interrupted for about two seconds.
+- [ ] Install it with MacMeeter open. **Set up…** goes away by itself.
+- [ ] Upgrade and remove it.
+- [x] The `microphone` test passes for a minute.
+- [ ] Pick the microphone in two everyday apps at once, and two endpoints in two apps.
 - [ ] A call gets the microphone and music without its own return. A second mix includes the return.
 - [ ] Switch profiles, rename and remove an endpoint while apps are recording.
 - [ ] Force quit MacMeeter while an app records. It hears silence, not a loop.
@@ -67,5 +83,6 @@ scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' --minutes 60
 
 ## Release
 
-- [ ] `scripts/release.sh` completes, and Gatekeeper opens the app on another Mac.
+- [ ] Download a release on another Mac and follow the README’s steps, both ways of allowing it, and the driver.
+- [ ] Update from one unsigned release to the next. macOS asks for permission again, and capture works.
 - [ ] Install over an older version and check that profiles survive. Go back a version, then remove everything.

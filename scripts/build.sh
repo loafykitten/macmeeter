@@ -3,8 +3,8 @@
 #
 #   scripts/build.sh [output folder]     default: .build
 #
-# SIGN_IDENTITY       the certificate to sign with. By default, the first Developer ID or Apple Development
-#                     certificate found, or none. Without one, macOS forgets audio permission at every build.
+# SIGN_IDENTITY       the certificate to sign with, or - for none. By default, the first Developer ID or Apple
+#                     Development certificate found. Without one, macOS forgets audio permission at every build.
 # INSTALLER_IDENTITY  a Developer ID Installer certificate for the driver packages. Optional.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -37,6 +37,8 @@ bin="$(swift build -c release --product MacMeeter "${architectures[@]}" --show-b
 new="$work/MacMeeter.app"
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
 install -m 755 "$bin/MacMeeter" "$new/Contents/MacOS/MacMeeter"
+# Debugging information holds the path of this folder, and so the name of whoever built it.
+strip -S "$new/Contents/MacOS/MacMeeter"
 cp assets/Info.plist "$new/Contents/Info.plist"
 
 icons="$work/AppIcon.iconset"

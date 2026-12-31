@@ -232,12 +232,12 @@ struct SourceView: View, Equatable {
                         liveMix.update { $0.replaceDevice(of: state.source, with: device) }
                     }
                 }
-            } else if simulated {
+            } else if simulated, state.source != .desktop {
                 Button(state.stopped ? "Simulate launch" : "Simulate quit") {
                     liveMix.update { $0.session.toggleRunning(state.source) }
                 }
             }
-            if state.note != nil, !simulated {
+            if state.note != nil || state.source == .desktop, !simulated {
                 Button("Reconnect", systemImage: "arrow.clockwise") { model?.reconnect(state.source) }
             }
             Button("Remove from mixer", systemImage: "minus.circle") {
