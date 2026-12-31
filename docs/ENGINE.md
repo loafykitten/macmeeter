@@ -73,7 +73,7 @@ Each endpoint is two devices on one clock: a microphone any app can choose, and 
 - Stopping the feed drops whatever was queued.
 - Each person logged in has their own endpoints, up to 32 each for four people. One person's MacMeeter can't change or feed another's. Everyone sees all of them, so a name two people share has its owner's name added.
 - One MacMeeter at a time may feed an endpoint. The check is by bundle identifier. That stops mistakes, not a hostile program running as the same user. A new feed starts only after the last one's writes are over.
-- With two people logged in, one can't hear the other's mix. A client whose owner can't be identified hears silence, and a new feed never reveals what the last one left.
+- With two people logged in, one can't hear the other's mix. Only its owner's apps can start a microphone, because the server may read it once for everyone who has. An app whose owner can't be identified can't start it either. A new feed never reveals what the last one left.
 - The app uses only the driver version it was built with, and offers to update any other. **Change the version in both the header and the driver's Info.plist whenever the driver changes after a release.**
 
 ## Evidence so far
@@ -130,4 +130,4 @@ Work through the [hardware checklist](HARDWARE_CHECKLIST.md). Until then, treat 
 - Taps on everyday apps. The captured ones were made for the test.
 - Latency from end to end. The devices add their own to the mixer's share above.
 - Unplugging, sleep, and other Macs and devices.
-- Whether the installed driver works in the audio server's sandbox. In particular, if the sandbox hides who owns a process, every reader hears silence, and the driver logs why.
+- Whether the installed driver works in the audio server's sandbox. In particular, it has to be told which process is asking, and to be able to look up whose that is. Otherwise no app can use the microphone, and the driver logs why.

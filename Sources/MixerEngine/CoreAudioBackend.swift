@@ -23,7 +23,7 @@ package final class CoreAudioBackend: AudioBackend {
     private static let captureUID = "MacMeeter.capture."
 
     /// Every device but the private ones that come with taps.
-    static func otherDevices() -> Set<AudioObjectID> {
+    package static func otherDevices() -> Set<AudioObjectID> {
         let devices = (try? AudioHardwareSystem.shared.devices) ?? []
         return Set(devices.filter { (try? $0.uid)?.hasPrefix(captureUID) != true }.map(\.id))
     }

@@ -17,29 +17,54 @@ extension DriverTests {
         try endpoint.startFeed(client: 5).stop()
     }
 
-    @Test func anotherUserHearsSilence() throws {
+    /// The server can read a microphone once for everyone, without saying for whom. So nobody else may start it.
+    @Test func anotherUserCannotListen() throws {
         try driver.configure(["a": "One"])
         let endpoint = try driver.endpoint("a")
         let feed = try endpoint.startFeed(client: 1)
         let mine = endpoint.startReader(client: 2)
+        let theirs = TestClient(driver: driver, device: endpoint.microphone, id: 3)
         // launchd belongs to root.
-        let theirs = endpoint.startReader(client: 3, process: 1)
+        theirs.add(process: 1, bundle: "com.example.reader")
+        #expect(theirs.start() != noErr)
         feed.write(at: 0) { _ in 1 }
         #expect(mine.read(at: 0).allSatisfy { $0 == 1 })
         #expect(theirs.read(at: 0).allSatisfy { $0 == 0 })
+        // Being refused doesn't count as having listened, so neither does stopping.
+        theirs.stop()
+        #expect(mine.read(at: 0).allSatisfy { $0 == 1 })
     }
 
-    @Test func unidentifiedReadersHearSilence() throws {
+    @Test func serverMayReadForEveryone() throws {
+        try driver.configure(["a": "One", "b": "Two"])
+        let endpoint = try driver.endpoint("a"), other = try driver.endpoint("b")
+        let feed = try endpoint.startFeed(client: 1)
+        _ = endpoint.startReader(client: 2)
+        feed.write(at: 0) { _ in 1 }
+        #expect(endpoint.server.read(at: 0).allSatisfy { $0 == 1 })
+        #expect(other.server.read(at: 0).allSatisfy { $0 == 0 })
+        feed.stop()
+        let second = try endpoint.startFeed(client: 3)
+        #expect(endpoint.server.read(at: 0).allSatisfy { $0 == 0 })
+        second.write(at: 2048) { _ in 0.5 }
+        #expect(endpoint.server.read(at: 2048).allSatisfy { $0 == 0.5 })
+    }
+
+    @Test func unidentifiedReadersCannotListen() throws {
         try driver.configure(["a": "One"])
         let endpoint = try driver.endpoint("a")
         let feed = try endpoint.startFeed(client: 1)
-        // No such process, and a client the driver was never told about.
-        let unknown = endpoint.startReader(client: 2, process: 999_999)
+        // No such process, the server's own number, and a client the driver was never told about.
+        let unknown = TestClient(driver: driver, device: endpoint.microphone, id: 2)
+        unknown.add(process: 999_999, bundle: "com.example.reader")
+        let nobody = TestClient(driver: driver, device: endpoint.microphone, id: 3)
+        nobody.add(process: 0, bundle: "com.example.reader")
         let stranger = TestClient(driver: driver, device: endpoint.microphone, id: 77)
         // The same number belongs to a client of the other device.
         let borrowed = TestClient(driver: driver, device: endpoint.microphone, id: 1)
         feed.write(at: 0) { _ in 1 }
-        for reader in [unknown, stranger, borrowed] {
+        for reader in [unknown, nobody, stranger, borrowed] {
+            #expect(reader.start() != noErr)
             #expect(reader.read(at: 0).allSatisfy { $0 == 0 })
         }
     }

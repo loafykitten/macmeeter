@@ -123,13 +123,15 @@ extension MixerEngine {
 
     private func appState(of runtime: SourceRuntime, now: Double) -> EngineStatus.SourceState {
         let isMixed = runtime.captures.contains(where: \.isLive)
+        if !isMixed, backend.captureAllowed == false { return .noSignal }
         if let message = runtime.retry.message { return isMixed ? .partial(message) : .failed(message) }
         if !runtime.stalled.isEmpty {
             let message = runtime.stallRetry.message ?? ""
             if isMixed { return .partial(message) }
             // It is only waiting to be heard if the tap that listens works.
-            let isListening = runtime.captures.contains { $0.callbacks > 0 }
-            return isListening ? .waiting : .failed(message)
+            guard runtime.captures.contains(where: { $0.callbacks > 0 }) else { return .failed(message) }
+            return runtime.captures.contains { isSilent($0, for: 3, now: now) } && backend.captureAllowed == nil
+                ? .noSignal : .waiting
         }
         if proven.contains(runtime.id) { return isQuiet(runtime, now: now) ? .quiet : .running }
         if let allowed = backend.captureAllowed { return allowed ? .waiting : .noSignal }
@@ -199,6 +201,8 @@ extension MixerEngine {
         proven = []
         for runtime in sources.values where runtime.isApp {
             runtime.retry.reset()
+            runtime.stallRetry.reset()
+            runtime.stalled = []
             runtime.captures.forEach { $0.forgetSound() }
             close(runtime.captures.filter(\.isLive), of: runtime)
         }

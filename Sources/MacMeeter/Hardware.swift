@@ -68,9 +68,16 @@ struct Hardware: Equatable {
     /// Watch device arrivals and removals without opening any audio streams.
     static func changes() -> AsyncStream<Void> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            var known = CoreAudioBackend.otherDevices()
             nonisolated(unsafe) let watch = PropertyWatch(
                 AudioObjectID(kAudioObjectSystemObject), PropertyAddress(kAudioHardwarePropertyDevices), queue: .main
-            ) { continuation.yield(()) }
+            ) {
+                // Capturing an app comes with a private device, and that is no news.
+                let devices = CoreAudioBackend.otherDevices()
+                guard devices != known else { return }
+                known = devices
+                continuation.yield(())
+            }
             guard watch != nil else {
                 continuation.finish()
                 return

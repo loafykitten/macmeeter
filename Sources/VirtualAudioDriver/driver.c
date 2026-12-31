@@ -137,6 +137,8 @@ static CFStringRef copy_uid(const Endpoint *endpoint, bool microphone) {
 }
 
 static uint32_t user_of(pid_t process) {
+    // The server asks in its own name as process 0. That would pass for the kernel, which is root's.
+    if (process <= 0) return UNKNOWN_USER;
     struct proc_bsdshortinfo info;
     int size = proc_pidinfo(process, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info);
     if (size == (int)sizeof info) return info.pbsi_uid;
@@ -147,7 +149,7 @@ static uint32_t user_of(pid_t process) {
     if (sysctl(query, 4, &kernel_info, &length, NULL, 0) == 0 && length == sizeof kernel_info) {
         return kernel_info.kp_eproc.e_ucred.cr_uid;
     }
-    os_log_error(OS_LOG_DEFAULT, "MacMeeter: could not tell who owns process %d, so it will hear silence", process);
+    os_log_error(OS_LOG_DEFAULT, "MacMeeter: could not tell who owns process %d, so it can't use a microphone", process);
     return UNKNOWN_USER;
 }
 
@@ -715,6 +717,12 @@ static const Client *find_client(const Endpoint *endpoint, AudioObjectID device,
     return NULL;
 }
 
+/// Whether a client belongs to the user whose endpoint this is. If that isn't certain, it doesn't.
+static bool is_owners(const Endpoint *endpoint, const Client *client) {
+    uint32_t user = client ? atomic_load_explicit(&client->user, memory_order_relaxed) : UNKNOWN_USER;
+    return user != UNKNOWN_USER && user == endpoint->owner;
+}
+
 // MARK: IO
 
 /// Wait for writes that are under way to finish. None that start after `feeding` is cleared do anything.
@@ -734,14 +742,14 @@ static OSStatus start_io(AudioServerPlugInDriverRef driver, AudioObjectID device
     Endpoint *endpoint = find(device, &part);
     if (!endpoint || (part != MICROPHONE && part != FEED)) {
         status = kAudioHardwareBadObjectError;
+    } else if (!is_owners(endpoint, find_client(endpoint, device, client_id))) {
+        // An endpoint belongs to the user who published it. Refuse others here, because the server may read the
+        // microphone once for everyone who has started it.
+        status = kAudioHardwareIllegalOperationError;
     } else if (part == FEED) {
         // One MacMeeter at a time may feed an endpoint, and nothing else may.
-        const Client *client = find_client(endpoint, device, client_id);
         bool is_free = endpoint->feed_running == 0 && wait_for_writers(endpoint);
-        // An endpoint belongs to the user who published it.
-        if (!client || !client->trusted || atomic_load(&client->user) != endpoint->owner || !is_free) {
-            status = kAudioHardwareIllegalOperationError;
-        }
+        if (!find_client(endpoint, device, client_id)->trusted || !is_free) status = kAudioHardwareIllegalOperationError;
     }
     if (status == noErr) {
         if (endpoint->microphone_running == 0 && endpoint->feed_running == 0) {
@@ -781,7 +789,9 @@ static OSStatus stop_io(AudioServerPlugInDriverRef driver, AudioObjectID device,
         int64_t now = sample_now(endpoint);
         if (now < atomic_load(&endpoint->end)) atomic_store(&endpoint->end, now);
     } else if (endpoint && part == MICROPHONE && endpoint->microphone_running > 0) {
-        endpoint->microphone_running--;
+        // One that was refused never counted.
+        const Client *client = find_client(endpoint, device, client_id);
+        if (!client || is_owners(endpoint, client)) endpoint->microphone_running--;
     }
     pthread_mutex_unlock(&lock);
     return endpoint ? noErr : kAudioHardwareBadObjectError;
@@ -883,10 +893,14 @@ static void write_if_feeding(Endpoint *endpoint, uint32_t client_id, int64_t sta
     atomic_fetch_sub_explicit(&endpoint->writers, 1, memory_order_release);
 }
 
-/// With two people logged in, one must not hear the other. If it isn't certain who is asking, the answer is no.
+/// With two people logged in, one must not hear the other. If it isn't certain who is asking, the answer is no. The
+/// server may also read for everyone at once and name no client. Only the owner's clients can have started then.
 static bool may_listen(const Endpoint *endpoint, AudioObjectID device, uint32_t client_id) {
-    const Client *client = find_client(endpoint, device, client_id);
-    uint32_t user = client ? atomic_load_explicit(&client->user, memory_order_relaxed) : UNKNOWN_USER;
+    uint32_t user = endpoint->owner;
+    if (client_id != kAudioServerPlugInHostClientID) {
+        const Client *client = find_client(endpoint, device, client_id);
+        user = client ? atomic_load_explicit(&client->user, memory_order_relaxed) : UNKNOWN_USER;
+    }
     return user != UNKNOWN_USER && user == atomic_load_explicit(&endpoint->feed_user, memory_order_seq_cst);
 }
 

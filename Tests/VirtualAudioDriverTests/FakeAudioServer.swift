@@ -199,11 +199,16 @@ struct TestEndpoint {
     let microphone: AudioObjectID
     let feed: AudioObjectID
 
-    func startReader(client: UInt32, process: pid_t = getpid()) -> TestClient {
+    func startReader(client: UInt32) -> TestClient {
         let reader = TestClient(driver: driver, device: microphone, id: client)
-        reader.add(process: process, bundle: "com.example.reader")
-        #expect(driver.interface.StartIO(driver.reference, microphone, client) == noErr)
+        reader.add(process: getpid(), bundle: "com.example.reader")
+        #expect(reader.start() == noErr)
         return reader
+    }
+
+    /// The server itself, reading for everyone who has started.
+    var server: TestClient {
+        TestClient(driver: driver, device: microphone, id: kAudioServerPlugInHostClientID)
     }
 
     @discardableResult
@@ -235,6 +240,10 @@ struct TestClient {
         )
         defer { info.mBundleID?.release() }
         return driver.interface.AddDeviceClient(driver.reference, device, &info)
+    }
+
+    func start() -> OSStatus {
+        driver.interface.StartIO(driver.reference, device, id)
     }
 
     func stop(removing: Bool = true) {

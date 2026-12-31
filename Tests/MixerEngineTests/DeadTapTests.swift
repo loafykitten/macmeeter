@@ -170,3 +170,23 @@ func deviceThatKeepsStoppingIsGivenARest(kind: String) {
     rig.run(60)
     #expect(rig.hears(desk, 1000, at: 0.5) && rig.hears(stream, 400, at: 0.5))
 }
+
+/// Permission can go while an app is let go anyway. That is the thing to tell people about, because they can fix it.
+@Test(arguments: [false, nil] as [Bool?])
+func lostPermissionIsReportedEvenAfterAStall(answer: Bool?) {
+    let rig = Rig()
+    rig.mac.captureAllowed = answer == nil ? nil : true
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.run(3)
+    rig.mac.freezeTaps()
+    rig.run(4.2)
+    #expect(rig.engine.status.sources["music"] == .failed("Its capture stopped."))
+    rig.mac.captureAllowed = answer
+    rig.mac.captureWorks = false
+    rig.run(10)
+    #expect(rig.engine.status.sources["music"] == .noSignal && rig.mac.playsDirectly(10))
+    rig.mac.captureAllowed = answer == nil ? nil : true
+    rig.mac.captureWorks = true
+    rig.run(5)
+    #expect(rig.engine.status.sources["music"] == .running && !rig.mac.playsDirectly(10))
+}

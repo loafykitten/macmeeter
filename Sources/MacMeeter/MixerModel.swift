@@ -238,7 +238,8 @@ final class MixerModel {
     func receive(_ new: LiveEngine.Report) {
         let serverRestarted = new.serverRestarts != (report?.serverRestarts ?? 0)
         let deviceChanged = new.deviceChanges != (report?.deviceChanges ?? 0)
-        let inputFailed = !failedInputs(new).isSubset(of: report.map(failedInputs) ?? [])
+        let failures = inputFailures(new)
+        let inputFailed = !failures.isEmpty && failures != report.map(inputFailures)
         report = new
         showReport()
         if serverRestarted {
@@ -249,11 +250,13 @@ final class MixerModel {
         if serverRestarted || deviceChanged || inputFailed { refreshDevices() }
     }
 
-    private func failedInputs(_ report: LiveEngine.Report) -> Set<Source> {
-        Set(stored.mix.sources.filter { source in
-            guard source.isInput, case .failed = report.status.sources[source.rawValue] else { return false }
-            return true
-        })
+    /// Why each input that couldn't be opened wasn't.
+    private func inputFailures(_ report: LiveEngine.Report) -> [Source: String] {
+        var failures: [Source: String] = [:]
+        for source in stored.mix.sources where source.isInput {
+            if case let .failed(message) = report.status.sources[source.rawValue] { failures[source] = message }
+        }
+        return failures
     }
 
     private func showReport() {

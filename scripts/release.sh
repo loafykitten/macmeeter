@@ -21,6 +21,16 @@ scripts/build.sh "$out"
 app="$out/MacMeeter.app"
 version="$(plutil -extract CFBundleShortVersionString raw assets/Info.plist)"
 
+# The driver's installers are opened by themselves, so each needs a ticket of its own to work offline. That changes the
+# app, so sign it again.
+for package in "$app"/Contents/Resources/*.pkg; do
+    xcrun notarytool submit "$package" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$package"
+done
+codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
+    --entitlements assets/MacMeeter.entitlements "$app"
+codesign --verify --deep --strict "$app"
+
 ditto -c -k --keepParent "$app" "$out/notarize.zip"
 xcrun notarytool submit "$out/notarize.zip" --keychain-profile "$NOTARY_PROFILE" --wait
 xcrun stapler staple "$app"
