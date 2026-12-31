@@ -1,8 +1,6 @@
 import CoreAudio
 import Foundation
 
-/// Interfaces can offer what the Mac plays as input channels, called loopback. Only the names of the channels tell them
-/// from microphones, and an interface's own app can change which are which while it is connected.
 package extension AudioHardwareDevice {
     /// What the device calls its input channels. An empty name means it doesn't say.
     var inputChannelNames: [String] {
@@ -19,8 +17,11 @@ package extension AudioHardwareDevice {
     }
 }
 
+/// A device's channel names, in order.
+///
+/// Interfaces can offer what the Mac plays as input channels, called loopback. Turning that on or off moves the
+/// microphones along, on the same device and while it is in use. So a channel's number doesn't say what it is.
 package extension [String] {
-    /// Which of these channels carry the Mac's own sound.
     var loopbackChannels: [Int] {
         indices.filter { index in
             self[index].localizedCaseInsensitiveContains("loopback") ||
@@ -30,5 +31,18 @@ package extension [String] {
 
     func carryLoopback(_ channels: InputChannels) -> Bool {
         loopbackChannels.contains { $0 == channels.left || $0 == channels.right }
+    }
+
+    /// The names of the left and right channel, or nil if there are no such channels.
+    func names(of channels: InputChannels) -> [String]? {
+        guard indices.contains(channels.left), indices.contains(channels.right) else { return nil }
+        return [self[channels.left], self[channels.right]]
+    }
+
+    /// Whether these are still the channels that were picked. If their names weren't known then, anything will do but
+    /// the Mac's own sound.
+    func stillHave(_ channels: InputChannels, named picked: [String]?) -> Bool {
+        guard let names = names(of: channels) else { return false }
+        return picked.map { $0 == names } ?? !carryLoopback(channels)
     }
 }

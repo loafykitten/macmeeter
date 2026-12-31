@@ -88,7 +88,9 @@ package final class CoreAudioBackend: AudioBackend {
 
     package func openOutput(_ destination: RoutePlan.Destination) throws -> OutputUnit {
         let device = try device(destination.uid)
-        let layout = try device.outputStreamConfiguration.map { Int($0.mNumberChannels) }
+        // If its inputs can't be read, opening could switch on a microphone, so let it fail.
+        let shape = try DeviceShape(device)
+        let layout = shape.outputs
         let total = layout.reduce(0, +)
         guard total > 0 else { throw AudioFailure("This device has no output channels.") }
         try checkFormats(of: device, .output)
@@ -102,18 +104,17 @@ package final class CoreAudioBackend: AudioBackend {
             throw AudioFailure("This device’s channel layout is not supported.")
         }
         device.requestBufferFrames(bufferFrames)
-        guard let mixer = try mm_output_create(device.nominalSampleRate, left, right, pair[0] == pair[1]) else {
+        guard let mixer = mm_output_create(shape.rate, left, right, pair[0] == pair[1]) else {
             throw AudioFailure("This device’s sample rate is not supported.")
         }
         let unit = LiveOutput(mixer: mixer)
-        // If this can't be read, opening could switch on a microphone, so let it fail.
-        let inputs = try device.inputStreamConfiguration.count
         unit.session = try DeviceSession(
             device: device,
+            shape: shape,
             callback: mm_output_ioproc,
             client: UnsafeMutableRawPointer(mixer),
             // Reading a device's inputs as well would need microphone access.
-            inputs: Array(repeating: false, count: inputs),
+            inputs: shape.inputs.map { _ in false },
             outputs: nil,
             queue: queue
         ) { [weak self] in self?.onChange() }
@@ -123,32 +124,25 @@ package final class CoreAudioBackend: AudioBackend {
 
     // MARK: Inputs
 
-    package func openInput(uid: String, channels: InputChannels, allowsLoopback: Bool) throws -> CaptureUnit {
+    package func openInput(uid: String, channels: InputChannels, names: [String]?) throws -> CaptureUnit {
         let device = try device(uid)
-        let layout = try device.inputStreamConfiguration.map { Int($0.mNumberChannels) }
-        guard let left = Self.locate(channels.left, in: layout),
-              let right = Self.locate(channels.right, in: layout)
-        else {
-            throw AudioFailure("The chosen channel is not on this device any more.")
-        }
-        if !allowsLoopback, device.inputChannelNames.carryLoopback(channels) {
-            throw AudioFailure(
-                "The chosen channel now carries this Mac’s own sound. Choose another, or choose it again."
-            )
-        }
+        let shape = try DeviceShape(device, named: true)
+        guard let left = Self.locate(channels.left, in: shape.inputs),
+              let right = Self.locate(channels.right, in: shape.inputs), shape.names.stillHave(channels, named: names)
+        else { throw AudioFailure("This device’s channels have changed. Choose which to use.") }
         try checkFormats(of: device, .input)
         device.requestBufferFrames(bufferFrames)
-        guard let capture = try mm_capture_create(device.nominalSampleRate, left, right) else {
+        guard let capture = mm_capture_create(shape.rate, left, right) else {
             throw AudioFailure("This device’s sample rate is not supported.")
         }
         let unit = LiveCapture(capture: capture)
-        let outputs = ((try? device.outputStreamConfiguration) ?? []).count
         unit.session = try DeviceSession(
             device: device,
+            shape: shape,
             callback: mm_capture_ioproc,
             client: UnsafeMutableRawPointer(capture),
-            inputs: layout.indices.map { $0 == Int(left.buffer) || $0 == Int(right.buffer) },
-            outputs: Array(repeating: false, count: outputs),
+            inputs: shape.inputs.indices.map { $0 == Int(left.buffer) || $0 == Int(right.buffer) },
+            outputs: shape.outputs.map { _ in false },
             queue: queue
         ) { [weak self] in self?.onChange() }
         unit.graveyard = queue
@@ -183,8 +177,9 @@ package final class CoreAudioBackend: AudioBackend {
     }
 
     private func open(_ description: CATapDescription, clock: AudioHardwareDevice) throws -> CaptureUnit {
-        // Guessing at this could take a microphone for the app, so let it fail.
-        let clockInputs = try clock.inputStreamConfiguration.count
+        // Guessing at its inputs could take a microphone for the app, so let it fail.
+        let clockShape = try DeviceShape(clock)
+        let clockInputs = clockShape.inputs.count
         description.name = "MacMeeter"
         description.uuid = UUID()
         description.isPrivate = true
@@ -198,21 +193,23 @@ package final class CoreAudioBackend: AudioBackend {
         teardown.add { [system] in try? system.destroyAggregateDevice(aggregate) }
 
         let channels = try waitForTap(tap, in: aggregate, after: clockInputs)
+        let shape = try DeviceShape(aggregate)
+        guard shape.inputs.count == clockInputs + 1, shape.inputs.last == channels else { throw DeviceShape.changed }
         aggregate.requestBufferFrames(bufferFrames)
         let stride = UInt32(channels)
         let buffer = UInt32(clockInputs)
-        guard let capture = try mm_capture_create(
-            aggregate.nominalSampleRate, mm_channel(buffer: buffer, offset: 0, stride: stride),
+        guard let capture = mm_capture_create(
+            shape.rate, mm_channel(buffer: buffer, offset: 0, stride: stride),
             mm_channel(buffer: buffer, offset: min(1, stride - 1), stride: stride)
         ) else {
             throw AudioFailure("This app’s sample rate is not supported.")
         }
         let unit = LiveCapture(capture: capture)
-        let outputs = ((try? aggregate.outputStreamConfiguration) ?? []).count
-        unit.session = try DeviceSession(device: aggregate, callback: mm_capture_ioproc,
+        unit.session = try DeviceSession(device: aggregate, shape: shape, callback: mm_capture_ioproc,
                                          client: UnsafeMutableRawPointer(capture),
-                                         inputs: (0 ... clockInputs).map { $0 == clockInputs },
-                                         outputs: Array(repeating: false, count: outputs), alsoWatching: clock,
+                                         inputs: shape.inputs.indices.map { $0 == clockInputs },
+                                         outputs: shape.outputs.map { _ in false },
+                                         alsoWatching: (clock, clockShape),
                                          queue: queue) { [weak self] in self?.onChange() }
         unit.teardown = teardown
         unit.graveyard = queue

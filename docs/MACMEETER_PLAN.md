@@ -12,6 +12,7 @@ The order changed. The plan began with a live two-app test, but the Mac's audio 
 - **Device loading at launch stays synchronous.** An asynchronous version hid a one-off 67 ms read, but briefly showed a blank window and could miss a device change.
 - **Dragging a slider stays fast.** On an M2 Max, `scripts/benchmark.sh` measures 0.12 ms a step with 5 sources and 0.16 ms with 21. When SwiftUI drew the sliders it was 4.1 and 11.8 ms.
 - **Nothing on an audio thread allocates, locks, logs or waits.** That code is all in [MixerKernel](../Sources/MixerKernel) and the driver's IO functions.
+- **A profile switch closes every sheet and question.** The menu bar can switch while one is open, and its answer mustn't land in the other profile. A sheet's logic is in [Draft.swift](../Sources/MacMeeter/Draft.swift), which looks again before it saves.
 - **Never choose for the user when a guess could open the wrong microphone.** Moved devices and duplicate apps wait for a decision.
 - **Nothing depends on particular hardware.** Clock, channels and formats come from what each device reports.
 

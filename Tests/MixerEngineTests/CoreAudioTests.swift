@@ -71,7 +71,7 @@ private func runTool(_ path: String, _ arguments: String...) throws {
     #expect(throws: AudioFailure.self) { try backend.openInput(
         uid: "MacMeeterTests.nothing",
         channels: .mono(0),
-        allowsLoopback: false
+        names: nil
     ) }
 }
 

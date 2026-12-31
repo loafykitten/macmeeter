@@ -139,7 +139,7 @@ extension MixerEngine {
     }
 
     private func openInput(for runtime: SourceRuntime, needed: Bool, now: Double) {
-        guard case let .input(uid, channels, allowsLoopback) = runtime.kind else { return }
+        guard case let .input(uid, channels, names) = runtime.kind else { return }
         guard backend.isConnected(input: uid) else {
             runtime.state = .disconnected
             runtime.retry.reset()
@@ -151,7 +151,7 @@ extension MixerEngine {
         }
         if runtime.captures.isEmpty, runtime.retry.isDue(at: now) {
             do {
-                let unit = try backend.openInput(uid: uid, channels: channels, allowsLoopback: allowsLoopback)
+                let unit = try backend.openInput(uid: uid, channels: channels, names: names)
                 runtime.captures = [Capture(unit: unit, isLive: true, now: now)]
                 metersDirty = true
                 runtime.retry.reset()

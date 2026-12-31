@@ -308,12 +308,20 @@ private extension LiveTest {
         // Other apps may be playing. Wait for a moment quiet enough to tell, but not for ever.
         for _ in 0 ..< 8 {
             guard let heard = await loopback.listen(seconds: 8), heard.noise < level * 0.1 else { continue }
-            let sides = [heard.tones.left, heard.tones.right]
+            // One channel would only be the same side twice.
+            var isMono = false
+            if case .mono = channels { isMono = true }
+            let sides = isMono ? [heard.tones.left] : [heard.tones.left, heard.tones.right]
             let passed = sides.allSatisfy { side in
                 zip(side, wanted).allSatisfy { abs($0 - $1) < level * 0.1 + heard.noise }
             }
-            report.check(name, passed, "left \(describe(sides[0])); right \(describe(sides[1])); "
-                + "other sound \(decibels(heard.noise))")
+            report.check(
+                name,
+                passed,
+                zip(["left", "right"], sides).map { "\($0): \(describe($1))" }.joined(separator: "; ")
+                    + ", other sound \(decibels(heard.noise))"
+            )
+            if isMono { report.skip("\(name), each side by itself", "the loopback has one channel") }
             return
         }
         report.skip(name, "other apps were too loud to tell")

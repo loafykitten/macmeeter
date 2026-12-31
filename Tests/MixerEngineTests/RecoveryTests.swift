@@ -160,13 +160,19 @@ import Testing
     #expect(rig.engine.status.sources["music"] == .running && rig.hears(desk, 1000, at: 0.5))
 }
 
-/// The interface was reconfigured while open, and its first channel now carries the Mac's own sound.
-@Test func inputIsNotReopenedOnceItsChannelIsLoopback() throws {
+/// The interface was reconfigured while open, so its first channel is another one now.
+@Test(arguments: [("Mic", "Loopback 1"), ("Loopback 1", "Mic"), ("Mic 1", "Mic 2")])
+func inputIsNotReopenedOnAnotherChannel(before: String, after: String) throws {
     let rig = Rig()
-    rig.engine.apply(RoutePlan(sources: [input("mic")], outputs: [output(stream, ["mic": 1])]))
+    func plan(_ name: String) -> RoutePlan {
+        let source = RoutePlan.Source(id: "mic", kind: .input(uid: "mic", channels: .mono(0), names: [name, name]))
+        return RoutePlan(sources: [source], outputs: [output(stream, ["mic": 1])])
+    }
+    rig.mac.inputDevices["mic"]?.names = [before]
+    rig.engine.apply(plan(before))
     rig.run(3)
     #expect(rig.hears(stream, 400, at: 0.5))
-    rig.mac.inputDevices["mic"]?.loopback = [0]
+    rig.mac.inputDevices["mic"]?.names = [after]
     rig.mac.inputDevices["mic"]?.signal = tone(900, 0.5)
     rig.mac.freezeInputs()
     rig.mac.forget()
@@ -178,8 +184,7 @@ import Testing
         Issue.record("It should say why it stopped.")
         return
     }
-    let approved = RoutePlan.Source(id: "mic", kind: .input(uid: "mic", channels: .mono(0), allowsLoopback: true))
-    rig.engine.apply(RoutePlan(sources: [approved], outputs: [output(stream, ["mic": 1])]))
+    rig.engine.apply(plan(after))
     rig.run(3)
     #expect(rig.hears(stream, 900, at: 0.5))
 }

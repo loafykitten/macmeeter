@@ -56,6 +56,35 @@ final class LiveCapture: CaptureUnit {
     }
 }
 
+/// What a device was like when it was opened. If any of it changes, the device has to be opened again.
+struct DeviceShape: Equatable {
+    static let changed = AudioFailure("This device changed while it was being opened.")
+
+    let rate: Double
+    let isAlive: Bool
+    /// Channels in each stream.
+    let inputs: [Int]
+    let outputs: [Int]
+    /// What its input channels are called. Nil if nothing depends on it.
+    private let inputNames: [String]?
+
+    var names: [String] {
+        inputNames ?? []
+    }
+
+    init(_ device: AudioHardwareDevice, named: Bool = false) throws {
+        rate = try device.nominalSampleRate
+        isAlive = (try? device.isAlive) == true
+        inputs = try device.inputStreamConfiguration.map { Int($0.mNumberChannels) }
+        outputs = try device.outputStreamConfiguration.map { Int($0.mNumberChannels) }
+        inputNames = named ? device.inputChannelNames : nil
+    }
+
+    func matches(_ device: AudioHardwareDevice) -> Bool {
+        (try? DeviceShape(device, named: inputNames != nil)) == self
+    }
+}
+
 /// One running callback on one device, and a watch for changes that would need it reopened.
 final class DeviceSession {
     private let device: AudioHardwareDevice
@@ -64,9 +93,11 @@ final class DeviceSession {
     private var watches: [PropertyWatch] = []
     private(set) var isHealthy = true
 
-    /// `inputs` and `outputs` say which streams to use, in order. Nil uses them all.
-    init(device: AudioHardwareDevice, callback: @escaping AudioDeviceIOProc, client: UnsafeMutableRawPointer,
-         inputs: [Bool]?, outputs: [Bool]?, alsoWatching other: AudioHardwareDevice? = nil, queue: DispatchQueue,
+    /// `shape` is what the caller based its choices on. `inputs` and `outputs` say which streams to use, in order. Nil
+    /// uses them all.
+    init(device: AudioHardwareDevice, shape: DeviceShape, callback: @escaping AudioDeviceIOProc,
+         client: UnsafeMutableRawPointer, inputs: [Bool]?, outputs: [Bool]?,
+         alsoWatching other: (device: AudioHardwareDevice, shape: DeviceShape)? = nil, queue: DispatchQueue,
          onChange: @escaping () -> Void) throws {
         self.device = device
         self.queue = queue
@@ -74,8 +105,11 @@ final class DeviceSession {
         do {
             try use(inputs, scope: kAudioObjectPropertyScopeInput)
             try use(outputs, scope: kAudioObjectPropertyScopeOutput)
-            watch(device, channelNames: inputs?.contains(true) == true, onChange)
-            if let other { watch(other, channelNames: false, onChange) }
+            watch(device, shape, onChange)
+            if let other { watch(other.device, other.shape, onChange) }
+            // It may have changed before anything was watching.
+            guard shape.matches(device), other.map({ $0.shape.matches($0.device) }) != false
+            else { throw DeviceShape.changed }
             try check(AudioDeviceStart(device.id, procedure))
         } catch {
             stop()
@@ -120,21 +154,7 @@ final class DeviceSession {
         try check(AudioObjectSetPropertyData(device.id, &address, 0, nil, UInt32(size), memory))
     }
 
-    /// `channelNames` matter to a microphone, because they tell whether it has become the Mac's own sound.
-    private func watch(_ device: AudioHardwareDevice, channelNames: Bool, _ onChange: @escaping () -> Void) {
-        struct Shape: Equatable {
-            let rate: Double
-            let isAlive: Bool
-            let inputs, outputs: [UInt32]
-            let names: [String]
-        }
-        func shape() -> Shape {
-            Shape(rate: (try? device.nominalSampleRate) ?? 0, isAlive: (try? device.isAlive) == true,
-                  inputs: ((try? device.inputStreamConfiguration) ?? []).map(\.mNumberChannels),
-                  outputs: ((try? device.outputStreamConfiguration) ?? []).map(\.mNumberChannels),
-                  names: channelNames ? device.inputChannelNames : [])
-        }
-        let opened = shape()
+    private func watch(_ device: AudioHardwareDevice, _ shape: DeviceShape, _ onChange: @escaping () -> Void) {
         let changes = [
             PropertyAddress(kAudioDevicePropertyDeviceIsAlive),
             PropertyAddress(kAudioDevicePropertyNominalSampleRate),
@@ -144,7 +164,7 @@ final class DeviceSession {
                             element: kAudioObjectPropertyElementWildcard)
         ].compactMap { address in
             PropertyWatch(device.id, address, queue: queue) { [weak self] in
-                if self?.isHealthy == true, shape() != opened { self?.markChanged(onChange) }
+                if self?.isHealthy == true, !shape.matches(device) { self?.markChanged(onChange) }
             }
         }
         let stopped = PropertyWatch(device.id, PropertyAddress(kAudioDevicePropertyIOStoppedAbnormally),

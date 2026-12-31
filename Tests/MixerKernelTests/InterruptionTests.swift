@@ -126,6 +126,50 @@ func resumedOutputPlaysNothingFromBefore(clock: String, pause: Double) {
     }
 }
 
+/// As when the Mac sleeps. Both clocks stop together, so the send can't tell by comparing them.
+@Test(arguments: ["stopped", "kept counting", "started over"], [0.1, 0.4, 5])
+func soundFromBeforeSleepingIsNotHeardAfterwards(clock: String, pause: Double) {
+    for (sourceFirst, block) in [(true, 256), (false, 256), (true, 1024), (false, 64)] {
+        for isMuted in [false, true] {
+            let simulation = Simulation()
+            // Positive before and negative after, so there is no mistaking one for the other.
+            let source = SimulatedSource(rate: 48000, block: block, signal: { _, _ in 0.5 })
+            let output = SimulatedOutput(rate: 48000, block: block)
+            let send = output.connect(source)
+            simulation.add(source)
+            simulation.add(output)
+            simulation.run(1)
+            output.forget()
+            simulation.remove(source)
+            simulation.remove(output)
+            if isMuted { mm_send_set_gain(send, 0) }
+            source.signal = { _, _ in -0.5 }
+            simulation.run(pause)
+            for device in [source, output] as [SimulatedDevice] {
+                if clock == "kept counting" { device.skip(Int(pause * 48000)) }
+                if clock == "started over" { device.resetClock() }
+            }
+            simulation.add(sourceFirst ? source : output)
+            simulation.run(0.003)
+            simulation.add(sourceFirst ? output : source)
+            simulation.run(1)
+            let end: Float = isMuted ? 0 : -0.5
+            #expect(abs((output.left.last ?? 1) - end) < 0.001)
+            // The step from silence to the new sound rings, but changes sign with every sample. Old sound stays
+            // positive.
+            var run = 0, longest = 0
+            for sample in output.left {
+                run = sample > 0.001 ? run + 1 : 0
+                longest = max(longest, run)
+            }
+            #expect(longest <= 3, "\(clock), \(pause) s, source first \(sourceFirst), muted \(isMuted), \(block)")
+            if isMuted { #expect(output.left.allSatisfy { $0 == 0 }) }
+            // Sleeping isn't a dropout, so it mustn't add delay.
+            #expect(mm_send_get_stats(send).dropouts == 0)
+        }
+    }
+}
+
 @Test func skippedOutputCallbacksAreCounted() {
     let simulation = Simulation()
     let output = SimulatedOutput(rate: 48000, block: 64)

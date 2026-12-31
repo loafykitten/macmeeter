@@ -83,11 +83,11 @@ struct Profiles: Equatable {
         items[index].name = name.trimmed
     }
 
-    mutating func deleteCurrent() {
-        guard let next = items.first(where: { $0.id != selected }) else { return }
-        let previous = selected
-        select(next.id)
-        items.removeAll { $0.id == previous }
+    /// The last one stays.
+    mutating func delete(_ id: UUID) {
+        guard let next = items.first(where: { $0.id != id }) else { return }
+        if id == selected { select(next.id) }
+        items.removeAll { $0.id == id }
     }
 }
 

@@ -200,6 +200,15 @@ static void stop_running(mm_send *send, uint64_t now, uint64_t written, bool ran
     atomic_store_explicit(&send->reported_running, false, memory_order_relaxed);
 }
 
+void mm_send_restart(mm_send *send) {
+    uint64_t written = atomic_load_explicit(&send->capture->written, memory_order_acquire);
+    if (written > send->played) send->played = written;
+    send->running = false;
+    send->fade = 0;
+    send->starved_at = 0;
+    atomic_store_explicit(&send->reported_running, false, memory_order_relaxed);
+}
+
 /// Choose where to read from so the capture's next block always lands before it is needed.
 static bool start_running(mm_send *send, double clock_now, double ahead, uint64_t now, uint64_t written) {
     const mm_clock *clock = &send->clock;

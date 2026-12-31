@@ -176,8 +176,8 @@ static float *place(AudioBufferList *list, mm_channel channel, uint32_t *frames)
 
 /// Notice when the device skipped or stopped. After a stop, forget what was still waiting to be played: the mix it came
 /// from may be gone.
-static void follow_device(mm_output *output, const AudioTimeStamp *time, uint32_t frames, uint64_t now,
-                          double ticks_per_frame) {
+static void follow_device(mm_output *output, const mm_table *table, const AudioTimeStamp *time, uint32_t frames,
+                          uint64_t now, double ticks_per_frame) {
     bool is_first = output->last_callback == 0;
     double idle = (double)(int64_t)(now - output->last_callback) / ticks_per_frame;
     output->last_callback = now;
@@ -187,6 +187,7 @@ static void follow_device(mm_output *output, const AudioTimeStamp *time, uint32_
     }
     if (is_first || idle <= frames + STOPPED_SECONDS * output->rate) return;
     mm_limiter_init(&output->limiter, output->rate);
+    for (uint32_t i = 0; table && i < table->count; i++) mm_send_restart(table->sends[i]);
     // Nothing is playing, so there is nothing to fade down from.
     float target = atomic_load_explicit(&output->target, memory_order_relaxed);
     if (output->gain > target) output->gain = target;
@@ -207,7 +208,7 @@ void mm_output_process(mm_output *output, AudioBufferList *data, const AudioTime
 
     uint64_t host_time = (time->mFlags & kAudioTimeStampHostTimeValid) ? time->mHostTime : now;
     double ticks_per_frame = mm_host_ticks_per_second() / output->rate;
-    follow_device(output, time, frames, now, ticks_per_frame);
+    follow_device(output, table, time, frames, now, ticks_per_frame);
     double ahead = (double)(int64_t)(host_time - now) / mm_host_ticks_per_second() + frames / output->rate;
     float target = atomic_load_explicit(&output->target, memory_order_relaxed);
     float step = (float)(1 / (RAMP_SECONDS * output->rate));

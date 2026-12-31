@@ -36,11 +36,11 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 - **Taking away comes first.** A new plan turns down whatever it allows less of before it opens anything.
 - **One gain per route.** A route ramps the product of its send and its output. Ramping them separately would let sound through while one mute replaces the other.
 - **Microphones open last**, only after an output that wants them is open, and close with the last one.
-- **A microphone never turns into the Mac's own sound.** An interface's own app can switch loopback on, which moves its channels along. Only channel names show it, so they are checked every time an input opens, and a change closes it. Loopback is used only if the user picked that channel.
+- **An input is only ever the channels the user picked.** An interface's own app can switch loopback on or off, which moves its channels along. The same number could then be another microphone or the Mac's own sound. So the names of the picked channels are kept and compared each time an input opens, and a change closes it until the user picks again.
 - **A bad plan is refused whole**, and the previous mix keeps playing.
 - **A new tap opens before the old one closes**, so an app is never heard twice or let go in between.
 - **A failed question isn't an answer.** If macOS can't list processes, nothing is taken to have quit. If it can't describe a device's inputs, the device isn't opened.
-- **Old sound is never replayed.** A send never goes back past what it has played, and one that ran dry skips to what comes after the pause. A reader that was held up drops the block if the history changed underneath it. An output that stopped for a while starts again from silence, without what it was about to play.
+- **Old sound is never replayed.** A send never goes back past what it has played, and one that ran dry skips to what comes after the pause. A reader that was held up drops the block if the history changed underneath it. After an output stopped for a while, as when the Mac sleeps, it starts again from silence with only what is captured from then on.
 - **The driver never calls the audio server from inside a property setter.** Doing so can hang all audio on the Mac. See [BlackHole issue 910](https://github.com/ExistentialAudio/BlackHole/issues/910).
 
 ## Things macOS does that shaped this

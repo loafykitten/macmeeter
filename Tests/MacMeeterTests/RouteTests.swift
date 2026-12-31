@@ -81,44 +81,74 @@ private func sends(_ mix: Mix, _ bus: Bus) -> [String: Float] {
     #expect(mix.routePlan.outputs.contains { $0.sends.map(\.source) == [source.rawValue] })
 }
 
-/// An interface's own app can turn loopback on, which moves its channels along without changing the device.
-@Test func microphoneThatTurnsIntoLoopbackIsNotSent() throws {
-    let source = Source.input(.line)
-    func hardware(_ names: [String]) -> Hardware {
-        var hardware = Hardware.fixture
-        hardware.channelNames[Device.line.id] = names
-        return hardware
-    }
-    func isSent(_ mix: Mix) -> Bool {
-        mix.routePlan.outputs.contains { $0.sends.contains { $0.source == source.rawValue } }
-    }
-    let before = hardware(["Mic 1", "Mic 2"]), after = hardware(["Loopback 1", "Loopback 2", "Mic 1", "Mic 2"])
-    var mix = Mix(hardware: before)
+private let line = Source.input(.line)
+
+private func hardware(_ names: [String]) -> Hardware {
+    var hardware = Hardware.fixture
+    hardware.channelNames[Device.line.id] = names
+    return hardware
+}
+
+private func isSent(_ mix: Mix) -> Bool {
+    mix.routePlan.outputs.contains { $0.sends.contains { $0.source == line.rawValue } }
+}
+
+/// An input that is being sent somewhere, on these channels.
+private func sending(_ names: [String], _ channels: InputChannels) -> Mix {
+    var mix = Mix(hardware: hardware(names))
     mix.addInput(.line)
-    mix.setEnabled(true, source, .virtualMic)
+    mix.setInputChannels(channels, of: line)
+    mix.setEnabled(true, line, .virtualMic)
     #expect(isSent(mix))
-    mix.updateHardware(after)
-    #expect(!isSent(mix) && !mix.usesMicrophone && mix.usableChannels(source) == nil)
-    #expect(mix.unavailableReason(source) == "Choose a channel")
-    // Saving and reopening doesn't count as choosing.
-    var reopenedMix = try reopened(Profiles(starting: Profile("One", mix: mix))).mix
-    reopenedMix.updateHardware(after)
-    #expect(!isSent(reopenedMix))
-    // It is the same microphone again once the channels are back.
-    mix.updateHardware(before)
-    #expect(isSent(mix))
-    // Chosen on purpose, it stays, also after reopening.
-    mix.updateHardware(after)
-    mix.setInputChannels(.stereo(0, 1), of: source)
-    #expect(isSent(mix) && mix.usableChannels(source) == .stereo(0, 1))
-    reopenedMix = try reopened(Profiles(starting: Profile("One", mix: mix))).mix
-    reopenedMix.updateHardware(after)
-    #expect(isSent(reopenedMix))
-    #expect(reopenedMix.routePlan.sources.map(\.kind) == [
-        .input(uid: Device.line.id, channels: .stereo(0, 1), allowsLoopback: true)
+    return mix
+}
+
+private let plain = ["Mic 1", "Mic 2"]
+private let looped = ["Loopback 1", "Loopback 2", "Mic 1", "Mic 2"]
+
+/// An interface's own app can turn loopback on or off, which moves its channels along without changing the device.
+@Test(arguments: [
+    (plain, looped, InputChannels.mono(0)), (looped, plain, .stereo(0, 1)), (looped, plain, .mono(0)),
+    // Another microphone, and none at all.
+    (looped, ["Mic 1", "Mic 2", "Mic 3", "Mic 4"], .mono(2)), (looped, ["Mic 1"], .mono(2))
+])
+func channelsThatBecomeOthersAreNotSent(before: [String], after: [String], channels: InputChannels) throws {
+    var mix = sending(before, channels)
+    mix.updateHardware(hardware(after))
+    #expect(!isSent(mix) && !mix.usesMicrophone && mix.usableChannels(line) == nil)
+    #expect(mix.unavailableReason(line) == "Choose a channel")
+    // Nothing chooses for the user: not another look at the devices, nor saving and reopening.
+    mix.updateHardware(hardware(after))
+    var restored = try reopened(Profiles(starting: Profile("One", mix: mix))).mix
+    restored.updateHardware(hardware(after))
+    #expect(!isSent(mix) && !isSent(restored))
+    let draft = Draft(.input(line), of: Profiles(starting: Profile("One", mix: mix)))
+    #expect(draft.asksForChannels && draft.inputChannels == nil)
+    // They are the same channels again once the device is back as it was.
+    mix.updateHardware(hardware(before))
+    #expect(isSent(mix) && mix.usableChannels(line) == channels)
+}
+
+@Test func loopbackPickedOnPurposeIsKept() throws {
+    var restored = try reopened(Profiles(starting: Profile("One", mix: sending(looped, .stereo(0, 1))))).mix
+    restored.updateHardware(hardware(looped))
+    #expect(isSent(restored))
+    #expect(restored.routePlan.sources.map(\.kind) == [
+        .input(uid: Device.line.id, channels: .stereo(0, 1), names: ["Loopback 1", "Loopback 2"])
     ])
-    mix.setInputChannels(.mono(2), of: source)
-    #expect(mix.routePlan.sources.map(\.kind) == [.input(uid: Device.line.id, channels: .mono(2))])
+}
+
+/// All of it was loopback, and the user had turned a send on without choosing. A microphone that turns up since is
+/// still not what they chose.
+@Test func microphoneThatTurnsUpLaterIsNotSent() {
+    var mix = Mix(hardware: hardware(["Loopback"]))
+    mix.addInput(.line)
+    mix.setEnabled(true, line, .virtualMic)
+    mix.updateHardware(hardware(plain))
+    #expect(!isSent(mix) && mix.unavailableReason(line) == "Choose a channel")
+    mix.setEnabled(false, line, .virtualMic)
+    mix.updateHardware(hardware(plain))
+    #expect(mix.usableChannels(line) == .mono(0))
 }
 
 @Test func chosenChannelsAreSavedAndUsed() throws {
@@ -129,7 +159,7 @@ private func sends(_ mix: Mix, _ bus: Bus) -> [String: Float] {
     profiles.mix.setInputChannels(.stereo(2, 3), of: .input(.line))
     let restored = try reopened(profiles)
     #expect(restored.mix.routePlan.sources == [
-        RoutePlan.Source(id: "input:line", kind: .input(uid: "line", channels: .stereo(2, 3)))
+        RoutePlan.Source(id: "input:line", kind: .input(uid: "line", channels: .stereo(2, 3), names: ["C", "D"]))
     ])
 }
 
@@ -142,7 +172,7 @@ private func sends(_ mix: Mix, _ bus: Bus) -> [String: Float] {
     let moved = Device(id: "usb-2", name: Device.interface.name)
     let other = Device(id: "usb-3", name: "Something else")
     mix.updateHardware(Hardware(inputs: [other, moved], outputs: [other, moved, .speakers],
-                                channelNames: ["usb-2": ["Input 1", "Input 2"]]))
+                                channelNames: ["usb-2": [""]]))
     // Offered, not assumed.
     #expect(!mix.connected(.personal) && mix.unavailableReason(.input(.interface)) == "Disconnected")
     #expect(mix.possibleReplacement(for: .personal) == moved)
@@ -161,26 +191,28 @@ private func sends(_ mix: Mix, _ bus: Bus) -> [String: Float] {
     #expect(mix.sources.contains(source) && mix.unavailableReason(source) == nil)
 }
 
-@Test func replacementNeverTurnsAMicrophoneIntoLoopback() {
+@Test func replacementNeverSwapsTheMicrophone() {
     let moved = Device(id: "usb-2", name: Device.interface.name)
     let source = Source.input(moved)
-    func replaced(_ selection: InputChannels, with names: [String]) -> Mix {
-        var mix = Mix.demo(using: .fixture)
+    func replaced(_ selection: InputChannels, _ before: [String], with after: [String]) -> Mix {
+        var hardware = Hardware.fixture
+        hardware.channelNames[Device.interface.id] = before
+        var mix = Mix.demo(using: hardware)
         mix.setInputChannels(selection, of: .input(.interface))
-        mix.updateHardware(Hardware(inputs: [moved], outputs: [.speakers], channelNames: ["usb-2": names]))
+        mix.updateHardware(Hardware(inputs: [moved], outputs: [.speakers], channelNames: ["usb-2": after]))
         mix.replaceDevice(of: .input(.interface), with: moved)
         #expect(mix.send(source, .virtualMic).enabled)
         return mix
     }
-    #expect(replaced(.mono(1), with: ["Input 1", "Input 2"]).channels[source]?.inputChannels == .mono(1))
-    // The same number is now the Mac's own sound, so go back to a real input.
-    #expect(replaced(.mono(0), with: ["Loopback", "Input 1"]).channels[source]?.inputChannels == .mono(1))
-    #expect(replaced(.stereo(1, 2), with: ["Input 1", "Input 2", "Loopback"]).channels[source]?
-        .inputChannels == .mono(0))
-    // Nothing but loopback: ask, and send nothing until then.
-    let unsure = replaced(.mono(0), with: ["Loopback 1", "Loopback 2"])
-    #expect(unsure.unavailableReason(source) == "Choose a channel")
-    #expect(!unsure.routePlan.outputs.contains { $0.sends.contains { $0.source == source.rawValue } })
+    let names = ["Input 1", "Input 2"]
+    #expect(replaced(.mono(1), names, with: names).usableChannels(source) == .mono(1))
+    #expect(replaced(.mono(1), ["", ""], with: ["", ""]).usableChannels(source) == .mono(1))
+    // The same number is something else here, so ask, and send nothing until then.
+    for after in [["Loopback", "Input 1"], ["Input 2", "Input 1"], ["Loopback 1", "Loopback 2"], []] {
+        let unsure = replaced(.mono(0), names, with: after)
+        #expect(unsure.unavailableReason(source) == "Choose a channel")
+        #expect(!unsure.routePlan.outputs.contains { $0.sends.contains { $0.source == source.rawValue } })
+    }
 }
 
 @Test func engineReportsShowAsStatus() {

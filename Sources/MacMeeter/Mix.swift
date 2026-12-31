@@ -105,8 +105,8 @@ struct Mix: Codable, Equatable {
         guard availableInputs.contains(device) else { return }
         let source = Source.input(device)
         let icon: DeviceIcon = hardware.inputs.first?.id == device.id ? .microphone : .wave
-        channels[source] = Channel(name: device.name, icon: icon, device: device,
-                                   inputChannels: hardware.usualChannels(of: device))
+        channels[source] = Channel(name: device.name, icon: icon, device: device)
+        pick(hardware.usualChannels(of: device), for: source)
         order.append(source)
     }
 
@@ -118,20 +118,24 @@ struct Mix: Codable, Equatable {
     }
 
     mutating func setInputChannels(_ selection: InputChannels, of source: Source) {
-        guard source.isInput, let device = channels[source]?.device else { return }
-        channels[source]?.inputChannels = selection
-        channels[source]?.allowsLoopback = hardware.channelNames[device.id]?
-            .carryLoopback(selection) == true ? true : nil
+        guard source.isInput else { return }
+        pick(selection, for: source)
     }
 
-    /// The channels to take from an input, or nil until the user chooses. Taking the wrong ones could send out the
-    /// Mac's
-    /// own sound. An interface can change which channels carry that, so check every time.
+    private mutating func pick(_ selection: InputChannels?, for source: Source) {
+        guard let device = channels[source]?.device else { return }
+        channels[source]?.inputChannels = selection
+        channels[source]?.channelNames = selection.flatMap { hardware.channelNames[device.id]?.names(of: $0) }
+    }
+
+    /// The channels to take from an input, or nil until the user picks some. The wrong ones could send out another
+    /// microphone, or the Mac's own sound, so this is nil too when the device has put others in their place.
     func usableChannels(_ source: Source) -> InputChannels? {
-        guard let channel = channels[source], let device = channel.device, let selection = channel.inputChannels,
-              channel.allowsLoopback == true ||
-              hardware.channelNames[device.id]?.carryLoopback(selection) != true else { return nil }
-        return selection
+        guard let channel = channels[source], let device = channel.device,
+              let selection = channel.inputChannels else { return nil }
+        // An unplugged device can't say. The engine looks again before it opens one.
+        guard let names = hardware.channelNames[device.id] else { return selection }
+        return names.stillHave(selection, named: channel.channelNames) ? selection : nil
     }
 
     mutating func allowEveryCopy(of source: Source) {
@@ -177,13 +181,21 @@ struct Mix: Codable, Equatable {
                 outputs[bus]?.name = "Output \(index + 1)"
             }
         }
+        updateInputs()
+    }
+
+    private mutating func updateInputs() {
         for source in order {
             guard let previous = channels[source]?.device,
                   let current = hardware.inputs.first(where: { $0.id == previous.id }) else { continue }
             if name(source) == previous.name { channels[source]?.name = current.name }
             channels[source]?.device = current
-            if channels[source]?.inputChannels == nil {
-                channels[source]?.inputChannels = devices.usualChannels(of: current)
+            if let selection = channels[source]?.inputChannels {
+                // Picked while its names weren't known.
+                if channels[source]?.channelNames == nil, usableChannels(source) != nil { pick(selection, for: source) }
+            } else if !buses.contains(where: { send(source, $0).enabled }) {
+                // Nobody can hear it yet, so the usual ones are a safe start.
+                pick(hardware.usualChannels(of: current), for: source)
             }
         }
     }
@@ -321,14 +333,6 @@ extension Mix {
               var channel = channels.removeValue(forKey: source) else { return }
         let new = Source.input(device)
         channel.device = device
-        // The same number may be a different input here, or carry the Mac's own sound. Keep the choice only if it is
-        // plainly still a real input. Otherwise start from the usual one, or ask.
-        let names = hardware.channelNames[device.id] ?? []
-        let isStillGood = channel.inputChannels.map { selection in
-            [selection.left, selection.right].allSatisfy(names.indices.contains) && !names.carryLoopback(selection)
-        }
-        channel.allowsLoopback = nil
-        if isStillGood != true { channel.inputChannels = hardware.usualChannels(of: device) }
         channels[new] = channel
         order = order.map { $0 == source ? new : $0 }
         for bus in outputs.keys where outputs[bus]?.exclusions.remove(source) != nil {

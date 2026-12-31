@@ -8,6 +8,9 @@ struct MixerView: View {
         // happens. `onChange` runs later, so quitting could miss the last one.
         let profiles = Binding(get: { model.profiles }, set: { model.profiles = $0 })
         MixerPanel(model: model, profiles: profiles, mix: profiles.mix)
+            // The menu bar can switch profiles while a sheet or a question is open. Starting over closes it, so the
+            // answer can't land in the other profile.
+            .id(model.profiles.selected)
             .environment(\.meterStore, model.meters)
             .environment(model)
             .onDisappear { model.saveNow() }
@@ -104,10 +107,6 @@ private struct MixerPanel: View {
             }
         }
         .preferredColorScheme(appearance.colorScheme)
-        .onChange(of: profiles.selected) {
-            physicalOffset = 0
-            virtualOffset = 0
-        }
         .sheet(item: $editor) { action in
             EditSheet(editor: action, profiles: $profiles) { bus in
                 virtualOffset = mix.virtualBuses.firstIndex(of: bus) ?? 0

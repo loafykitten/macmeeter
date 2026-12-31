@@ -21,7 +21,7 @@ extension Mix {
             } else if let channel, let device = channel.device, let selection = usableChannels(source) {
                 planSources.append(RoutePlan.Source(
                     id: source.rawValue,
-                    kind: .input(uid: device.id, channels: selection, allowsLoopback: channel.allowsLoopback == true)
+                    kind: .input(uid: device.id, channels: selection, names: channel.channelNames)
                 ))
                 routable.append((source, channel))
             }

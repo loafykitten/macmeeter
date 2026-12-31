@@ -19,7 +19,8 @@ final class Loopback {
     }
 
     init(backend: CoreAudioBackend, uid: String, channels: InputChannels, frequencies: [Double]) throws {
-        unit = try backend.openInput(uid: uid, channels: channels, allowsLoopback: true)
+        let names = try AudioHardwareSystem.shared.device(forUID: uid)?.inputChannelNames.names(of: channels)
+        unit = try backend.openInput(uid: uid, channels: channels, names: names)
         self.frequencies = frequencies
     }
 
