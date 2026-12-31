@@ -43,7 +43,7 @@ struct MixerScreen: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { isShowingMixer = true } label: {
                         Image(systemName: mix.isMixing ? "waveform" : "pause.fill")
-                            .foregroundStyle(mix.isMixing ? Palette.teal : .orange)
+                            .foregroundStyle(mix.isMixing ? Palette.teal : Palette.warning)
                     }
                     .accessibilityLabel(mix.isMixing ? "Mixing. Profiles." : "Stopped. Profiles.")
                 }
@@ -114,7 +114,8 @@ struct Dial<Actions: View>: View {
             .overlay(alignment: .bottom) {
                 if let problem {
                     Text(problem).font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(problem == "Muted" ? .red : .orange).lineLimit(1).minimumScaleFactor(0.7)
+                        .foregroundStyle(problem == "Muted" ? Palette.muted : Palette.warning).lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 } else {
                     LiveMeter(id: meter, color: color).frame(width: 58, height: 5).padding(.bottom, 6)
                 }
@@ -239,7 +240,7 @@ struct MuteButton: View {
         Button(action: toggle) {
             ActionLabel(title: scope.map { isMuted ? "Unmute" : $0 },
                         symbol: isMuted ? symbol + ".slash.fill" : isMic ? "mic.fill" : "speaker.fill",
-                        color: isMuted ? .red : .primary)
+                        color: isMuted ? Palette.muted : .primary)
         }
         .accessibilityLabel((isMuted ? "Unmute " : "Mute ") + name)
         .sensoryFeedback(.impact, trigger: isMuted)
@@ -305,7 +306,7 @@ private struct SourceRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(source.name).font(.body.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
                 if source.isMuted {
-                    Text("Muted").font(.caption2).foregroundStyle(.red)
+                    Text("Muted").font(.caption2).foregroundStyle(Palette.muted)
                 } else if isExcluded || !send.isOn {
                     Text(isExcluded ? "Excluded" : "Off").font(.caption2).foregroundStyle(.secondary)
                 } else {
@@ -391,7 +392,7 @@ private struct MixerSheet: View {
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: mix.isMixing ? "waveform" : "play.fill").font(.title3)
-                            .foregroundStyle(mix.isMixing ? Palette.teal : .orange).frame(width: 28)
+                            .foregroundStyle(mix.isMixing ? Palette.teal : Palette.warning).frame(width: 28)
                         VStack(alignment: .leading) {
                             Text(mix.isMixing ? "Mixing" : "Stopped").font(.headline)
                             Text(mix.isMixing ? "Tap to stop" : "Tap to start").font(.caption)

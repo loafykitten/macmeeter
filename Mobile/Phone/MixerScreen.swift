@@ -196,7 +196,7 @@ private struct MixingButton: View {
         } label: {
             BarLabel(title: isMixing ? "Mixing" : "Stopped", symbol: isMixing ? "waveform" : "play.fill")
         }
-        .tint(isMixing ? Palette.teal : .orange)
+        .tint(isMixing ? Palette.teal : Palette.warning)
         .accessibilityLabel(isMixing ? "Stop mixing" : "Start mixing")
         // On the Mac someone hears the difference at once. Here they may be in another room.
         .confirmationDialog("Stop mixing?", isPresented: $isStopping, titleVisibility: .visible) {
@@ -261,7 +261,7 @@ private struct StoppedBar: View {
             PrimaryButton("Start mixing") { store.perform(.setMixing(true)) }
         }
         .padding(14)
-        .background(Color.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 18))
+        .background(Palette.warning.opacity(0.13), in: RoundedRectangle(cornerRadius: 18))
         .padding(.horizontal, 14).padding(.bottom, 10)
     }
 }
@@ -292,7 +292,7 @@ private struct NoticeBar: View {
 
 extension RemoteNotice {
     var color: Color {
-        isWarning ? .orange : Palette.teal
+        isWarning ? Palette.warning : Palette.teal
     }
 }
 

@@ -64,7 +64,7 @@ private struct SourceSheet: View {
                                     Text(output.name).font(.subheadline.weight(.medium))
                                     if let status = output.isMuted ? "Muted" : output.status {
                                         Text(status).font(.caption)
-                                            .foregroundStyle(output.isMuted ? .red : .orange)
+                                            .foregroundStyle(output.isMuted ? Palette.muted : Palette.warning)
                                     }
                                 }
                                 .padding(.top, 10)
@@ -105,7 +105,7 @@ private struct SourceSheet: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(source.name).font(.title3.weight(.semibold)).lineLimit(2)
                 if let status = source.isMuted ? "Muted" : source.status ?? source.detail {
-                    Text(status).font(.subheadline).foregroundStyle(source.isMuted ? .red : Palette.subdued)
+                    Text(status).font(.subheadline).foregroundStyle(source.isMuted ? Palette.muted : Palette.subdued)
                 }
                 if !source.isMuted, source.status == nil {
                     Meter(id: source.id, color: Palette.subdued).frame(maxWidth: 160)

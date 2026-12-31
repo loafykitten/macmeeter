@@ -12,6 +12,9 @@ enum Palette {
     static let teal = pair(0x007D74, 0x54DACA)
     /// For words and symbols on a teal button.
     static let onTeal = pair(0xFFFFFF, 0x0C2623)
+    /// The system's orange and red, but dark enough in light mode to read.
+    static let warning = pair(0xA84300, 0xFF9F0A)
+    static let muted = pair(0xC9242F, 0xFF4B4B)
     static let indigo = pair(0x5156BD, 0xA1A8FF)
     static let blue = pair(0x24679A, 0x73C4F8)
     static let amber = pair(0xA65C00, 0xF5BB68)

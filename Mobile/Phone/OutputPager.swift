@@ -142,7 +142,7 @@ private struct OutputBar: View {
                             Image(systemName: output
                                 .isConnected ? "speaker.slash.circle.fill" : "exclamationmark.circle.fill")
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.white, output.isConnected ? Color.red : .orange)
+                                .foregroundStyle(.white, output.isConnected ? Palette.muted : Palette.warning)
                                 .offset(x: 11, y: -4)
                         }
                     }

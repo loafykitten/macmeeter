@@ -58,7 +58,7 @@ private struct StatusScreen: View {
         ScrollView {
             VStack(spacing: 8) {
                 Image(systemName: symbol).font(.system(size: 34, weight: .semibold))
-                    .foregroundStyle(isWorking ? Palette.teal : .orange)
+                    .foregroundStyle(isWorking ? Palette.teal : Palette.warning)
                     .symbolEffect(.variableColor.iterative, options: .repeating, isActive: isWorking)
                     .frame(height: 44)
                 Text(title).font(.headline)

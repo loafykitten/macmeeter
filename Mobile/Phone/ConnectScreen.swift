@@ -151,7 +151,7 @@ struct Artwork: View {
                     .symbolEffect(.variableColor.iterative, options: .repeating)
             } else {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Palette.warning)
             }
             Image(systemName: "macbook").font(.system(size: 84, weight: .thin))
         }

@@ -12,9 +12,9 @@ struct MuteButton: View {
         Button(action: toggle) {
             Image(systemName: isMuted ? "\(symbol).slash.fill" : isMic ? "mic.fill" : "speaker.wave.2.fill")
                 .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(isMuted ? .red : Palette.subdued)
+                .foregroundStyle(isMuted ? Palette.muted : Palette.subdued)
                 .frame(width: 40, height: 40)
-                .background(isMuted ? Color.red.opacity(0.16) : Color.primary.opacity(0.055),
+                .background(isMuted ? Palette.muted.opacity(0.16) : Color.primary.opacity(0.055),
                             in: RoundedRectangle(cornerRadius: 11))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -188,7 +188,7 @@ struct OutputHeader: View {
                                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                             }
                             .font(style == .large ? .subheadline : .caption)
-                            .foregroundStyle(output.isConnected ? Palette.subdued : .orange)
+                            .foregroundStyle(output.isConnected ? Palette.subdued : Palette.warning)
                         }
                     }
                 }
@@ -272,7 +272,7 @@ struct SourceLabel: View {
                         }
                     }
                     if source.isMuted {
-                        Text("Muted").font(.caption).foregroundStyle(.red)
+                        Text("Muted").font(.caption).foregroundStyle(Palette.muted)
                     } else if let status = source.status {
                         Text(status).font(.caption).foregroundStyle(Palette.subdued).lineLimit(1)
                     } else {

@@ -39,7 +39,7 @@ private struct NameField: View {
     var body: some View {
         TextField("Name", text: $name).submitLabel(.done).autocorrectionDisabled()
         if name.isTaken(in: taken) {
-            Text("That name is already in use.").font(.footnote).foregroundStyle(.orange)
+            Text("That name is already in use.").font(.footnote).foregroundStyle(Palette.warning)
         }
     }
 }
@@ -269,7 +269,7 @@ private struct ChannelPicker: View {
         } footer: {
             if (current ?? Array(channels.names.indices)).contains(where: channels.loopback.contains) {
                 Label("Loopback carries your Mac’s own sound. Sending it back out can echo.",
-                      systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                      systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning)
             }
         }
     }
