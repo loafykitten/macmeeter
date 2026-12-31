@@ -10,9 +10,9 @@ import Testing
 @Test(arguments: 0 ..< 8)
 func nothingReachesACallUninvited(group: Int) {
     for seed in 0 ..< 12 * rounds {
-        let fuzz = EngineFuzz(seed: UInt64(group * 1000 + seed))
+        let fuzz = EngineFuzz(seed: UInt64(group * 1_000_000 + seed))
         let leak = fuzz.run(steps: 60)
-        #expect(leak == nil, "seed \(group * 1000 + seed): \(leak ?? "")")
+        #expect(leak == nil, "seed \(group * 1_000_000 + seed): \(leak ?? "")")
     }
 }
 

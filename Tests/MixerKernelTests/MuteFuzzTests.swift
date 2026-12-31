@@ -12,8 +12,8 @@ import Testing
 @Test(arguments: 0 ..< 8)
 func nothingEscapesAMute(group: Int) throws {
     for seed in 0 ..< 40 * rounds {
-        var run = MuteFuzz(seed: UInt64(group * 1000 + seed))
-        #expect(try run.leaks() == false, "seed \(group * 1000 + seed)")
+        var run = MuteFuzz(seed: UInt64(group * 1_000_000 + seed))
+        #expect(try run.leaks() == false, "seed \(group * 1_000_000 + seed)")
     }
 }
 
