@@ -97,24 +97,35 @@ private final class EngineFuzz {
     }
 
     private func upset() {
-        let mac = rig.mac, kind = Int(upTo(11))
-        log.append("upset \(kind)")
+        if oneIn(2) { upsetDevices() } else { upsetApps() }
+        if oneIn(2) { rig.engine.refresh() }
+    }
+
+    private func upsetDevices() {
+        let mac = rig.mac, kind = Int(upTo(5))
+        log.append("device \(kind)")
         switch kind {
         case 0: mac.inputDevices["mic"] = mac.inputDevices["mic"] == nil ? .init(signal: { _, _ in 0 }) : nil
         case 1: mac.outputDevices[stream] = mac.outputDevices[stream] == nil ? .init(block: 256) : nil
         case 2: mac.outputDevices[desk] = mac.outputDevices[desk] == nil ? .init(drift: 35) : nil
         case 3: mac.freezeInputs()
-        case 4: mac.apps = mac.apps.filter { $0.value.identity.bundleID != "music" }
-        case 5: launch("music")
-        case 6: launch("chat")
-        case 7:
-            mac.captureAllowed = mac.captureAllowed == false ? true : false
-            mac.captureWorks = mac.captureAllowed != false
-        case 8: mac.stopHearing()
-        case 9: rig.engine.reconnect("music")
         default: rig.engine.setBufferFrames(oneIn(2) ? 128 : 1024)
         }
-        if kind < 7, oneIn(2) { rig.engine.refresh() }
+    }
+
+    private func upsetApps() {
+        let mac = rig.mac, kind = Int(upTo(6))
+        log.append("app \(kind)")
+        switch kind {
+        case 0: mac.apps = mac.apps.filter { $0.value.identity.bundleID != "music" }
+        case 1: launch("music")
+        case 2: launch("chat")
+        case 3:
+            mac.captureAllowed = mac.captureAllowed == false
+            mac.captureWorks = mac.captureAllowed != false
+        case 4: mac.stopHearing()
+        default: rig.engine.reconnect("music")
+        }
     }
 
     private func launch(_ name: String) {
