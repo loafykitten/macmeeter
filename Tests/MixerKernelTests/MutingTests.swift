@@ -184,6 +184,74 @@ func interruptionsNeverUncoverAMute(block: Int, rate: Double) {
     }
 }
 
+/// Unmuted before anything has been captured, and then the capture stops for a moment. Nothing but what was said while
+/// muted has ever made a sound.
+@Test(arguments: [0.002, 0.004, 0.02])
+func pauseDuringTheFirstBlocksUncoversNothing(pause: Double) {
+    for step in 0 ..< 12 {
+        let opening = Double(step) * 0.001
+        let simulation = Simulation()
+        let source = SimulatedSource(rate: 48000, block: 512) { time, _ in time < opening ? 0.5 : 0 }
+        let output = SimulatedOutput(rate: 48000, block: 256)
+        let send = output.connect(source, gain: 0)
+        simulation.add(source)
+        simulation.run(min(0.0033, opening))
+        simulation.add(output)
+        simulation.run(max(0, opening - simulation.now))
+        mm_send_set_gain(send, 1)
+        simulation.run(max(0, 0.0107 - simulation.now))
+        simulation.remove(source)
+        simulation.run(pause)
+        simulation.add(source)
+        simulation.run(0.3)
+        #expect(peak(output.left) < 0.001, "opened at \(opening) s")
+    }
+}
+
+/// A callback that is slow to get to its work sees an unmute that came after it began.
+@Test func openingCountsFromWhenItWasSeen() throws {
+    let rate = 48000.0, channel = mm_channel(buffer: 0, offset: 0, stride: 1)
+    let capture = try #require(mm_capture_create(rate, channel, channel))
+    let output = try #require(mm_output_create(rate, channel, channel, true))
+    let send = try #require(mm_send_create(capture, rate))
+    defer {
+        _ = mm_output_set_sends(output, nil, 0)
+        mm_output_free(output)
+        mm_send_free(send)
+        mm_capture_free(capture)
+    }
+    mm_output_set_gain(output, 1)
+    _ = withUnsafePointer(to: send) { mm_output_set_sends(output, $0, 1) }
+    let unmuted = 48000 + 180
+    var loudest: Float = 0
+    for frame in stride(from: 0, to: 96000, by: 64) {
+        var stamp = AudioTimeStamp()
+        stamp.mFlags = [.sampleTimeValid, .hostTimeValid]
+        // Captured in larger blocks, so that some of it is always still on its way.
+        if (frame + 64) % 512 == 0 {
+            let first = frame + 64 - 512
+            stamp.mSampleTime = Double(first)
+            stamp.mHostTime = Simulation.ticks(Double(first) / rate)
+            var samples = (first ..< frame + 64).map { Float($0 < unmuted ? 0.5 : 0) }
+            withBuffers(&samples, channels: 1) {
+                mm_capture_process(capture, $0, &stamp, Simulation.ticks(Double(frame + 64) / rate))
+            }
+        }
+        var samples = [Float](repeating: 0, count: 64)
+        // Each output callback begins on time, but mixes 192 frames later.
+        guard frame >= 128 else { continue }
+        if frame + 64 >= unmuted { mm_send_set_gain(send, 1) }
+        let began = frame + 64 - 192
+        stamp.mSampleTime = Double(began)
+        stamp.mHostTime = Simulation.ticks(Double(began + 64) / rate)
+        withBuffers(&samples, channels: 1) {
+            mm_output_process(output, $0, &stamp, Simulation.ticks(Double(began) / rate))
+        }
+        loudest = max(loudest, peak(samples))
+    }
+    #expect(loudest < 0.001 && mm_send_get_stats(send).running)
+}
+
 @Test(arguments: [64, 256, 1024])
 func fadesAreStillSmooth(block: Int) {
     let simulation = Simulation()

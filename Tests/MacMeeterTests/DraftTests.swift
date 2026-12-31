@@ -188,6 +188,75 @@ private func rename(_ profiles: inout Profiles, channels names: [String]) {
     #expect(mix.possibleReplacement(for: .personal) == two && mix.possibleReplacement(for: .input(one)) == two)
 }
 
+/// Identical interfaces come and go, a half at a time, and the user says yes to everything. The microphone and the
+/// output started out on one of them, so a yes must never leave them on two.
+@Test func randomReconnectingNeverSplitsAnInterface() {
+    let speakers = Device.speakers
+    var random = SystemRandomNumberGenerator()
+    for _ in 0 ..< 2000 {
+        let first = Device(id: "0", name: "Interface")
+        func hardware(_ inputs: [Int], _ outputs: [Int]) -> Hardware {
+            Hardware(inputs: inputs.map { Device(id: "\($0)", name: "Interface") },
+                     outputs: outputs.map { Device(id: "\($0)", name: "Interface") } + [speakers],
+                     channelNames: Dictionary(uniqueKeysWithValues: inputs.map { ("\($0)", ["Mic"]) }))
+        }
+        var mix = Mix(hardware: hardware([0], [0]))
+        mix.addInput(first)
+        var steps: [String] = []
+        for _ in 0 ..< 12 {
+            // One that was gone doesn't come back. Each is new, as on another port.
+            let devices = (1 ... 5).map { _ in Int.random(in: 1 ... 9, using: &random) }
+            let inputs = Set(devices.prefix(Int.random(in: 0 ... 3, using: &random)))
+            let outputs = Bool.random(using: &random) ? inputs : Set(devices.suffix(Int.random(in: 0 ... 3,
+                                                                                               using: &random)))
+            mix.updateHardware(hardware(inputs.shuffled(), outputs.shuffled()))
+            steps.append("in \(inputs) out \(outputs)")
+            let source = mix.sources[0]
+            var questions = [0, 1]
+            questions.shuffle(using: &random)
+            for question in questions where Bool.random(using: &random) {
+                if question == 0, let device = mix.possibleReplacement(for: .personal) {
+                    mix.replaceDevice(of: .personal, with: device)
+                } else if question == 1, let device = mix.possibleReplacement(for: source) {
+                    mix.replaceDevice(of: source, with: device)
+                } else {
+                    continue
+                }
+                steps.append(question == 0 ? "output" : "input")
+                let input = mix.channels[mix.sources[0]]?.device?.id, output = mix.busMix(.personal).device?.id
+                let bothWork = mix.connected(.personal) && inputs.contains { input == "\($0)" }
+                #expect(
+                    input == output || !bothWork,
+                    "\(steps.joined(separator: ", ")): \(input ?? "") \(output ?? "")"
+                )
+            }
+        }
+    }
+}
+
+/// It moved again before the other half had followed.
+@Test func halfThatMovesTwiceIsStillFollowed() {
+    let devices = ["A", "B", "C"].map { Device(id: $0, name: "Interface") }
+    func hardware(_ inputs: [Int], _ outputs: [Int]) -> Hardware {
+        Hardware(inputs: inputs.map { devices[$0] }, outputs: outputs.map { devices[$0] } + [.speakers],
+                 channelNames: ["A": ["Mic"], "B": ["Mic"], "C": ["Mic"]])
+    }
+    var mix = Mix(hardware: hardware([0], [0]))
+    mix.addInput(devices[0])
+    mix.updateHardware(hardware([1], [1]))
+    mix.replaceDevice(of: .personal, with: devices[1])
+    // Only half of each is left. The output can't follow C, because the microphone would be on B.
+    var halves = mix
+    halves.updateHardware(hardware([1], [2]))
+    #expect(halves.possibleReplacement(for: .personal) == nil)
+    mix.updateHardware(hardware([2], [2]))
+    mix.replaceDevice(of: .personal, with: devices[2])
+    #expect(mix.busMix(.personal).device == devices[2])
+    #expect(mix.possibleReplacement(for: .input(devices[0])) == devices[2])
+    mix.replaceDevice(of: .input(devices[0]), with: devices[2])
+    #expect(mix.usableChannels(.input(devices[2])) == .mono(0))
+}
+
 /// Clicks through the real window, because closing a sheet is up to SwiftUI.
 @MainActor
 @Test func switchingProfilesClosesSheetsAndQuestions() async throws {

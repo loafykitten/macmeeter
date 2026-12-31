@@ -140,3 +140,17 @@ private func call(_ microphone: Float?, on channels: InputChannels = .mono(0), w
     #expect(abs(rig.heard(on: stream) - 0.25) < 0.01)
     #expect(rig.live.onQueue { $0.status.refusal } == nil)
 }
+
+@Test func laterPlanTakesTheRefusalBack() {
+    let rig = LiveRig()
+    rig.apply(call(1), thenRun: 1)
+    rig.mac.whileOpeningTap = { [unowned rig] in
+        rig.mac.whileOpeningTap = {}
+        for level: Float in [0, 2, 0.5] {
+            rig.live.apply(call(level, with: ["music"]), endpoints: nil)
+        }
+    }
+    rig.apply(call(1, with: ["music"]), thenRun: 0.1)
+    #expect(rig.live.onQueue { $0.plan } == call(0.5, with: ["music"]))
+    #expect(rig.live.onQueue { $0.status.refusal } == nil)
+}

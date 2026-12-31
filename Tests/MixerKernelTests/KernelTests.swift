@@ -112,10 +112,9 @@ func driftNeverAccumulatesOrDropsOut(ppm: Double) {
     let send = output.connect(source)
     simulation.add(source)
     simulation.add(output)
-    simulation.run(20)
-    let settled = mm_send_get_stats(send).dropouts
-    simulation.run(60)
-    #expect(mm_send_get_stats(send).dropouts == settled)
+    simulation.run(80)
+    // The first one makes room for all the rest.
+    #expect(mm_send_get_stats(send).dropouts <= 1)
 }
 
 @Test func callbacksLongerThanOneMixingBlockAreWhole() {

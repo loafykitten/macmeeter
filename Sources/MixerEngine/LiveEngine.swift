@@ -16,9 +16,12 @@ package final class LiveEngine: @unchecked Sendable {
         package init() {}
     }
 
+    /// What the engine still has to do.
     private struct Request {
-        var plan: RoutePlan?
-        var endpoints: [Endpoint]?
+        /// The newest plan that can be used, or nil to stop.
+        var change: (plan: RoutePlan?, endpoints: [Endpoint]?)?
+        /// A plan that came after that and can't be. The engine only says why.
+        var refused: RoutePlan?
     }
 
     package let meters: MeterHub
@@ -64,14 +67,14 @@ package final class LiveEngine: @unchecked Sendable {
     /// `endpoints` lists every virtual microphone that should exist, whether or not this plan feeds it. Nil leaves the
     /// driver alone.
     package func apply(_ plan: RoutePlan?, endpoints: [Endpoint]?) {
-        if let plan, plan.problem != nil {
-            // It will be refused, so it must not take the place of a good one that is still waiting.
-            queue.async { [self] in perform { $0.apply(plan) } }
-            return
-        }
-        levels.limit(to: plan ?? RoutePlan())
+        let isRefused = plan?.problem != nil
+        if !isRefused { levels.limit(to: plan ?? RoutePlan()) }
         let isIdle = pending.withLock { request in
-            defer { request = Request(plan: plan, endpoints: endpoints) }
+            defer {
+                // One that will be refused must not take the place of a good one that is still waiting.
+                request = isRefused ? Request(change: request?.change, refused: plan)
+                    : Request(change: (plan, endpoints))
+            }
             return request == nil
         }
         guard isIdle else { return }
@@ -81,10 +84,13 @@ package final class LiveEngine: @unchecked Sendable {
                 return request
             }
             guard let request else { return }
-            let endpointsChanged = request.endpoints != self.endpoints
-            self.endpoints = request.endpoints
+            let endpointsChanged = request.change.map { $0.endpoints != self.endpoints } ?? false
+            if let change = request.change { self.endpoints = change.endpoints }
             perform(checkingDriver: endpointsChanged) { engine in
-                if let plan = request.plan { engine.apply(plan) } else { engine.stop() }
+                if let change = request.change {
+                    if let plan = change.plan { engine.apply(plan) } else { engine.stop() }
+                }
+                if let refused = request.refused { engine.apply(refused) }
             }
         }
     }

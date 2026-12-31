@@ -58,6 +58,8 @@ final class SimulatedMac: AudioBackend {
     var soundAt: ((_ name: String, _ time: Double) -> Float)?
 
     private(set) var players: [RoutePlan.Destination: SimulatedOutput] = [:]
+    /// The loudest thing on outputs that have closed since.
+    private(set) var closedPeaks: [RoutePlan.Destination: Float] = [:]
     private(set) var openInputs: Set<String> = []
     private(set) var log: [String] = []
     private var generation = 0
@@ -111,7 +113,9 @@ final class SimulatedMac: AudioBackend {
 
     fileprivate func close(_ destination: RoutePlan.Destination) {
         log.append("close \(destination)")
-        if let player = players.removeValue(forKey: destination) { simulation.remove(player) }
+        guard let player = players.removeValue(forKey: destination) else { return }
+        simulation.remove(player)
+        closedPeaks[destination] = max(closedPeaks[destination] ?? 0, peak(player.left))
     }
 
     func openInput(uid: String, channels: InputChannels, layout: [String]) throws -> CaptureUnit {
@@ -195,6 +199,7 @@ final class SimulatedMac: AudioBackend {
 
     func forget() {
         players.values.forEach { $0.forget() }
+        closedPeaks = [:]
         log = []
     }
 }

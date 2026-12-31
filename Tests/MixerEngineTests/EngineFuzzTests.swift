@@ -150,14 +150,18 @@ private final class EngineFuzz {
             if oneIn(3) { editAnything() }
         }
         change { _ in }
+        // Not everyone starts out unmuted, or waits before touching anything.
+        for _ in 0 ..< Int(upTo(4)) {
+            editAnything()
+        }
         applyPending()
-        rig.run(0.5)
+        if oneIn(2) { rig.run(0.5) }
         for _ in 0 ..< steps {
             if oneIn(3) { upset() } else { editAnything() }
             if oneIn(4) { rig.mac.wait(upTo(0.02)) }
             applyPending()
             rig.run(oneIn(2) ? upTo(0.03) : upTo(0.4))
-            let heard = peak(rig.mac.players[stream]?.left ?? [])
+            let heard = max(peak(rig.mac.players[stream]?.left ?? []), rig.mac.closedPeaks[stream] ?? 0)
             if heard > 0.001 { return "\(heard) after " + log.suffix(6).joined(separator: ", ") }
             rig.mac.forget()
         }

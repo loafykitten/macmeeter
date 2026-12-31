@@ -6,6 +6,9 @@ import Testing
 
 /// Mutes, pauses, restarts, late callbacks and clocks that jump, all at random. The only sound there is was captured
 /// while muted, so anything that comes out has escaped.
+///
+/// A callback is told when it began, but may only get to its work a little later. By then more can have been captured,
+/// and someone can have muted or unmuted.
 @Test(arguments: 0 ..< 8)
 func nothingEscapesAMute(group: Int) throws {
     for seed in 0 ..< 40 * rounds {
@@ -24,6 +27,8 @@ private struct MuteFuzz {
         var due = 0.0, late = 0.0, frame = 0.0
         /// When it next stops or carries on.
         var turn = 0.0
+        /// When the last callback was done. One device's callbacks take turns, so the next begins after that.
+        var done = 0.0
 
         func next(after last: Double) -> Double {
             isRunning ? max(last, due + late) : .infinity
@@ -44,7 +49,8 @@ private struct MuteFuzz {
 
     private mutating func device() -> Device {
         let rate = [16000.0, 44100, 48000, 96000, 192_000][Int(upTo(5))] * (1 + upTo(4e-4) - 2e-4)
-        return Device(rate: rate, block: [32, 64, 128, 256, 512, 1024, 3072][Int(upTo(7))], turn: 0.3 + upTo(0.5))
+        return Device(rate: rate, block: [32, 64, 128, 256, 512, 1024, 3072][Int(upTo(7))],
+                      due: upTo(0.02), turn: upTo(1) < 0.5 ? upTo(0.05) : 0.3 + upTo(0.5))
     }
 
     private func wasMuted(at time: Double) -> Bool {
@@ -74,13 +80,15 @@ private struct MuteFuzz {
 
     mutating func leaks() throws -> Bool {
         var input = device(), output = device()
-        let jitter = upTo(1) < 0.5 ? 0 : upTo(0.004)
+        let jitter = upTo(1) < 0.5 ? 0 : upTo(0.004), delay = upTo(1) < 0.5 ? 0 : upTo(0.005)
+        let startsMuted = upTo(1) < 0.5
         let channels = (mm_channel(buffer: 0, offset: 0, stride: 2), mm_channel(buffer: 0, offset: 1, stride: 2))
         let capture = try #require(mm_capture_create(input.rate.rounded(), channels.0, channels.1))
         let mixer = try #require(mm_output_create(output.rate.rounded(), channels.0, channels.1, false))
         let send = try #require(mm_send_create(capture, output.rate.rounded()))
         mm_output_set_gain(mixer, 1)
-        mm_send_set_gain(send, 0.8)
+        mm_send_set_gain(send, startsMuted ? 0 : 0.8)
+        mutedSince = startsMuted ? -1 : nil
         _ = withUnsafePointer(to: send) { mm_output_set_sends(mixer, $0, 1) }
         defer {
             _ = mm_output_set_sends(mixer, nil, 0)
@@ -88,7 +96,7 @@ private struct MuteFuzz {
             mm_send_free(send)
             mm_capture_free(capture)
         }
-        var change = 0.2 + upTo(0.2), now = 0.0
+        var change = startsMuted ? upTo(0.05) : 0.2 + upTo(0.2), now = 0.0
         while true {
             let callbacks = (input.next(after: now), output.next(after: now))
             let time = max(now, min(callbacks.0, callbacks.1, change, input.turn, output.turn))
@@ -109,16 +117,25 @@ private struct MuteFuzz {
                     wasMuted(at: began + Double(index / 2) / input.rate) ? 0.5 : 0
                 }
                 var stamp = stamp(input, at: began)
-                withBuffers(&samples, channels: 2) { mm_capture_process(capture, $0, &stamp, Simulation.ticks(time)) }
+                let start = begin(&input, at: time, delay)
+                withBuffers(&samples, channels: 2) { mm_capture_process(capture, $0, &stamp, start) }
                 advance(&input, jitter)
             } else {
                 var samples = [Float](repeating: 0, count: output.block * 2)
                 var stamp = stamp(output, at: output.due + Double(output.block) / output.rate)
-                withBuffers(&samples, channels: 2) { mm_output_process(mixer, $0, &stamp, Simulation.ticks(time)) }
+                let start = begin(&output, at: time, delay)
+                withBuffers(&samples, channels: 2) { mm_output_process(mixer, $0, &stamp, start) }
                 if peak(samples) > 0.001 { return true }
                 advance(&output, jitter)
             }
         }
+    }
+
+    /// When the callback that does its work now began, which can be up to `delay` ago.
+    private mutating func begin(_ device: inout Device, at time: Double, _ delay: Double) -> UInt64 {
+        let began = max(device.done + 1e-7, time - upTo(delay))
+        device.done = time
+        return Simulation.ticks(began)
     }
 
     private mutating func advance(_ device: inout Device, _ jitter: Double) {

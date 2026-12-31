@@ -31,9 +31,11 @@ struct mm_send {
     uint64_t starved_at;
     uint64_t waiting_after;  // frames the capture had written when this send last stopped
     uint64_t played;         // everything before this has been played or passed over, and must not come back
-    // Nothing captured before this frame or this time may be heard, because the send was off or muted then.
-    uint64_t opened_at;
+    // Nothing captured before this moment may be heard, because the send was off or muted then. The capture says which
+    // frame that is.
     uint64_t opened_time;
+    uint64_t opened_at;
+    bool marked;
     uint32_t mutes_seen;
     // While it fades out: the first frame that may have been captured after it was muted.
     uint64_t muted_from;
@@ -46,6 +48,8 @@ struct mm_send {
     float gain;
     float fade;
     bool open;               // on, and not silenced
+    bool opening;            // turned up, but not open yet
+    uint64_t turned_up;      // when the callback that saw it began
     bool waiting;            // for the capture to write something more
     bool running;
     mm_clock clock;
@@ -220,6 +224,7 @@ static void stop_running(mm_send *send, uint64_t now, uint64_t written, bool ran
 
 void mm_send_restart(mm_send *send) {
     send->open = false;
+    send->opening = false;
     send->closing = false;
     send->running = false;
     // It is silent from here on, so there is nothing to fade out.
@@ -229,22 +234,25 @@ void mm_send_restart(mm_send *send) {
     atomic_store_explicit(&send->reported_running, false, memory_order_relaxed);
 }
 
-/// Begin with what is being captured at this moment. What came before was meant to stay unheard, and that includes what
-/// is still on its way here.
-static void open_send(mm_send *send, bool has_clock, uint64_t now, uint64_t written) {
-    const mm_clock *clock = &send->clock;
-    send->opened_at = written;
-    send->opened_time = now;
-    if (has_clock) {
-        // Count what is on its way too. If the source has stopped, its clock runs on without it, so don't wait for
-        // more than can be.
-        double current = (double)clock->position + (double)(int64_t)(now - clock->host_time) / clock->ticks_per_frame;
-        double most = 2 * clock->block + fmax(0, clock->lateness);
-        send->opened_at += (uint64_t)ceil(fmin(fmax(0, current - (double)written), most));
+/// Open a send that has been turned up, and begin with what is captured from this moment on. What came before was meant
+/// to stay unheard, and that includes what is still on its way here.
+///
+/// The moment has to come after it was turned up, but a callback that was held up can see that before it seems to have
+/// happened. So wait for the next one. Returns whether it is open.
+static bool open_send(mm_send *send, uint64_t now, uint32_t mutes) {
+    if (!send->opening || mutes != send->mutes_seen) {
+        send->opening = true;
+        send->mutes_seen = mutes;
+        send->turned_up = now;
+        return false;
     }
+    if (now == send->turned_up) return false;
+    send->opening = false;
     send->open = true;
-    send->waiting = true;
-    send->waiting_after = written;
+    send->marked = false;
+    send->opened_time = now;
+    mm_capture_mark(send->capture, now);
+    return true;
 }
 
 /// Finish a callback. A send that has faded out closes at once. What is captured from here on counts as muted, even if
@@ -279,10 +287,7 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
     double oldest = (double)written - MM_HISTORY + MM_HISTORY / 4 + MM_MAX_TAPS;
     // Wait until the whole filter window lies in audio from since the source last started.
     double fresh = (double)atomic_load_explicit(&send->capture->fresh_from, memory_order_relaxed);
-    double opened = (double)clock->position +
-        (double)(int64_t)(send->opened_time - clock->host_time) / clock->ticks_per_frame;
-    opened = fmax(opened, (double)send->opened_at);
-    if (start < fmax(fresh, opened) + send->filter->taps || start < oldest || start < (double)send->played) return false;
+    if (start < fmax(fresh, (double)send->opened_at) + send->filter->taps || start < oldest || start < (double)send->played) return false;
     send->position = (uint64_t)start;
     send->fraction = start - (double)send->position;
     send->correction = 0;
@@ -319,11 +324,9 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     mm_capture *capture = send->capture;
     bool has_clock = mm_capture_clock(capture, &send->clock) || send->clock.ticks_per_frame > 0;
     float step = (float)(1 / (RAMP_SECONDS * send->output_rate));
-    if (!send->open) {
-        open_send(send, has_clock, now, written);
-        send->mutes_seen = mutes;
-    }
-    if (!has_clock) {
+    if (!send->open && !open_send(send, now, mutes)) return;
+    if (!send->marked) send->marked = mm_capture_marked(capture, send->opened_time, &send->opened_at);
+    if (!has_clock || !send->marked) {
         send->gain = approach(send->gain, target, step * frames);
         finish(send, target, mutes);
         return;

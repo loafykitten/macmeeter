@@ -115,6 +115,31 @@ static const float *locate(const AudioBufferList *list, mm_channel channel, uint
     return (const float *)buffer->mData + channel.offset;
 }
 
+void mm_capture_mark(mm_capture *capture, uint64_t time) {
+    uint64_t wanted = atomic_load_explicit(&capture->mark_wanted, memory_order_relaxed);
+    while (wanted < time && !atomic_compare_exchange_weak(&capture->mark_wanted, &wanted, time)) {}
+}
+
+bool mm_capture_marked(const mm_capture *capture, uint64_t time, uint64_t *position) {
+    if (atomic_load_explicit(&capture->mark_time, memory_order_acquire) < time) return false;
+    // This may already be the answer to a later question. It is further on then, which is on the safe side.
+    *position = atomic_load_explicit(&capture->mark_position, memory_order_relaxed);
+    return true;
+}
+
+/// Answer if this block, which begins at `position`, goes on after the moment in question. Every block before it was
+/// delivered before anyone asked, or ended too early.
+static void answer_mark(mm_capture *capture, uint64_t position, uint64_t host_time, double ticks_per_frame,
+                        uint32_t frames) {
+    uint64_t wanted = atomic_load(&capture->mark_wanted);
+    if (wanted == atomic_load_explicit(&capture->mark_time, memory_order_relaxed)) return;
+    double before = ceil((double)(int64_t)(wanted - host_time) / ticks_per_frame);
+    if (before >= frames) return;
+    if (before > 0) position += (uint64_t)before;
+    atomic_store_explicit(&capture->mark_position, position, memory_order_relaxed);
+    atomic_store_explicit(&capture->mark_time, wanted, memory_order_release);
+}
+
 void mm_capture_process(mm_capture *capture, const AudioBufferList *input, const AudioTimeStamp *time, uint64_t now) {
     mm_count(&capture->callbacks, 1);
     if (atomic_load(&capture->holds) > 0) return;
@@ -159,6 +184,7 @@ void mm_capture_process(mm_capture *capture, const AudioBufferList *input, const
     uint64_t host_time = (time->mFlags & kAudioTimeStampHostTimeValid)
         ? time->mHostTime
         : now - (uint64_t)(frames * ticks_per_frame);
+    answer_mark(capture, written, host_time, ticks_per_frame, frames);
     double lateness = ((double)(int64_t)(now - host_time)) / ticks_per_frame - frames;
     // Forget an unusually late callback over a few seconds.
     double remembered = capture->lateness * 0.999;

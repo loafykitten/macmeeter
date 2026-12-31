@@ -14,6 +14,7 @@ The order changed. The plan began with a live two-app test, but the Mac's audio 
 - **Nothing on an audio thread allocates, locks, logs or waits.** That code is all in [MixerKernel](../Sources/MixerKernel) and the driver's IO functions.
 - **A profile switch closes every sheet and question.** The menu bar can switch while one is open, and its answer mustn't land in the other profile. A sheet's logic is in [Draft.swift](../Sources/MacMeeter/Draft.swift), which looks again before it saves.
 - **Never choose for the user when a guess could open the wrong microphone.** Moved devices and duplicate apps wait for a decision.
+- **Nothing is heard where it isn't sent, not even for a moment.** Two fuzz tests check that, one on the audio code and one on the whole engine. Run them for longer after changing either: see [EngineFuzzTests.swift](../Tests/MixerEngineTests/EngineFuzzTests.swift).
 - **Nothing depends on particular hardware.** Clock, channels and formats come from what each device reports.
 
 ## Scope of the first release

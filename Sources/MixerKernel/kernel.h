@@ -43,6 +43,12 @@ struct mm_capture {
     _Atomic double clock_block;
     _Atomic double clock_lateness;
 
+    // A send asks for the first frame captured after some moment, and the writer answers. The latest question wins,
+    // and its answer does for all the earlier ones.
+    _Alignas(128) _Atomic uint64_t mark_wanted;
+    _Atomic uint64_t mark_time;
+    _Atomic uint64_t mark_position;
+
     // Writer only.
     _Alignas(128) double next_sample_time;
     uint64_t last_callback;
@@ -60,6 +66,12 @@ bool mm_capture_clock(const mm_capture *capture, mm_clock *clock);
 
 /// Copy `count` frames of history from `first`. False if any had been replaced by the time the copy was done.
 bool mm_capture_copy(const mm_capture *capture, uint64_t first, float *left, float *right, uint32_t count);
+
+/// Ask for the first frame captured after `time`. The answer comes with the block that holds it, whatever the capture's
+/// clock does until then.
+void mm_capture_mark(mm_capture *capture, uint64_t time);
+/// Whether the answer is there. It can be for a later moment, if another send has asked since.
+bool mm_capture_marked(const mm_capture *capture, uint64_t time, uint64_t *position);
 
 // MARK: Filter
 
