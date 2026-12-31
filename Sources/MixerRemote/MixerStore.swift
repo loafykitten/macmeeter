@@ -102,6 +102,11 @@ public final class MixerStore {
 
     // MARK: Changing
 
+    /// Whether the Mac still has to answer something.
+    var isWaiting: Bool {
+        !pending.isEmpty
+    }
+
     public func perform(_ command: RemoteCommand) {
         // The one the user is looking at, which isn't always the newest.
         guard let profile = mix?.profile else { return }

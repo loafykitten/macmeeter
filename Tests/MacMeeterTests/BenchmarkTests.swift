@@ -92,7 +92,7 @@ struct InterfaceBenchmarks {
     }
 }
 
-private func report(_ name: String, _ times: [Double], _ unit: String) {
+func report(_ name: String, _ times: [Double], _ unit: String) {
     let sorted = times.sorted()
     func at(_ fraction: Double) -> Double {
         sorted[min(sorted.count - 1, Int(Double(sorted.count) * fraction))]
@@ -101,7 +101,7 @@ private func report(_ name: String, _ times: [Double], _ unit: String) {
         + "p95 \(at(0.95).formatted(.number.precision(.fractionLength(3)))) \(unit), n \(times.count)")
 }
 
-private extension Duration {
+extension Duration {
     var milliseconds: Double {
         Double(components.seconds) * 1000 + Double(components.attoseconds) / 1e15
     }
@@ -116,7 +116,7 @@ private final class SilentEngine: EngineControl {
 }
 
 @MainActor
-private struct BenchmarkRig {
+struct BenchmarkRig {
     let suite = "MacMeeterTests." + UUID().uuidString
     let window: NSWindow
     let model: MixerModel
