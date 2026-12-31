@@ -148,9 +148,12 @@ private func call(_ microphone: Float?, on channels: InputChannels = .mono(0), w
     live.apply(call(1), endpoints: nil)
     live.onQueue { _ in
         mac.wait(1)
-        mac.onChange()
+        // Everything open on the device hears of it.
+        (0 ..< 5).forEach { _ in mac.onChange() }
     }
     #expect(live.onQueue { _ in changes } == 1)
+    live.onQueue { _ in mac.onChange() }
+    #expect(live.onQueue { _ in changes } == 2)
 }
 
 @Test func laterPlanTakesTheRefusalBack() {

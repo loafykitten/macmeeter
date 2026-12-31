@@ -30,7 +30,8 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 ## Rules that keep it safe
 
 - **Each app is heard before it is muted.** macOS delivers silence, not an error, when capture is denied or a tap doesn't work. So an app's taps only listen at first, and it plays as usual. Once it has been heard, it is muted and its sends open. It stays trusted through relaunches, new helpers and audio server restarts.
-- **A tap that is no use lets its app go.** If its device changed and no other opens, it is closed, because it would go on muting the app. If it stopped without a word, the app has to be heard again before it is muted, as if it were new.
+- **A tap that is no use lets its app go.** If its device changed and no other opens, it is closed, because it would go on muting the app. If it stopped without a word, whatever it covered has to be heard again before it is muted, as if it were new. The rest of the app stays as it is.
+- **What keeps failing is given a rest.** A device or tap that opens but soon stops again is tried less and less often, up to every 30 seconds.
 - **Losing permission lets every app go at once**, whether or not another tap can be opened. macOS has no public way to ask. Nothing heard before counts as proof afterwards. If the private one stops working, a lost permission looks like a pause. **Reconnect** in a quiet app's menu lets that one app play as usual until it is heard again.
 - **Apps are muted only while MacMeeter reads them** (`mutedWhenTapped`). A crash or force quit gives them their sound back.
 - **Nothing is rerouted.** If an output goes away, its mix is silent until it returns. It is never sent to another speaker.

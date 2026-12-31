@@ -45,6 +45,8 @@ package final class LiveEngine: @unchecked Sendable {
     private var watches: [PropertyWatch] = []
     private var serverRestarts = 0
     private var deviceChanges = 0
+    private var isChangePending = false
+    private var otherDevices: Set<AudioObjectID> = []
     private let pending = Mutex<Request?>(nil)
 
     private let levels: RouteLevels
@@ -59,10 +61,7 @@ package final class LiveEngine: @unchecked Sendable {
         levels = engine.levels
         self.onReport = onReport
         queue.async { [self] in
-            backend.onChange = { [weak self] in
-                self?.deviceChanges += 1
-                self?.perform { $0.refresh() }
-            }
+            backend.onChange = { [weak self] in self?.openDeviceChanged() }
             startWatching()
             perform(checkingDriver: true) { _ in }
         }
@@ -205,12 +204,31 @@ package final class LiveEngine: @unchecked Sendable {
 
     // MARK: Watching Core Audio
 
+    /// Everything open on one device hears of a change to it. Look once for all of them.
+    private func openDeviceChanged() {
+        guard !isChangePending else { return }
+        isChangePending = true
+        queue.async { [self] in
+            isChangePending = false
+            deviceChanges += 1
+            perform { $0.deviceChanged() }
+        }
+    }
+
     /// Listeners and process settings don't survive the audio server restarting, so this runs again when it does.
     private func startWatching() {
         watches = []
         // Open devices normally keep a Mac awake. MacMeeter's are open all day, so leave that to the apps it mixes.
         try? AudioHardwareSystem.shared.setAllowsSleeping(true)
-        watch(kAudioHardwarePropertyDevices) { $0.perform(checkingDriver: true) { $0.refresh() } }
+        otherDevices = CoreAudioBackend.otherDevices()
+        watch(kAudioHardwarePropertyDevices) { engine in
+            // Every tap comes with a device of its own. Taking that for news would try whatever failed again at once,
+            // for ever.
+            let devices = CoreAudioBackend.otherDevices()
+            guard devices != engine.otherDevices else { return }
+            engine.otherDevices = devices
+            engine.perform(checkingDriver: true) { $0.refresh() }
+        }
         watch(kAudioHardwarePropertyProcessObjectList) { $0.perform { $0.refresh() } }
         watch(kAudioHardwarePropertyServiceRestarted) { engine in
             engine.serverRestarts += 1

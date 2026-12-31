@@ -67,12 +67,22 @@ package final class MixerEngine {
         reconcile()
     }
 
+    /// Something that is open has changed. Whatever failed before that stays on its own schedule, or a device that
+    /// keeps
+    /// stopping would be opened again and again.
+    package func deviceChanged() {
+        reconcile()
+    }
+
     /// Give everything that had been given up on another chance, as when the Mac wakes. Apps that have been heard stay
     /// muted, so nothing starts playing where it shouldn't.
     package func retry() {
         for history in sources.values.flatMap(\.captures).map(\.history) {
             history.rebuilds = 0
             history.rebuiltAt = -.infinity
+        }
+        for runtime in sources.values {
+            runtime.stallRetry.tryNow()
         }
         refresh()
     }
@@ -83,6 +93,8 @@ package final class MixerEngine {
         guard let runtime = sources[source], runtime.isApp else { return }
         proven.remove(source)
         runtime.retry.reset()
+        runtime.stallRetry.reset()
+        runtime.stalled = []
         close(runtime.captures, of: runtime)
         reconcile()
     }
@@ -290,11 +302,13 @@ private extension MixerEngine {
         for (destination, runtime) in closingOutputs {
             runtime.unit?.close()
             runtime.unit = nil
-            if !useful.contains(destination) { outputs[destination] = nil }
+            if useful.contains(destination) { runtime.retry.stopped(at: now) } else { outputs[destination] = nil }
         }
         for (id, runtime) in sources {
             runtime.captures = runtime.captures.filter { capture in
                 guard closing.contains(ObjectIdentifier(capture)) else { return true }
+                let hasStopped = !capture.unit.isHealthy || now - capture.advancedAt > 3
+                if !runtime.isApp, hasStopped { runtime.retry.stopped(at: now) }
                 capture.unit.close()
                 return false
             }
@@ -325,10 +339,11 @@ private extension MixerEngine {
                 runtime.opened = outputsOpened
                 outputsOpened += 1
                 runtime.callbacks = 0
-                runtime.advancedAt = now
-                runtime.retry.reset()
+                // Opening it, or something before it, can have taken a while. That mustn't count against it.
+                runtime.advancedAt = backend.now
+                runtime.retry.opened(at: backend.now)
             } catch {
-                runtime.retry.failed(error, at: now)
+                runtime.retry.failed(error, at: backend.now)
             }
         }
     }

@@ -238,6 +238,7 @@ final class MixerModel {
     func receive(_ new: LiveEngine.Report) {
         let serverRestarted = new.serverRestarts != (report?.serverRestarts ?? 0)
         let deviceChanged = new.deviceChanges != (report?.deviceChanges ?? 0)
+        let inputFailed = !failedInputs(new).isSubset(of: report.map(failedInputs) ?? [])
         report = new
         showReport()
         if serverRestarted {
@@ -245,7 +246,14 @@ final class MixerModel {
             if hardwareTask != nil { watchHardware() }
         }
         // It may have moved its channels, which nothing else announces.
-        if serverRestarted || deviceChanged { refreshDevices() }
+        if serverRestarted || deviceChanged || inputFailed { refreshDevices() }
+    }
+
+    private func failedInputs(_ report: LiveEngine.Report) -> Set<Source> {
+        Set(stored.mix.sources.filter { source in
+            guard source.isInput, case .failed = report.status.sources[source.rawValue] else { return false }
+            return true
+        })
     }
 
     private func showReport() {

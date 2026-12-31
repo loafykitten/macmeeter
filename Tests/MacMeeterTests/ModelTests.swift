@@ -171,6 +171,13 @@ private struct Rig {
     model.receive(report)
     #expect(model.profiles.mix.unavailableReason(source) == "Choose a channel")
     #expect(Draft(.input(source), of: model.profiles).channelNames.count == 4)
+    // It wasn't open when it changed back, so nobody noticed until it was sent somewhere again.
+    model.profiles.mix.setInputChannels(.mono(2), of: source)
+    #expect(model.profiles.mix.usableChannels(source) == .mono(2))
+    hardware.channelNames[Device.line.id] = ["Mic 1", "Mic 2"]
+    report.status.sources[source.rawValue] = .failed("Its channels have changed.")
+    model.receive(report)
+    #expect(model.profiles.mix.unavailableReason(source) == "Choose a channel")
 }
 
 /// An app that was just added can wait for a permission prompt, and it plays as usual until someone answers.

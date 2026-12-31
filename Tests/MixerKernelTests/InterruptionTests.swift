@@ -193,6 +193,54 @@ func oneVeryLateCallbackDoesNotSilenceWhatOpensNext(rate: Double, late: Double) 
     #expect(try #require(heardAt) < 0.45)
 }
 
+/// Some inputs deliver everything well after it was recorded, and one block can come late on any of them.
+@Test(arguments: [(0.0, 0.105), (0, 0.128), (0, 0.17), (0, 0.6), (0.05, 0.05), (0.13, 0.13), (0.17, 0.17), (0.3, 0.3)],
+      [128, 512])
+func lateInputsStartOnceAndStay(late: (always: Double, once: Double), block: Int) throws {
+    let rate = 48000.0
+    for lateBlock in [40, 41, 42, 44, 48] {
+        let channel = mm_channel(buffer: 0, offset: 0, stride: 1)
+        let capture = try #require(mm_capture_create(rate, channel, channel))
+        let output = try #require(mm_output_create(rate, channel, channel, true))
+        let send = try #require(mm_send_create(capture, rate))
+        defer {
+            _ = mm_output_set_sends(output, nil, 0)
+            mm_output_free(output)
+            mm_send_free(send)
+            mm_capture_free(capture)
+        }
+        mm_output_set_gain(output, 1)
+        _ = withUnsafePointer(to: send) { mm_output_set_sends(output, $0, 1) }
+        var delivered = 0, loudest: Float = 0
+        for step in 0 ..< Int(4 * rate) / block {
+            let now = Double((step + 1) * block) / rate
+            if step == 40 { mm_send_set_gain(send, 1) }
+            var stamp = AudioTimeStamp()
+            stamp.mFlags = [.sampleTimeValid, .hostTimeValid]
+            // Blocks arrive in order, so one that is late holds up those behind it.
+            while true {
+                let ready = Double((delivered + 1) * block) / rate + (delivered == lateBlock ? late.once : late.always)
+                guard ready <= now + 1e-9 else { break }
+                stamp.mSampleTime = Double(delivered * block)
+                stamp.mHostTime = Simulation.ticks(Double(delivered * block) / rate)
+                var samples = [Float](repeating: 0.5, count: block)
+                withBuffers(&samples, channels: 1) { mm_capture_process(capture, $0, &stamp, Simulation.ticks(now)) }
+                delivered += 1
+            }
+            stamp.mSampleTime = Double(step * block)
+            stamp.mHostTime = Simulation.ticks(now + Double(block) / rate)
+            var samples = [Float](repeating: 0, count: block)
+            withBuffers(&samples, channels: 1) { mm_output_process(output, $0, &stamp, Simulation.ticks(now)) }
+            loudest = max(loudest, peak(samples))
+        }
+        let stats = mm_send_get_stats(send)
+        #expect(loudest > 0.49 && stats.running, "block \(lateBlock)")
+        // One block that keeps everyone waiting can be heard to drop out, but only that once.
+        #expect(stats.starts <= (late.once > late.always ? 2 : 1), "\(stats.starts) starts, block \(lateBlock)")
+        #expect(stats.delay < late.always + 0.06 + Double(block) * 4 / rate, "\(stats.delay) s, block \(lateBlock)")
+    }
+}
+
 /// Run with `--sanitize=thread`. Frames say where they belong, so a read that mixes old and new gives itself away.
 @Test func readersNeverSeeHistoryChange() async throws {
     let capture = try #require(mm_capture_create(48000, mm_channel(buffer: 0, offset: 0, stride: 2),

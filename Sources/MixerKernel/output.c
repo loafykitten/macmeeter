@@ -122,6 +122,8 @@ mm_output *mm_output_create(double sample_rate, mm_channel left, mm_channel righ
     if (!(sample_rate >= 1000 && sample_rate <= 1000000) || left.stride == 0 || right.stride == 0) return NULL;
     mm_output *output = NULL;
     if (posix_memalign((void **)&output, 128, sizeof *output) != 0) return NULL;
+    // It is worked out once. Do that here, and not on the audio thread.
+    (void)mm_host_ticks_per_second();
     memset(output, 0, sizeof *output);
     output->rate = sample_rate;
     output->left = left;

@@ -39,7 +39,7 @@ func appPlaysAsUsualWhileItsDeadTapCannotBeReplaced(how: String) {
         #expect(rig.mac.playsDirectly(10))
     }
     rig.mac.newTapsAreFrozen = false
-    rig.run(10)
+    rig.run(40)
     #expect(!rig.mac.playsDirectly(10) && rig.hears(desk, 1000, at: 0.5))
 }
 
@@ -85,4 +85,88 @@ func appPlaysAsUsualWhileItsDeadTapCannotBeReplaced(how: String) {
         let heard = Double(player.left.count { $0 > 0.1 }) / player.nominalRate
         #expect(heard > 0.05, "\(destination) heard \(heard) s of 0.08")
     }
+}
+
+/// As when someone takes a while to answer the permission prompt. News of the new device arrives before its first
+/// callback does.
+@Test func tapThatTookLongToOpenIsKept() {
+    let rig = Rig()
+    rig.mac.whileOpeningTap = { [unowned mac = rig.mac] in mac.wait(5) }
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.engine.refresh()
+    #expect(rig.engine.status.sources["music"] == .waiting)
+    rig.mac.whileOpeningTap = {}
+    #expect(rig.mac.log.count { $0.hasPrefix("tap") } == 1)
+    rig.run(1)
+    #expect(rig.engine.status.sources["music"] == .running && !rig.mac.playsDirectly(10))
+}
+
+/// A slow one must not make the devices opened after it look as if they had stopped.
+@Test func slowTapDoesNotCondemnWhatOpensAfterIt() {
+    let rig = Rig()
+    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")],
+                               outputs: [output(desk, ["music": 1, "chat": 1, "mic": 1].filter { $0.key != "mic" })]))
+    rig.run(3)
+    rig.mac.apps[21] = .init("chat", signal: tone(900, 0.1))
+    rig.mac.apps[11] = .init("music", signal: tone(700, 0.1))
+    rig.mac.whileOpeningTap = { [unowned mac = rig.mac] in mac.wait(4) }
+    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat"), input("mic")],
+                               outputs: [output(desk, ["music": 1, "chat": 1]), output(stream, ["mic": 1])]))
+    rig.mac.whileOpeningTap = {}
+    rig.mac.forget()
+    for _ in 0 ..< 5 {
+        rig.engine.refresh()
+    }
+    #expect(rig.mac.log.isEmpty, "\(rig.mac.log)")
+    #expect([10, 11, 20, 21].allSatisfy { !rig.mac.playsDirectly($0) })
+}
+
+/// Its other tap works, and stays. This helper has to be heard by itself before it is muted again.
+@Test func helperWhoseTapsNeverWorkPlaysAsUsual() {
+    let rig = Rig()
+    rig.engine.apply(RoutePlan(sources: [app("music")], outputs: [output(desk, ["music": 1])]))
+    rig.run(3)
+    rig.mac.newTapsAreFrozen = true
+    rig.mac.apps[11] = .init("music", signal: tone(700, 0.1))
+    rig.run(5)
+    rig.mac.forget()
+    for _ in 0 ..< 120 {
+        rig.run(0.5)
+        #expect(rig.mac.playsDirectly(11) && !rig.mac.playsDirectly(10))
+        guard case .partial = rig.engine.status.sources["music"] else {
+            Issue.record("Part of it is outside the mix.")
+            return
+        }
+    }
+    #expect(rig.hears(desk, 1000, at: 0.5))
+    // It doesn't keep trying every few seconds either.
+    #expect(rig.mac.log.count { $0.hasPrefix("tap") } < 8)
+    rig.mac.newTapsAreFrozen = false
+    rig.run(40)
+    #expect(!rig.mac.playsDirectly(11) && rig.hears(desk, 700, at: 0.1))
+    #expect(rig.engine.status.sources["music"] == .running)
+}
+
+/// It opens every time, and fails at once.
+@Test(arguments: ["output", "input", "tap"])
+func deviceThatKeepsStoppingIsGivenARest(kind: String) {
+    let rig = Rig()
+    let plan = RoutePlan(sources: [app("music"), input("mic")],
+                         outputs: [output(desk, ["music": 1]), output(stream, ["mic": 1])])
+    rig.engine.apply(plan)
+    rig.run(20)
+    rig.mac.forget()
+    for _ in 0 ..< 300 {
+        switch kind {
+        case "output": rig.mac.breakOutput(stream)
+        case "input": rig.mac.breakInputs()
+        default: rig.mac.breakTaps()
+        }
+        rig.engine.deviceChanged()
+        rig.run(0.1)
+    }
+    let opened = rig.mac.log.count { kind == "tap" ? $0.hasPrefix("tap") : $0.hasPrefix("open") }
+    #expect((3 ... 14).contains(opened), "opened \(opened) times in 30 s")
+    rig.run(60)
+    #expect(rig.hears(desk, 1000, at: 0.5) && rig.hears(stream, 400, at: 0.5))
 }

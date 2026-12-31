@@ -66,6 +66,12 @@ final class SimulatedMac: AudioBackend {
     private(set) var log: [String] = []
     private var generation = 0
     private var inputSources: [SimulatedSource] = []
+    private struct WeakUnit<Unit: AnyObject> {
+        weak var unit: Unit?
+    }
+
+    private var inputUnits: [WeakUnit<SimulatedCaptureUnit>] = []
+    private var outputUnits: [RoutePlan.Destination: WeakUnit<SimulatedOutputUnit>] = [:]
     fileprivate var taps: [ObjectIdentifier: Tap] = [:]
     fileprivate struct Tap {
         let unit: SimulatedCaptureUnit
@@ -115,6 +121,7 @@ final class SimulatedMac: AudioBackend {
         let player = SimulatedOutput(playing: unit.mixer, drift: device.drift, block: device.block)
         players[destination] = player
         simulation.add(player)
+        outputUnits[destination] = WeakUnit(unit: unit)
         return unit
     }
 
@@ -147,7 +154,9 @@ final class SimulatedMac: AudioBackend {
         feeding = source
         simulation.add(source)
         inputSources.append(source)
-        return SimulatedCaptureUnit(mac: self, source: source, input: uid)
+        let unit = SimulatedCaptureUnit(mac: self, source: source, input: uid)
+        inputUnits.append(WeakUnit(unit: unit))
+        return unit
     }
 
     func openTap(on processes: Set<AudioObjectID>, muting: Bool) throws -> CaptureUnit {
@@ -208,6 +217,14 @@ final class SimulatedMac: AudioBackend {
         onChange()
     }
 
+    func breakInputs() {
+        inputUnits.compactMap(\.unit).forEach { $0.isBroken = true }
+    }
+
+    func breakOutput(_ destination: RoutePlan.Destination) {
+        outputUnits[destination]?.unit?.isBroken = true
+    }
+
     /// The taps stop calling back without a word.
     func freezeTaps() {
         taps.values.forEach { simulation.remove($0.unit.source) }
@@ -228,11 +245,16 @@ final class SimulatedMac: AudioBackend {
 private final class SimulatedOutputUnit: OutputUnit {
     private let mac: SimulatedMac
     private let destination: RoutePlan.Destination
+    var isBroken = false
 
     init(mac: SimulatedMac, destination: RoutePlan.Destination, mixer: OpaquePointer) {
         self.mac = mac
         self.destination = destination
         super.init(mixer: mixer)
+    }
+
+    override var isHealthy: Bool {
+        !isBroken
     }
 
     override func setBufferFrames(_ frames: Int) {

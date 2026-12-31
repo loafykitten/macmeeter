@@ -51,49 +51,59 @@ extension MixerEngine {
         }
 
         letGoOfStalled(runtime, now: now)
-        if runtime.captures.contains(where: { $0.heardAt != nil }) { proven.insert(runtime.id) }
-        captureAll(processes, of: runtime, muting: proven.contains(runtime.id), now: now)
+        let heard = runtime.captures.filter { $0.heardAt != nil }
+        if !heard.isEmpty { proven.insert(runtime.id) }
+        // Of the stalled ones, only those still there that haven't been heard since.
+        runtime.stalled = heard
+            .reduce(runtime.stalled.intersection(processes.map(\.id))) { $0.subtracting($1.processes) }
+        if runtime.stalled.isEmpty { runtime.stallRetry.reset() }
+        captureAll(Set(processes.map(\.id)), of: runtime, now: now)
         runtime.state = appState(of: runtime, now: now)
     }
 
     /// Bring an app's taps up to date: replace the ones that are stuck or mute when they shouldn't, or the other way
     /// around, and open one for any processes that have none.
-    private func captureAll(_ processes: [AudioProcess], of runtime: SourceRuntime, muting: Bool, now: Double) {
-        let ids = Set(processes.map(\.id))
+    private func captureAll(_ processes: Set<AudioObjectID>, of runtime: SourceRuntime, now: Double) {
+        let isProven = proven.contains(runtime.id)
+        if runtime.captures.contains(where: { !$0.unit.isHealthy }) { runtime.retry.stopped(at: now) }
         var isComplete = true
         for old in runtime.captures {
             let isDead = !old.unit.isHealthy
             let isStuck = isDead || needsReplacing(old, now: now)
+            let muting = isProven && old.processes.isDisjoint(with: runtime.stalled)
             guard isStuck || old.isLive != muting else { continue }
             isComplete = false
             if runtime.retry.isDue(at: now),
-               openTap(on: old.processes.intersection(ids), for: runtime, muting: muting, replacing: old, now: now) {
+               openTap(on: old.processes.intersection(processes), for: runtime, muting: muting, replacing: old) {
                 guard isStuck else { continue }
                 old.history.rebuilds += 1
-                old.history.rebuiltAt = now
+                old.history.rebuiltAt = backend.now
             } else if isDead {
                 // It hears nothing, but would go on muting the app. Let the app play as usual until a new one opens.
                 close([old], of: runtime)
             }
         }
-        // A tap can't change which processes it covers, so new ones get their own.
-        let uncovered = runtime.captures.reduce(ids) { $0.subtracting($1.processes) }
-        if !uncovered.isEmpty {
-            if runtime.retry.isDue(at: now) {
-                openTap(on: uncovered, for: runtime, muting: muting, replacing: nil, now: now)
-            }
-        } else if isComplete {
-            // What couldn't be captured may have quit since. Then there is nothing left to complain about.
-            runtime.retry.reset()
+        // A tap can't change which processes it covers, so new ones get their own. So do the stalled ones.
+        let uncovered = runtime.captures.reduce(processes) { $0.subtracting($1.processes) }
+        let new = uncovered.subtracting(runtime.stalled), stalled = uncovered.intersection(runtime.stalled)
+        if !new.isEmpty, runtime.retry.isDue(at: now) {
+            openTap(on: new, for: runtime, muting: isProven, replacing: nil)
         }
+        if !stalled.isEmpty, runtime.retry.isDue(at: now), runtime.stallRetry.isDue(at: now) {
+            openTap(on: stalled, for: runtime, muting: false, replacing: nil)
+        }
+        // What couldn't be captured may have quit since. Then there is nothing left to complain about.
+        if isComplete, uncovered.isEmpty { runtime.retry.settle() }
     }
 
     @discardableResult
     private func openTap(on processes: Set<AudioObjectID>, for runtime: SourceRuntime, muting: Bool,
-                         replacing old: Capture?, now: Double) -> Bool {
+                         replacing old: Capture?) -> Bool {
         do {
             let unit = try backend.openTap(on: processes, muting: muting)
-            runtime.retry.reset()
+            // That can have taken a while, which mustn't count against it.
+            let now = backend.now
+            runtime.retry.opened(at: now)
             runtime.captures.append(Capture(unit: unit, processes: processes, isLive: muting,
                                             history: old?.history ?? TapHistory(), now: now))
             metersDirty = true
@@ -106,14 +116,20 @@ extension MixerEngine {
             runtime.captures.removeAll { $0 === old }
             return true
         } catch {
-            runtime.retry.failed(error, at: now)
+            runtime.retry.failed(error, at: backend.now)
             return false
         }
     }
 
     private func appState(of runtime: SourceRuntime, now: Double) -> EngineStatus.SourceState {
-        if let message = runtime.retry.message {
-            return runtime.captures.contains(where: \.isLive) ? .partial(message) : .failed(message)
+        let isMixed = runtime.captures.contains(where: \.isLive)
+        if let message = runtime.retry.message { return isMixed ? .partial(message) : .failed(message) }
+        if !runtime.stalled.isEmpty {
+            let message = runtime.stallRetry.message ?? ""
+            if isMixed { return .partial(message) }
+            // It is only waiting to be heard if the tap that listens works.
+            let isListening = runtime.captures.contains { $0.callbacks > 0 }
+            return isListening ? .waiting : .failed(message)
         }
         if proven.contains(runtime.id) { return isQuiet(runtime, now: now) ? .quiet : .running }
         if let allowed = backend.captureAllowed { return allowed ? .waiting : .noSignal }
@@ -122,15 +138,13 @@ extension MixerEngine {
         return proven.isEmpty && runtime.captures.contains { isSilent($0, for: 3, now: now) } ? .noSignal : .waiting
     }
 
-    /// Close taps that have stopped calling back. The next one may stop as well, so the app plays as usual until one
-    /// has
-    /// heard it.
+    /// Close taps that have stopped calling back.
     private func letGoOfStalled(_ runtime: SourceRuntime, now: Double) {
         let stalled = runtime.captures.filter { $0.unit.isHealthy && now - $0.advancedAt > 3 }
         guard !stalled.isEmpty else { return }
-        proven.remove(runtime.id)
+        runtime.stalled = stalled.reduce(runtime.stalled) { $0.union($1.processes) }
+        runtime.stallRetry.failed(AudioFailure("Its capture stopped."), at: now)
         close(stalled, of: runtime)
-        runtime.retry.failed(AudioFailure("Its capture stopped."), at: now)
     }
 
     /// Whether a tap delivers only silence from an app that was heard and is still playing. macOS 26 has a fault that
@@ -168,11 +182,11 @@ extension MixerEngine {
         if runtime.captures.isEmpty, runtime.retry.isDue(at: now) {
             do {
                 let unit = try backend.openInput(uid: uid, channels: channels, layout: layout)
-                runtime.captures = [Capture(unit: unit, isLive: true, now: now)]
+                runtime.captures = [Capture(unit: unit, isLive: true, now: backend.now)]
                 metersDirty = true
-                runtime.retry.reset()
+                runtime.retry.opened(at: backend.now)
             } catch {
-                runtime.retry.failed(error, at: now)
+                runtime.retry.failed(error, at: backend.now)
             }
         }
         runtime.state = runtime.retry.message.map { .failed($0) } ?? .running

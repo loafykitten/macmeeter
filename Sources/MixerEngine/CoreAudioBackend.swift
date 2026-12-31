@@ -20,6 +20,14 @@ package final class CoreAudioBackend: AudioBackend {
         self.queue = queue
     }
 
+    private static let captureUID = "MacMeeter.capture."
+
+    /// Every device but the private ones that come with taps.
+    static func otherDevices() -> Set<AudioObjectID> {
+        let devices = (try? AudioHardwareSystem.shared.devices) ?? []
+        return Set(devices.filter { (try? $0.uid)?.hasPrefix(captureUID) != true }.map(\.id))
+    }
+
     package var processes: [AudioProcess] {
         directory.read()
     }
@@ -240,7 +248,7 @@ package final class CoreAudioBackend: AudioBackend {
         // The tap has to be here from the start. One added later is silently ignored.
         let composition: [String: Any] = try [
             kAudioAggregateDeviceNameKey: "MacMeeter capture",
-            kAudioAggregateDeviceUIDKey: "MacMeeter.capture." + UUID().uuidString,
+            kAudioAggregateDeviceUIDKey: Self.captureUID + UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceMainSubDeviceKey: clock.uid,

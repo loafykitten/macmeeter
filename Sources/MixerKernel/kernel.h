@@ -52,6 +52,7 @@ struct mm_capture {
     // Writer only.
     _Alignas(128) double next_sample_time;
     uint64_t last_callback;
+    double latest;
     double lateness;
 
     _Alignas(128) _Atomic float peak;

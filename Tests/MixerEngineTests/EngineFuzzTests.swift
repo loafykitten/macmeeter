@@ -32,9 +32,14 @@ private final class AppFuzz {
     private var random: SplitMix
     private var nextProcess: UInt32 = 100
     private var log: [String] = []
+    /// Each process has a tone of its own, so that how loud that is says how often it is heard.
+    private var tones: [UInt32: Double] = [10: 1000, 11: 700, 20: 1500]
 
     init(seed: UInt64) {
         random = SplitMix(seed: seed)
+        // One of the apps has a helper. Together they stay under the limiter.
+        rig.mac.apps = [10: .init("music", signal: tone(1000, 0.3)), 11: .init("music", signal: tone(700, 0.3)),
+                        20: .init("chat", signal: tone(1500, 0.3))]
     }
 
     private func oneIn(_ count: Int) -> Bool {
@@ -58,10 +63,11 @@ private final class AppFuzz {
             mac.captureAllowed = mac.captureAllowed == false
             mac.captureWorks = mac.captureAllowed != false
         case 6, 7:
-            // Relaunched. Each app keeps to one process, so that its level says how often it is heard.
-            let old: UInt32 = mac.apps.keys.sorted()[kind - 6]
+            // Relaunched, or a helper was.
+            let old: UInt32 = mac.apps.keys.sorted()[Int(random.next() * 3)]
             nextProcess += 1
             mac.apps[nextProcess] = mac.apps.removeValue(forKey: old)
+            tones[nextProcess] = tones[old]
         case 8: mac.outputDevices[stream] = mac.outputDevices[stream] == nil ? .init(block: 256) : nil
         default: rig.engine.setBufferFrames(oneIn(2) ? 128 : 1024)
         }
@@ -73,9 +79,10 @@ private final class AppFuzz {
         rig.run(1.2)
         var silent: [String] = [], twice: [String] = []
         for (process, playing) in rig.mac.apps where before.contains(process) == rig.mac.playsDirectly(process) {
-            let name = playing.identity.bundleID, mixed = rig.level(desk, name == "music" ? 1000 : 1500)
+            let mixed = rig.level(desk, tones[process] ?? 0)
+            let name = "\(playing.identity.bundleID) \(tones[process] ?? 0)"
             if before.contains(process), mixed > 0.01 { twice.append(name) }
-            if !before.contains(process), abs(mixed - 0.5) > 0.01 { silent.append(name) }
+            if !before.contains(process), abs(mixed - 0.3) > 0.01 { silent.append(name) }
         }
         return (silent, twice)
     }
@@ -83,6 +90,10 @@ private final class AppFuzz {
     /// What happened before an app was lost or heard twice, or nil if none was.
     func run(steps: Int) -> String? {
         rig.mac.captureAllowed = true
+        // Some devices take their time, and a permission prompt waits for someone to answer.
+        rig.mac.whileOpeningTap = { [unowned self] in
+            if oneIn(6) { rig.mac.wait(random.next() * 5) }
+        }
         rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")],
                                    outputs: [output(desk, ["music": 1, "chat": 1]), output(stream, ["chat": 1])]))
         for _ in 0 ..< steps {

@@ -58,6 +58,10 @@ final class SourceRuntime {
     var captures: [Capture] = []
     var state = EngineStatus.SourceState.idle
     var retry = Retry()
+    /// Processes whose tap stopped calling back. The next one may as well, so they play as usual until one hears them.
+    /// The rest of the app isn't affected.
+    var stalled: Set<AudioObjectID> = []
+    var stallRetry = Retry()
     init(id: String, kind: RoutePlan.Kind) {
         self.id = id
         self.kind = kind
@@ -119,20 +123,53 @@ final class OutputRuntime {
     var advancedAt = 0.0
 }
 
-/// Waits longer after each failure in a row.
+/// Waits longer after each failure in a row. Something that opens but soon stops again counts as failing too.
 struct Retry {
+    /// How long something has to last before its earlier failures are forgotten.
+    private static let trial = 10.0
+
     private(set) var message: String?
     private var failures = 0
     private var next = -Double.infinity
+    private var openedAt: Double?
 
     func isDue(at now: Double) -> Bool {
         now >= next
     }
 
     mutating func failed(_ error: Error, at now: Double) {
+        forgetIfItLasted(until: now)
         message = error.localizedDescription
         next = now + min(30, pow(2, Double(failures)))
         failures += 1
+    }
+
+    mutating func opened(at now: Double) {
+        message = nil
+        next = -.infinity
+        openedAt = now
+    }
+
+    /// It was open, and has to be opened again. That is nothing unusual, as when its sample rate was changed, so go
+    /// ahead at once unless it keeps happening.
+    mutating func stopped(at now: Double) {
+        forgetIfItLasted(until: now)
+        failures += 1
+        guard failures > 2 else { return }
+        message = "It keeps stopping."
+        next = now + min(30, pow(2, Double(failures - 2)))
+    }
+
+    private mutating func forgetIfItLasted(until now: Double) {
+        if let openedAt, now - openedAt > Self.trial { failures = 0 }
+        openedAt = nil
+    }
+
+    /// Nothing needs opening, so whatever failed doesn't matter any more.
+    mutating func settle() {
+        guard openedAt != nil else { return reset() }
+        message = nil
+        next = -.infinity
     }
 
     mutating func reset() {
