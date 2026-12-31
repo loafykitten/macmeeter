@@ -2,13 +2,15 @@ import SwiftUI
 
 struct MixerView: View {
     let model: MixerModel
+    /// Nil in previews and tests.
+    var remote: RemoteControl?
     @State private var animate = true
 
     var body: some View {
         // Change profiles only through this binding. The model hands each edit to the saver and the engine as it
         // happens. `onChange` runs later, so quitting could miss the last one.
         let profiles = Binding(get: { model.profiles }, set: { model.profiles = $0 })
-        MixerPanel(model: model, profiles: profiles, mix: profiles.mix, animate: $animate)
+        MixerPanel(model: model, remote: remote, profiles: profiles, mix: profiles.mix, animate: $animate)
             // The menu bar can switch profiles while a sheet or a question is open. Starting over closes it, so the
             // answer can't land in the other profile.
             .id(model.profiles.selected)
@@ -32,6 +34,7 @@ private enum Appearance: String, CaseIterable {
 
 private struct MixerPanel: View {
     let model: MixerModel
+    let remote: RemoteControl?
     @Binding var profiles: Profiles
     @Binding var mix: Mix
     @State private var editor: Editor?
@@ -42,6 +45,7 @@ private struct MixerPanel: View {
     @State private var monitor: (source: Source, bus: Bus)?
     @State private var showMicWarning = false
     @State private var choosingApp = false
+    @State private var showingRemote = false
     @AppStorage("appearance") private var appearance = Appearance.dark
 
     var body: some View {
@@ -113,6 +117,9 @@ private struct MixerPanel: View {
                 virtualOffset = mix.virtualBuses.firstIndex(of: bus) ?? 0
             }
         }
+        .sheet(isPresented: $showingRemote) {
+            if let remote { RemoteSheet(remote: remote) }
+        }
         .confirmationDialog(monitoringQuestion, isPresented: $showMicWarning, titleVisibility: .visible) {
             Button("Enable monitoring") {
                 if let monitor { mix.setEnabled(true, monitor.source, monitor.bus) }
@@ -174,6 +181,10 @@ private struct MixerPanel: View {
                     Divider()
                     Button("Remove virtual audio driver…") { DriverInstaller.remove() }
                 }
+            }
+            if remote != nil {
+                Divider()
+                Button("Remote control…", systemImage: "iphone") { showingRemote = true }
             }
             Divider()
             if mix.hasDesktop {

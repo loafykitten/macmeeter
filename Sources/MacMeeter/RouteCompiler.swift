@@ -81,7 +81,19 @@ extension Bus {
         case .personal: "personal"
         case .room: "room"
         case .third: "third"
-        case let .virtual(id): "virtual:" + id
+        case let .virtual(id): Self.virtualPrefix + id
+        }
+    }
+
+    private static let virtualPrefix = "virtual:"
+
+    init?(key: String) {
+        if key.hasPrefix(Self.virtualPrefix) {
+            self = .virtual(String(key.dropFirst(Self.virtualPrefix.count)))
+        } else if let slot = Self.physicalSlots.first(where: { $0.key == key }) {
+            self = slot
+        } else {
+            return nil
         }
     }
 }

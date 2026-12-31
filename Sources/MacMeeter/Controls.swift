@@ -58,23 +58,27 @@ enum AppIcons {
     }
 }
 
-struct SourceIcon: View {
-    let source: Source
-    let inputIcon: DeviceIcon?
-
-    private var tile: (symbol: String, tint: Color) {
-        switch source {
+extension Source {
+    /// What to draw for a source without an app icon.
+    func tile(inputIcon: DeviceIcon?) -> (symbol: String, tint: Color) {
+        switch self {
         case .music: ("music.note", .pink)
         case .chat: ("bubble.left.and.bubble.right.fill", .indigo)
         case .browser: ("globe", .blue)
         case .player: ("play.fill", .orange)
         case .gameApp: ("gamecontroller.fill", .purple)
         case .desktop: ("macwindow.on.rectangle", .teal)
-        default: source.isInput ? (inputIcon?.rawValue ?? "waveform", Palette.track) : ("app.fill", .gray)
+        default: isInput ? (inputIcon?.rawValue ?? "waveform", Palette.track) : ("app.fill", .gray)
         }
     }
+}
+
+struct SourceIcon: View {
+    let source: Source
+    let inputIcon: DeviceIcon?
 
     var body: some View {
+        let tile = source.tile(inputIcon: inputIcon)
         Group {
             if let bundleID = source.bundleID, let icon = AppIcons.icon(for: bundleID) {
                 Image(nsImage: icon).resizable().interpolation(.high).frame(width: 38, height: 38)

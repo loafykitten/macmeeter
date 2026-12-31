@@ -7,7 +7,7 @@ struct MacMeeterApp: App {
 
     var body: some Scene {
         Window("MacMeeter", id: "mixer") {
-            MixerView(model: delegate.model)
+            MixerView(model: delegate.model, remote: delegate.remote)
         }
         .defaultSize(width: 1040, height: 646)
         .windowResizability(.contentMinSize)
@@ -54,10 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `--demo` shows the mixer with made-up apps and no audio, and keeps its own settings.
     private static let isDemo = CommandLine.arguments.contains("--demo")
 
+    private let defaults = isDemo ? UserDefaults(suiteName: "MacMeeter.demo") ?? .standard : .standard
     private(set) lazy var model = makeModel()
+    private(set) lazy var remote = RemoteControl(model: model, defaults: defaults)
 
     private func makeModel() -> MixerModel {
-        let defaults = Self.isDemo ? UserDefaults(suiteName: "MacMeeter.demo") ?? .standard : .standard
         let model = MixerModel(store: ProfileStore(defaults: defaults), demo: Self.isDemo)
         if !Self.isDemo { model.startLiveAudio() }
         return model
@@ -65,6 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_: Notification) {
         model.watch()
+        // Remotes work without the window ever opening.
+        _ = remote
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
@@ -97,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_: Notification) {
+        remote.shutDown()
         model.shutDown()
     }
 }

@@ -13,6 +13,13 @@
     <key>LSMultipleInstancesProhibited</key><true/>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_macmeeter._tcp</string>
+        <string>_macmeeter-pair._tcp</string>
+    </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>MacMeeter lets the iPhones and iPads you allow control this mixer. Sound stays on this Mac.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>MacMeeter captures sound from the apps you add, so it can send each one to the outputs you choose. Nothing is recorded or leaves this Mac.</string>
     <key>NSMicrophoneUsageDescription</key>

@@ -182,9 +182,15 @@ final class MeterBar: NSView {
     }
 }
 
-/// Reads the engine's levels 30 times a second while a meter is on screen, and not at all otherwise.
+/// Reads the engine's levels 30 times a second while a meter is on screen here or on a remote, and not at all
+/// otherwise. Reading them starts them over, so nothing else may.
 @MainActor
 final class MeterStore {
+    /// Gets everything that is read, while a remote shows levels.
+    var onLevels: ((MeterHub.Levels) -> Void)? {
+        didSet { barsChanged() }
+    }
+
     private let hub: MeterHub
     private var bars: [ObjectIdentifier: (bar: MeterBar, key: MeterKey)] = [:]
     private var timer: Timer?
@@ -216,8 +222,9 @@ final class MeterStore {
     }
 
     func barsChanged() {
-        let isVisible = bars.values.contains { $0.bar.window?.occlusionState.contains(.visible) == true }
-        if isVisible, timer == nil {
+        let isWanted = onLevels != nil
+            || bars.values.contains { $0.bar.window?.occlusionState.contains(.visible) == true }
+        if isWanted, timer == nil {
             last = CACurrentMediaTime()
             // Forget peaks from while nothing was on screen.
             _ = hub.take()
@@ -227,7 +234,7 @@ final class MeterStore {
             // Keep going while a slider is being dragged or a menu is open.
             RunLoop.main.add(new, forMode: .common)
             timer = new
-        } else if !isVisible {
+        } else if !isWanted {
             timer?.invalidate()
             timer = nil
         }
@@ -238,6 +245,7 @@ final class MeterStore {
         let elapsed = now - last
         last = now
         let levels = hub.take()
+        onLevels?(levels)
         for (bar, key) in bars.values {
             let level = switch key {
             case let .source(source): levels.sources[source.rawValue]

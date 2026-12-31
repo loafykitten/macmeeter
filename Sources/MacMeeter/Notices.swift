@@ -7,6 +7,8 @@ import SwiftUI
 struct MixerNotice: Identifiable {
     struct Action: Identifiable {
         let title: String
+        /// Whether it opens something on this Mac, which is no use from another room.
+        var isLocal = false
         let perform: () -> Void
 
         var id: String {
@@ -52,7 +54,7 @@ extension MixerModel {
             let text = "MacMeeter isn’t allowed to capture apps, so they play as usual. "
                 + "Turn it on under System Audio Recording."
             result.append(MixerNotice(id: "capture", text: text, actions: [
-                .init(title: "Open Settings") { Self.openPrivacySettings("Privacy_AudioCapture") },
+                .init(title: "Open Settings", isLocal: true) { Self.openPrivacySettings("Privacy_AudioCapture") },
                 .init(title: "Try again") { self.retry() }
             ]))
         }
@@ -62,7 +64,7 @@ extension MixerModel {
                 id: "microphone",
                 text: "MacMeeter can’t use inputs without microphone access.",
                 actions: [
-                    .init(title: "Open Settings") { Self.openPrivacySettings("Privacy_Microphone") }
+                    .init(title: "Open Settings", isLocal: true) { Self.openPrivacySettings("Privacy_Microphone") }
                 ]
             ))
         }
@@ -78,7 +80,7 @@ extension MixerModel {
     private func loadNotice(_ notice: ProfileStore.Notice) -> MixerNotice {
         var actions = [MixerNotice.Action(title: "OK") { self.notice = nil }]
         if let key = notice.backupKey {
-            actions.insert(.init(title: "Save a copy…") { self.exportBackup(key) }, at: 0)
+            actions.insert(.init(title: "Save a copy…", isLocal: true) { self.exportBackup(key) }, at: 0)
         }
         return MixerNotice(id: "load", text: notice.message, isWarning: notice != .importedPreview, actions: actions)
     }

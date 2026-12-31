@@ -24,7 +24,7 @@ let package = Package(
             linkerSettings: [.linkedFramework("CoreAudio")]
         ),
         .target(name: "MixerEngine", dependencies: ["MixerKernel", "VirtualAudioDriver"]),
-        .executableTarget(name: "MacMeeter", dependencies: ["MixerEngine"]),
+        .executableTarget(name: "MacMeeter", dependencies: ["MixerEngine", "MixerRemote"]),
         // The live audio test. scripts/live-test.sh builds and runs it.
         .executableTarget(
             name: "RoutingProbe",
@@ -38,6 +38,7 @@ let package = Package(
         .testTarget(name: "MixerEngineTests", dependencies: ["MixerEngine", "AudioSimulation"]),
         .testTarget(name: "VirtualAudioDriverTests", dependencies: ["VirtualAudioDriver"]),
         .testTarget(name: "RoutingProbeTests", dependencies: ["RoutingProbe"]),
+        .testTarget(name: "MixerRemoteTests", dependencies: ["MixerRemote"]),
         .testTarget(name: "MacMeeterTests", dependencies: ["MacMeeter"])
     ]
 )

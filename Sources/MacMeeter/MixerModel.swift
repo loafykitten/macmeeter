@@ -48,6 +48,8 @@ final class MixerModel {
 
     @ObservationIgnored private var stored: Profiles
     @ObservationIgnored private var sliders: [LevelKey: [WeakSlider]] = [:]
+    /// Called when a slider moves, which nothing else announces. For remotes.
+    @ObservationIgnored var onLevel: ((LevelKey, Int) -> Void)?
     /// Goes up when the window has to redraw.
     private var revision = 0
     /// Nil until the engine has looked at this Mac.
@@ -327,6 +329,7 @@ extension MixerModel {
         case let .output(bus): stored.mix.setOutputLevel(level, bus)
         }
         showLevels(for: key)
+        onLevel?(key, self.level(key))
         // What an output carries leaves out sources at 0%, and the demo's meters follow every level.
         if isDemo || wasZero != (self.level(key) == 0) { revision &+= 1 }
         saver.schedule(stored)

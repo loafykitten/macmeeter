@@ -12,6 +12,11 @@ package final class MeterHub: Sendable {
     package struct Levels: Equatable {
         package var sources: [String: Float] = [:]
         package var outputs: [String: Float] = [:]
+
+        package init(sources: [String: Float] = [:], outputs: [String: Float] = [:]) {
+            self.sources = sources
+            self.outputs = outputs
+        }
     }
 
     private let taps = Mutex(Taps())
