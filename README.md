@@ -16,8 +16,9 @@ A mixer for the apps and microphones on your Mac. Give each one its own volume i
 - Mix up to three physical outputs and any number of microphones and interfaces.
 - Create virtual microphones, and keep a call's own sound out of the mix that goes back to it.
 - Save each setup as a profile.
+- Work it all from your [iPhone, iPad or Apple Watch](#use-it-from-your-iphone-ipad-or-apple-watch).
 
-Only what you add is affected. Everything else plays as usual, and your default devices never change. Nothing is recorded or leaves your Mac.
+Only what you add is affected. Everything else plays as usual, and your default devices never change. Nothing is recorded, and no sound leaves your Mac.
 
 > [!IMPORTANT]
 > MacMeeter is new. It has been [measured on one Mac](docs/ENGINE.md#measured-on-real-devices): an hour of captured apps, an hour of a real input, and the virtual microphones for a minute, without an interruption. Other Macs and many everyday apps haven’t been tried. See [what is left](docs/MACMEETER_PLAN.md).
@@ -72,6 +73,29 @@ To look around without touching any audio, run the demo:
 
 **Latency** is in **View options**. Low is best for hearing yourself. Safe leaves more room on a busy Mac.
 
+## Use it from your iPhone, iPad or Apple Watch
+
+<img src="docs/images/remotes.png" width="1040" alt="The same mixer on an iPad, an iPhone and an Apple Watch. The iPad has the Mac’s grid. The iPhone shows one output and its apps. The Watch shows one level, for the crown.">
+
+1. On the Mac, choose **Remote control…** in **View options**, then **Add a device…**.
+2. Open MacMeeter on the iPhone or iPad and choose your Mac.
+3. Check that both show the same six digits, and click **Allow** on the Mac.
+
+- **iPhone:** pick an output at the bottom, then drag. Tap an app’s name to see it in every output.
+- **iPad:** the Mac’s mixer, at the size of a finger. So is an iPhone turned sideways.
+- **Watch:** turn the crown. Swipe for another output. It connects through your iPhone, which has to be nearby.
+
+Sliders move by as much as your finger does, so touching one never makes it jump. Both devices need to be on the same network. The sound itself stays on the Mac.
+
+**The apps aren’t on the App Store.** You need Xcode 27 and an Apple account to put them on your own devices. Make `Mobile/Local.xcconfig` with your team, and an identifier nobody else uses:
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+BUNDLE_ID = com.example.MacMeeter
+```
+
+Then open `Mobile/MacMeeter.xcodeproj`, choose your iPhone and press Run. With a free account, Apple makes you do that again every seven days. They need iOS 26 and watchOS 26 or later.
+
 ## Limits
 
 - Up to three physical outputs per profile, and 32 virtual microphones across all your profiles.
@@ -90,7 +114,7 @@ SNAPSHOTS=/tmp/mixer swift test --filter drawsSnapshots
 scripts/live-test.sh list                    # `run` uses your real outputs
 ```
 
-[How the engine works](docs/ENGINE.md) · [Hardware checklist](docs/HARDWARE_CHECKLIST.md) · [Plan](docs/MACMEETER_PLAN.md)
+[How the engine works](docs/ENGINE.md) · [How the remotes work](docs/REMOTE.md) · [Hardware checklist](docs/HARDWARE_CHECKLIST.md) · [Plan](docs/MACMEETER_PLAN.md)
 
 ## License
 

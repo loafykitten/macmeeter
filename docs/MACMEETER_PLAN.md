@@ -1,6 +1,6 @@
 # MacMeeter plan
 
-**Status, 31 December 2026:** all five sections are built and tested on simulated devices. The engine has also run for an hour each on real devices with captured apps and with a real input. The driver is installed on one Mac and works there. Releases are unsigned. What remains needs everyday use, other Macs or a paid Apple Developer account, and is listed under each section.
+**Status, 31 December 2026:** all six sections are built and tested on simulated devices. The engine has also run for an hour each on real devices with captured apps and with a real input. The driver is installed on one Mac and works there. Releases are unsigned. What remains needs everyday use, other Macs or a paid Apple Developer account, and is listed under each section.
 
 The order changed. The plan began with a live two-app test, but the Mac's audio was in use, so the engine was chosen by design and tested on simulated clocks first. [How the engine works](ENGINE.md) records the reasoning. The live test can still overturn it.
 
@@ -67,7 +67,15 @@ The order changed. The plan began with a live two-app test, but the Mac's audio 
 
 The step that used another loopback driver was dropped. MacMeeter's own driver can be tested in process, so it added nothing.
 
-## 5. Release
+## 5. Remotes
+
+- [x] An iPhone, iPad and Watch app that show and change the running mixer. [How they work](REMOTE.md).
+- [x] Pairing by comparing six digits, a key for each device, and nothing open until the user turns it on.
+- [x] The same rules as the window: edits land in the profile the user was looking at, and inputs ask before they reach a speaker.
+- [x] Tested on simulators: finding the Mac, pairing, controlling it, losing it, and the Watch through the phone.
+- [ ] **Live:** real devices. How the crown feels and how fast the Watch answers can’t be told from a simulator.
+
+## 6. Release
 
 - [x] Automated tests for gain, channels, clipping, exclusions, transitions and silence. A separate checklist for hardware.
 - [x] Light and dark appearance, narrow windows and long lists.

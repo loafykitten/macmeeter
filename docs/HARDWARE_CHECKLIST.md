@@ -81,6 +81,17 @@ scripts/live-test.sh microphone --minutes 60
 - [ ] VoiceOver and keyboard alone: add a source, change a level, mute, switch profiles.
 - [ ] Measure latency end to end at each Latency setting.
 
+## Remotes
+
+- [ ] Pair an iPhone and an iPad. The first time, iOS asks about the local network. Say no, then allow it in Settings.
+- [ ] Drag a slider on the phone while listening. It follows the finger, without steps or delay.
+- [ ] Work the Watch with the phone locked in a pocket. Note how long the first screen takes, and how the crown feels.
+- [ ] Walk out of range and back. Put the Mac to sleep and wake it. Lock the phone and unlock it.
+- [ ] Two devices at once, and the Mac’s own window. All three agree.
+- [ ] An iPad on a stand for an evening: its battery, and the Mac’s CPU with meters showing.
+- [ ] VoiceOver on the phone and the Watch: change a level, mute, switch profiles.
+- [ ] Remove a device. It says so, and can be added again.
+
 ## Release
 
 - [ ] Download a release on another Mac and follow the README’s steps, both ways of allowing it, and the driver.

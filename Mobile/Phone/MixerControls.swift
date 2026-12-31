@@ -209,13 +209,16 @@ struct OutputHeader: View {
         VStack(alignment: .leading, spacing: style == .large ? 6 : 4) {
             HStack(spacing: 8) {
                 if style != .large { MuteButton(output: output, store: store) }
-                LevelSlider(key: .output(output.id), name: output.name + " output", color: output.color, isMaster: true)
-                if style != .narrow {
-                    LevelText(key: .output(output.id)).font(.callout.weight(.medium))
-                        .frame(minWidth: 46, alignment: .trailing)
+                HStack(spacing: 8) {
+                    LevelSlider(key: .output(output.id), name: output.name + " output", color: output.color,
+                                isMaster: true)
+                    if style != .narrow {
+                        LevelText(key: .output(output.id)).font(.callout.weight(.medium))
+                            .frame(minWidth: 46, alignment: .trailing)
+                    }
                 }
+                .opacity(output.isMuted ? 0.48 : 1)
             }
-            .opacity(output.isMuted ? 0.48 : 1)
             HStack(spacing: 8) {
                 Meter(id: output.id, color: output.color)
                 if style == .narrow {
