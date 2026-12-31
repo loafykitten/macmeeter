@@ -105,9 +105,9 @@ public final class MixerStore {
     private func showOutline() {
         var outline = shown?.withoutLevels
         // Nothing may move under a finger. But what it holds may be another output by now, and then it has to let go.
-        // Mutes always show as they are, or the other hand would do the opposite of what it means to.
+        // What is heard always shows as it is, or the other hand would do the opposite of what it means to.
         if holds > 0, let now = outline, var still = mix, now.place == still.place {
-            still.takeMutes(from: now)
+            still.takeSound(from: now)
             outline = still
         }
         if outline != mix { mix = outline }
@@ -207,16 +207,24 @@ public final class MixerStore {
         self.acknowledged = acknowledged
         let answered = pending.filter { $0.number <= acknowledged }
         pending.removeAll { $0.number <= acknowledged }
-        let mutes = Dictionary(answered.compactMap(\.command.mute).map { ($0.id, $0.isMuted) }) { $1 }
-        for (id, isMuted) in mutes where confirmed?.isMuted(id) == isMuted {
-            if !pending.contains(where: { $0.command.mute?.id == id }) { doneMutes[id, default: 0] += 1 }
-        }
+        countMutes(in: answered)
         var new = confirmed
         for item in pending {
             guard let place = new?.place, item.place.allows(item.command, in: place) else { continue }
             new?.apply(item.command)
         }
         show(new)
+    }
+
+    /// Those the Mac has done, unless a newer one of the same is still on its way.
+    private func countMutes(in answered: [Pending]) {
+        guard let confirmed else { return }
+        let last = Dictionary(answered.compactMap { item in item.command.mute.map { ($0.id, item) } }) { $1 }
+        for (id, item) in last where !pending.contains(where: { $0.command.mute?.id == id }) {
+            let isDone = item.place.allows(item.command, in: confirmed.place)
+                && confirmed.isMuted(id) == item.command.mute?.isMuted
+            if isDone { doneMutes[id, default: 0] += 1 }
+        }
     }
 
     /// Ask for an app's icon, once per connection.
@@ -233,12 +241,19 @@ extension RemoteMix {
         source(id)?.isMuted ?? output(id)?.isMuted
     }
 
-    mutating func takeMutes(from other: Self) {
+    /// Its mutes and levels, for what is in both.
+    mutating func takeSound(from other: Self) {
         for index in sources.indices {
-            if let isMuted = other.isMuted(sources[index].id) { sources[index].isMuted = isMuted }
+            guard let now = other.source(sources[index].id) else { continue }
+            sources[index].isMuted = now.isMuted
+            for (output, send) in now.sends {
+                sources[index].sends[output]?.level = send.level
+            }
         }
         for index in outputs.indices {
-            if let isMuted = other.isMuted(outputs[index].id) { outputs[index].isMuted = isMuted }
+            guard let now = other.output(outputs[index].id) else { continue }
+            outputs[index].isMuted = now.isMuted
+            outputs[index].level = now.level
         }
     }
 

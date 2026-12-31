@@ -90,7 +90,7 @@ private extension Bus {
     }
 }
 
-private extension Mix {
+extension Mix {
     /// What an input hears. Nil if that is nothing, or if it isn't an input.
     func pickedChannels(of source: Source) -> RemoteChannelChoice? {
         guard let channels = usableChannels(source), let names = self.channels[source]?.pickedFrom else { return nil }

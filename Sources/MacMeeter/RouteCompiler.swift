@@ -1,5 +1,6 @@
 import Foundation
 import MixerEngine
+import MixerRemote
 
 extension Mix {
     /// This mix as the engine needs it. It says nothing about what is connected, so an unplugged device or closed app
@@ -120,13 +121,13 @@ extension Mix {
 
     struct HeardInput: Hashable {
         let source: Source
-        let channels: InputChannels?
+        let channels: RemoteChannelChoice?
     }
 
     /// The inputs that come out of an output.
     func inputs(heardIn bus: Bus) -> Set<HeardInput> {
         Set(sources.filter { $0.isInput && outputs(hearing: $0).contains(bus) }.map {
-            HeardInput(source: $0, channels: usableChannels($0))
+            HeardInput(source: $0, channels: pickedChannels(of: $0))
         })
     }
 

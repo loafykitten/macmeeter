@@ -63,6 +63,12 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
     store.perform(.setOutputMuted("room", true), in: place)
     store.receive(.levels([], acknowledged: 5))
     #expect(store.unansweredMutes.isEmpty && store.doneMutes == ["input:mic": 1])
+    // Nor one that was refused because of another profile, where it happens to be muted.
+    store.perform(.setOutputMuted("room", true), in: place)
+    mix.profile = mix.profiles[1].id
+    mix.apply(.setOutputMuted("room", true))
+    store.receive(.mix(mix, acknowledged: 6))
+    #expect(store.doneMutes == ["input:mic": 1])
 }
 
 /// One hand holds a slider while the other works the mutes. A second tap has to undo the first.
@@ -78,6 +84,16 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
         store.receive(.mix(mix, acknowledged: store.lastNumber))
         #expect(store.mix?.source("input:mic")?.isMuted == isMuted)
     }
+    // What an output carries depends on levels too.
+    let send = RemoteLevel.send(source: "input:mic", output: "mic")
+    func carriesMicrophone() -> Bool {
+        store.mix.flatMap { mix in mix.output("mic").map { mix.summary(of: $0).contains("Microphone") } } ?? false
+    }
+    store.perform(.setSourceMuted("input:mic", false), in: mix.place)
+    store.perform(.setLevel(send, 0), in: mix.place)
+    #expect(!carriesMicrophone())
+    store.perform(.setLevel(send, 60), in: mix.place)
+    #expect(carriesMicrophone())
     // Someone mutes an output and renames it. Only the mute shows, because a name can move things.
     mix.apply(.setOutputMuted("personal", true))
     mix.outputs[0].name = "Cans"

@@ -184,6 +184,8 @@ let capture = Source.input(.capture)
     rig.model.profiles.mix.setEnabled(false, capture, .room)
     _ = rig.swapCapture(for: "hdmi-b")
     let offer = try #require(rig.seen.notices.first { $0.actions == ["Use for input"] })
+    let row = SourceState(source: capture, mix: rig.model.profiles.mix, animate: false)
+    #expect(row.replacement != nil && !row.outputs.contains(.room))
     rig.model.profiles.mix.setEnabled(true, capture, .room)
     #expect(rig.now(.answer(notice: offer.id, action: "Use for input")) != nil)
     let next = try #require(rig.seen.notices.first { $0.actions == ["Use for input"] })
@@ -199,6 +201,11 @@ let capture = Source.input(.capture)
     rig.model.profiles.mix.setEnabled(true, capture, .personal)
     let before = rig.model.profiles.mix.inputs(heardIn: .personal)
     rig.model.profiles.mix.setInputChannels(.mono(1), of: capture)
+    #expect(!rig.model.profiles.mix.inputs(heardIn: .personal).isSubset(of: before))
+    // The same number after the interface has changed is another one too.
+    rig.hardware.channelNames[Device.capture.id] = ["Loopback", "Left", "Right"]
+    rig.connect(rig.hardware)
+    rig.model.profiles.mix.setInputChannels(.mono(0), of: capture)
     #expect(!rig.model.profiles.mix.inputs(heardIn: .personal).isSubset(of: before))
 }
 

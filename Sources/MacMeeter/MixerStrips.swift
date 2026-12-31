@@ -240,7 +240,10 @@ struct SourceView: View, Equatable {
                 Button("Edit input…", systemImage: "pencil", action: edit)
                 if let device = state.replacement {
                     Button("Use the connected “\(device.name)”") {
-                        liveMix.update { $0.replaceDevice(of: state.source, with: device) }
+                        liveMix.update {
+                            guard $0.outputs(hearing: state.source).isSubset(of: state.outputs) else { return }
+                            $0.replaceDevice(of: state.source, with: device)
+                        }
                     }
                 }
             } else if simulated, state.source != .desktop {
