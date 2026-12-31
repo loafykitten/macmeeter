@@ -83,7 +83,7 @@ import Testing
     ]))
     rig.run(3)
     #expect(rig.hears(stream, 1000, at: 0.5) && rig.hears(stream, 1500, at: 0.5))
-    rig.mac.apps[20]?.listensTo = "stream"
+    rig.mac.record(20, from: "stream")
     rig.engine.somethingChanged()
     rig.run(0.05)
     rig.mac.forget()
@@ -91,32 +91,126 @@ import Testing
     #expect(rig.hears(stream, 1000, at: 0.5) && rig.level(stream, 1500) < 0.0001)
     #expect(rig.hears(desk, 1500, at: 0.5) && rig.hears(.endpoint(id: "other"), 1500, at: 0.5))
     #expect(!rig.mac.playsDirectly(20))
-    rig.mac.apps[20]?.listensTo = nil
+    rig.mac.record(20, from: nil)
     rig.engine.somethingChanged()
     rig.run(1.2)
     #expect(rig.hears(stream, 1500, at: 0.5))
 }
 
-/// Opening another app's tap can take a while, and mustn't hold that up.
-@Test func appThatStartsRecordingIsTurnedDownFirst() {
+/// The engine can be busy with a slow device when that happens, and mustn't be waited for.
+@Test func appThatStartsRecordingIsTurnedDownAtOnce() {
     let rig = Rig()
-    rig.engine.apply(RoutePlan(
-        sources: [desktop],
-        outputs: [output(desk, ["desktop": 1]), output(stream, ["desktop": 1])]
-    ))
+    rig.engine.apply(RoutePlan(sources: [desktop],
+                               outputs: [output(desk, ["desktop": 1]), output(stream, ["desktop": 1])]))
     rig.run(3)
+    rig.engine.levels.limit(to: rig.engine.plan)
+    func streamAfter(_ seconds: Double) -> (music: Double, chat: Double) {
+        rig.mac.wait(0.1)
+        rig.mac.forget()
+        rig.mac.wait(seconds)
+        return (rig.level(stream, 1000), rig.level(stream, 1500))
+    }
+    rig.mac.record(20, from: "stream")
+    var heard = streamAfter(1.2)
+    #expect(heard.chat < 0.0001 && abs(heard.music - 0.5) < 0.002)
+    #expect(rig.hears(desk, 1500, at: 0.5))
+    rig.engine.somethingChanged()
+    heard = streamAfter(1.2)
+    #expect(heard.chat < 0.0001 && abs(heard.music - 0.5) < 0.002)
+    // One that changed in some other way is let back in once the engine has looked.
+    rig.mac.onProcessChangeAtOnce(10)
+    #expect(streamAfter(1.2).music < 0.0001)
+    rig.engine.somethingChanged()
+    #expect(abs(streamAfter(1.2).music - 0.5) < 0.002)
+}
+
+@Test func changesDuringALookNeedAnother() {
+    let rig = Rig()
+    let plan = RoutePlan(sources: [desktop], outputs: [output(stream, ["desktop": 1])])
+    rig.engine.apply(plan)
+    rig.run(3)
+    let levels = rig.engine.levels
+    levels.limit(to: plan)
+    let look = levels.startLooking()
+    levels.suspect(20)
+    levels.setListeners(["stream": []], processes: [10: "app:music", 20: "app:chat"], from: look)
+    rig.mac.wait(1.2)
+    #expect(rig.hears(stream, 1000, at: 0.5) && rig.level(stream, 1500) < 0.0001)
+    levels.setListeners(["stream": []], processes: [10: "app:music", 20: "app:chat"], from: levels.startLooking())
+    rig.mac.wait(1.2)
+    #expect(rig.hears(stream, 1500, at: 0.5))
+}
+
+/// A call app that the user sends to its own microphone hears itself, as asked. Back in the desktop it doesn't, even
+/// before the engine gets to that.
+@Test func recordingAppStaysOutWhenItJoinsTheDesktop() {
+    let rig = Rig()
     rig.mac.apps[20]?.listensTo = "stream"
-    rig.mac.apps[30] = .init("game", signal: tone(700, 0.2))
-    var heard = 1.0
-    rig.mac.whileOpeningTap = {
-        rig.mac.wait(0.05)
+    func plan(_ sources: [RoutePlan.Source], desktopIsSent: Bool) -> RoutePlan {
+        let own = sources.contains(ownApp("chat"))
+        var sends: [String: Float] = own ? ["app:chat": 1] : [:]
+        if desktopIsSent { sends["desktop"] = 1 }
+        return RoutePlan(sources: sources, outputs: [output(desk, ["desktop": 1]), output(stream, sends)])
+    }
+    for wasSent in [true, false] {
+        rig.engine.apply(plan([ownApp("chat"), desktop], desktopIsSent: wasSent))
+        rig.run(3)
+        #expect(rig.hears(stream, 1500, at: 0.5))
+        rig.engine.levels.limit(to: plan([desktop], desktopIsSent: true))
+        rig.mac.wait(0.1)
         rig.mac.forget()
         rig.mac.wait(1.2)
-        heard = rig.level(stream, 1500)
-        rig.mac.whileOpeningTap = {}
+        #expect(rig.level(stream, 1500) < 0.0001)
+        rig.engine.apply(plan([desktop], desktopIsSent: true))
+        rig.run(2)
+        #expect(rig.level(stream, 1500) < 0.0001 && rig.hears(stream, 1000, at: 0.5))
+        #expect(rig.hears(desk, 1500, at: 0.5))
+        rig.engine.levels.limit(to: plan([ownApp("chat"), desktop], desktopIsSent: wasSent))
     }
+}
+
+/// If it isn't certain who is recording, the desktop stays out, and the window says so.
+@Test func desktopWaitsUntilItIsCertainWhoIsRecording() {
+    let rig = Rig()
+    rig.mac.saysWhoListens = false
+    rig.engine.apply(RoutePlan(sources: [ownApp("music"), desktop], outputs: [
+        output(desk, ["desktop": 1]), output(stream, ["app:music": 0.5, "desktop": 1])
+    ]))
+    func isHeldBack() -> Bool {
+        rig.run(0.2)
+        rig.mac.forget()
+        rig.run(2)
+        guard case .partial = rig.engine.status.outputs["\(stream)"] else { return false }
+        return rig.level(stream, 1500) < 0.0001 && rig.hears(stream, 1000, at: 0.25) && rig.hears(desk, 1500, at: 0.5)
+    }
+    rig.run(1)
+    #expect(isHeldBack())
+    rig.mac.saysWhoListens = true
     rig.engine.somethingChanged()
-    #expect(heard < 0.0001)
+    rig.run(2)
+    #expect(rig.hears(stream, 1500, at: 0.5) && rig.engine.status.outputs["\(stream)"] == .running)
+    // A process that can't be told apart may be part of any app.
+    rig.mac.strangers = [99]
+    rig.engine.somethingChanged()
+    #expect(isHeldBack())
+    rig.mac.strangers = []
+    rig.mac.saysWhoListens = false
+    rig.engine.somethingChanged()
+    #expect(isHeldBack())
+}
+
+@Test func desktopTellsWhenAnAppCannotBeCaptured() {
+    let rig = Rig()
+    rig.mac.apps[20]?.isPlaying = false
+    rig.engine.apply(RoutePlan(sources: [desktop], outputs: [output(desk, ["desktop": 1])]))
+    rig.run(2)
+    #expect(rig.engine.status.sources["desktop"] == .running)
+    rig.mac.newTapsAreFrozen = true
+    rig.mac.apps[20]?.isPlaying = true
+    rig.engine.somethingChanged()
+    rig.run(5)
+    #expect(rig.mac.playsDirectly(20))
+    #expect(rig.engine.status.sources["desktop"] == .partial("Its capture stopped."))
 }
 
 @Test func exclusionsCoverAppsInTheDesktop() {

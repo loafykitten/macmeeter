@@ -122,6 +122,9 @@ extension MixerEngine {
         guard let runtime = outputs[destination] else { return .disconnected }
         if let message = runtime.retry.message { return .failed(message) }
         if runtime.isIncomplete { return .partial("Some of its sources couldn’t be connected.") }
+        if isDesktopHeldBack(from: destination) {
+            return .partial("MacMeeter can’t tell which app is recording from it, so Desktop audio is left out.")
+        }
         return runtime.unit == nil ? .disconnected : .running
     }
 }

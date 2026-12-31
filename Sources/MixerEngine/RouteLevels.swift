@@ -1,3 +1,4 @@
+import CoreAudio
 import MixerKernel
 import Synchronization
 
@@ -29,7 +30,7 @@ package final class RouteLevels: Sendable {
             desktopID = plan.desktopID
         }
 
-        func limit(_ route: Route) -> Float {
+        func limit(_ route: Route, _ listeners: Listeners) -> Float {
             let levels = levels[route.destination] ?? [:]
             if let kind = kinds[route.source] {
                 // The same source can stand for another channel or device now.
@@ -37,12 +38,43 @@ package final class RouteLevels: Sendable {
             }
             // An app without a source of its own is part of the desktop, if there is one.
             guard let desktopID, case .app = route.kind,
-                  excluded[route.destination]?.contains(route.source) != true else { return 0 }
+                  excluded[route.destination]?.contains(route.source) != true,
+                  !listeners.mayInclude(route.source, of: route.destination) else { return 0 }
             return levels[desktopID] ?? 0
         }
     }
 
-    private let state = Mutex<(routes: [Int: Route], limits: Limits?)>(([:], nil))
+    /// Who may be recording from the endpoints' microphones, and so mustn't be sent there as part of the desktop.
+    private struct Listeners {
+        /// What the engine found when it last looked. See `DesktopApps`.
+        var known: [String: Set<String>] = [:]
+        var processes: [AudioObjectID: String] = [:]
+        /// Processes that have changed since, numbered in order. They may have started to record.
+        var suspects: [AudioObjectID: Int] = [:]
+        var last = 0
+
+        func mayInclude(_ source: String, of destination: RoutePlan.Destination) -> Bool {
+            guard case let .endpoint(id) = destination else { return false }
+            guard let known = known[id], !known.contains(source) else { return true }
+            return suspects.keys.contains { processes[$0] == nil || processes[$0] == source }
+        }
+    }
+
+    private struct State {
+        var routes: [Int: Route] = [:]
+        var limits: Limits?
+        var listeners = Listeners()
+
+        func apply(_ route: Route) {
+            mm_send_set_gain(route.send, min(route.level, limits?.limit(route, listeners) ?? route.level))
+        }
+
+        func applyAll() {
+            routes.values.forEach(apply)
+        }
+    }
+
+    private let state = Mutex(State())
 
     /// Hold every route to what this plan allows, from now on. Any thread, and it never waits for the engine. Only
     /// for plans without a `problem`.
@@ -50,9 +82,32 @@ package final class RouteLevels: Sendable {
         let limits = Limits(plan)
         state.withLock { state in
             state.limits = limits
-            for route in state.routes.values {
-                mm_send_set_gain(route.send, min(route.level, limits.limit(route)))
-            }
+            state.applyAll()
+        }
+    }
+
+    /// This process started or stopped playing or recording. Until the engine has looked, keep its app out of every
+    /// microphone the desktop is sent to. Any thread, and it never waits for the engine.
+    func suspect(_ process: AudioObjectID) {
+        state.withLock { state in
+            state.listeners.last += 1
+            state.listeners.suspects[process] = state.listeners.last
+            state.applyAll()
+        }
+    }
+
+    /// Call before looking who is recording, and pass the result on to `setListeners`.
+    func startLooking() -> Int {
+        state.withLock { $0.listeners.last }
+    }
+
+    /// What the look found. Whatever changed after it began needs another.
+    func setListeners(_ listeners: [String: Set<String>], processes: [AudioObjectID: String], from look: Int) {
+        state.withLock { state in
+            state.listeners.known = listeners
+            state.listeners.processes = processes
+            state.listeners.suspects = state.listeners.suspects.filter { $0.value > look }
+            state.applyAll()
         }
     }
 
@@ -67,7 +122,7 @@ package final class RouteLevels: Sendable {
             guard var route = state.routes[id] else { return }
             route.level = level
             state.routes[id] = route
-            mm_send_set_gain(route.send, min(level, state.limits?.limit(route) ?? level))
+            state.apply(route)
         }
     }
 

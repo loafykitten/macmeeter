@@ -88,14 +88,16 @@ package final class ProcessDirectory {
     }
 
     /// Processes that are recording from a device. One that may be, because it won't say what it records from, counts.
-    static func recorders(of device: AudioHardwareDevice) -> Set<AudioObjectID> {
+    /// Nil if macOS won't list them.
+    static func recorders(of device: AudioHardwareDevice) -> Set<AudioObjectID>? {
+        guard let processes = processObjectIDs() else { return nil }
         let uid = try? device.uid
-        return Set((processObjectIDs() ?? []).filter { process in
+        return Set(processes.filter { process in
             guard flag(kAudioProcessPropertyIsRunningInput, of: process) != false else { return false }
-            guard let inputs = objectIDs(
-                PropertyAddress(kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput),
-                of: process
-            ) else { return pid(of: process) != nil }
+            let address = PropertyAddress(kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput)
+            // One that has quit can't say either, but isn't recording. Nor is MacMeeter.
+            guard let pid = pid(of: process), pid != getpid() else { return false }
+            guard let inputs = objectIDs(address, of: process) else { return true }
             return inputs.contains { input in
                 if input == device.id { return true }
                 guard let transport = try? AudioHardwareDevice(id: input).transportType else { return true }
@@ -115,14 +117,19 @@ package final class ProcessDirectory {
         return bundleID
     }
 
-    /// A process that belongs to macOS, such as whatever plays alert sounds, or to nobody else. If another one is
-    /// responsible for it, or macOS won't say, it may be part of an app that is kept out of some mix, so it stays
-    /// unknown and plays as usual.
+    /// A process that belongs to macOS, such as whatever plays alert sounds, or to nobody else. One that may be part of
+    /// an app stays unknown, and plays as usual: the user may be keeping that app out of some mix.
     private static func systemProcess(_ pid: pid_t, _ object: AudioObjectID) -> AppIdentity? {
-        guard isSystemAccount(pid) || responsiblePID(for: pid) == pid, let path = executablePath(of: pid)
-        else { return nil }
+        guard let path = executablePath(of: pid),
+              isSystemAccount(pid) || (responsiblePID(for: pid) == pid && !isPartOfAnApp(path)) else { return nil }
         let name = path.split(separator: "/").last.map(String.init) ?? path
         return AppIdentity(bundleID: bundleID(of: object) ?? name, name: name, url: nil, isApp: false)
+    }
+
+    /// By where it is: in an app that couldn't be read just now, or a service that works for another process. The apps
+    /// in this one folder are parts of macOS.
+    static func isPartOfAnApp(_ path: String) -> Bool {
+        path.contains(".xpc/") || (path.contains(".app/") && !path.hasPrefix("/System/Library/"))
     }
 
     /// macOS doesn't say who is responsible for processes of other accounts. People's own start at 500.
@@ -135,7 +142,8 @@ package final class ProcessDirectory {
     /// The screen reader and what speaks for it. Muting the desktop must not leave someone unable to find the button
     /// that brings it back.
     private static func isLeftAlone(_ app: AppIdentity) -> Bool {
-        !app.isApp && ["com.apple.VoiceOver", "com.apple.speech."].contains { app.bundleID.hasPrefix($0) }
+        !app.isApp && ["com.apple.VoiceOver", "com.apple.ScreenReader", "com.apple.speech."]
+            .contains { app.bundleID.hasPrefix($0) }
     }
 
     /// The app itself, then the app whose bundle it runs from, and only then whoever macOS holds responsible. An app

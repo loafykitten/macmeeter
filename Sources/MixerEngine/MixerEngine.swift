@@ -17,7 +17,7 @@ package final class MixerEngine {
     /// the second.
     var plan = RoutePlan()
     var resolved = RoutePlan()
-    private var desktop = DesktopApps()
+    private(set) var desktop = DesktopApps()
     var isMixing = false
     var sources: [String: SourceRuntime] = [:]
     var outputs: [RoutePlan.Destination: OutputRuntime] = [:]

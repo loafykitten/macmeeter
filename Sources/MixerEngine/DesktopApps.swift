@@ -9,7 +9,8 @@ struct DesktopApps: Equatable {
     /// Bundle identifiers of what has played since the engine started and is still open. Most processes that could play
     /// something never do.
     var apps: [String] = []
-    /// Which of them are recording from each endpoint's microphone.
+    /// Sources of the apps that are recording from each endpoint's microphone. If it isn't certain who is, the endpoint
+    /// isn't listed, and the desktop isn't sent there.
     var listeners: [String: Set<String>] = [:]
 }
 
@@ -29,14 +30,14 @@ extension RoutePlan {
         }
         let outputs = outputs.map { output in
             guard let send = output.sends.first(where: { $0.source == desktopID }) else { return output }
-            var listeners: Set<String> = []
-            if case let .endpoint(id) = output.destination { listeners = desktop.listeners[id] ?? [] }
-            let sends = apps.compactMap { bundleID -> Send? in
-                // An exclusion outlives the app's own source. And an app that records from this microphone would hear
-                // itself: on a call, everyone would hear their own voice come back.
-                let id = Self.appID(bundleID)
-                guard !output.excluded.contains(id), !listeners.contains(bundleID) else { return nil }
-                return Send(source: id, gain: send.gain)
+            // An exclusion outlives the app's own source. And an app that records from this microphone would hear
+            // itself: on a call, everyone would hear their own voice come back.
+            var keptOut: Set<String>? = output.excluded
+            if case let .endpoint(id) = output.destination {
+                keptOut = desktop.listeners[id].map(output.excluded.union)
+            }
+            let sends = apps.map(Self.appID).compactMap { id in
+                keptOut?.contains(id) == false ? Send(source: id, gain: send.gain) : nil
             }
             return Output(id: output.id, destination: output.destination, gain: output.gain, excluded: output.excluded,
                           sends: output.sends.filter { $0.source != desktopID } + sends)
@@ -55,12 +56,27 @@ extension MixerEngine {
             let counts = sources[id] != nil || proven.contains(id) || processes.contains(where: \.isPlaying)
             return counts ? bundleID : nil
         }
+        let sourceOf = processApp.mapValues(RoutePlan.appID)
+        let look = levels.startLooking()
         var listeners: [String: Set<String>] = [:]
         for output in plan.outputs where output.sends.contains(where: { $0.source == desktopID }) {
-            guard case let .endpoint(id) = output.destination, backend.isConnected(output.destination) else { continue }
-            listeners[id] = Set(backend.listeners(to: id).compactMap { processApp[$0] })
+            guard case let .endpoint(id) = output.destination, backend.isConnected(output.destination),
+                  let processes = backend.listeners(to: id) else { continue }
+            let known = processes.compactMap { sourceOf[$0] }
+            // One that belongs to nobody known may be part of any of them.
+            if known.count == processes.count { listeners[id] = Set(known) }
         }
+        levels.setListeners(listeners, processes: sourceOf, from: look)
         return DesktopApps(apps: apps.sorted(), listeners: listeners)
+    }
+
+    /// Whether a destination should carry the desktop but doesn't, because it isn't certain who is recording from it.
+    func isDesktopHeldBack(from destination: RoutePlan.Destination) -> Bool {
+        guard case let .endpoint(id) = destination, let desktopID = plan.desktopID, desktop.listeners[id] == nil
+        else { return false }
+        return plan.outputs.contains { output in
+            output.destination == destination && output.sends.contains { $0.source == desktopID }
+        }
     }
 
     /// One state for all of the desktop's apps.

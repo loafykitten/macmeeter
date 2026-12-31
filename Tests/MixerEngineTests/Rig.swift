@@ -37,6 +37,7 @@ struct Rig {
 
     init() {
         engine = MixerEngine(backend: mac)
+        mac.onProcessChangeAtOnce = { [levels = engine.levels] in levels.suspect($0) }
         mac.outputDevices = [desk: .init(drift: 35), room: .init(rate: 44100, drift: -50, block: 441),
                              headset: .init(rate: 96000, drift: 80, block: 1024), stream: .init(block: 256)]
         mac.inputDevices = ["mic": .init(drift: 20, signal: tone(400, 0.5)),

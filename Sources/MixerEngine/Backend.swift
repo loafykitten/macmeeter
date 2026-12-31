@@ -8,6 +8,8 @@ package protocol AudioBackend: AnyObject {
     var onChange: () -> Void { get set }
     /// Called on the engine's queue when a process starts or stops playing or recording. Only while `watchesProcesses`.
     var onProcessChange: () -> Void { get set }
+    /// Called with that process before `onProcessChange`, on a thread that mustn't wait, even while the queue is busy.
+    var onProcessChangeAtOnce: @Sendable (AudioObjectID) -> Void { get set }
     var watchesProcesses: Bool { get set }
     /// Frames per callback. Smaller is quicker to be heard and costs more CPU. Other apps keep their own size.
     var bufferFrames: Int { get set }
@@ -20,8 +22,8 @@ package protocol AudioBackend: AnyObject {
     var microphoneAllowed: Bool { get }
     /// Whether macOS lets MacMeeter capture other apps, or nil if it won't say.
     var captureAllowed: Bool? { get }
-    /// Processes that are recording from an endpoint's microphone right now, or that may be.
-    func listeners(to endpoint: String) -> Set<AudioObjectID>
+    /// Processes that are recording from an endpoint's microphone right now, or that may be. Nil if macOS won't say.
+    func listeners(to endpoint: String) -> Set<AudioObjectID>?
     func isConnected(_ destination: RoutePlan.Destination) -> Bool
     func isConnected(input uid: String) -> Bool
 

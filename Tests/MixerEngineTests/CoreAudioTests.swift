@@ -22,6 +22,13 @@ import Testing
     let helper = "/Applications/Some Browser.app/Contents/Helpers/Helper.app/Contents/MacOS/Helper"
     #expect(ProcessDirectory.bundleURL(inPath: helper)?.path == "/Applications/Some Browser.app")
     #expect(ProcessDirectory.bundleURL(inPath: "/usr/sbin/coreaudiod") == nil)
+    // Only the desktop asks about these, and it takes nobody's helper for a part of macOS.
+    #expect(ProcessDirectory.isPartOfAnApp(helper))
+    #expect(ProcessDirectory.isPartOfAnApp("/System/Applications/Music.app/Contents/MacOS/Music"))
+    #expect(ProcessDirectory.isPartOfAnApp("/System/Library/Frameworks/A.framework/XPCServices/B.xpc/Contents/MacOS/B"))
+    #expect(!ProcessDirectory.isPartOfAnApp("/usr/sbin/systemsoundserverd"))
+    #expect(!ProcessDirectory
+        .isPartOfAnApp("/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"))
 }
 
 private func runTool(_ path: String, _ arguments: String...) throws {

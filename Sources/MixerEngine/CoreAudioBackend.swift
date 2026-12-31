@@ -8,10 +8,13 @@ import VirtualAudioDriver
 package final class CoreAudioBackend: AudioBackend {
     package var onChange: () -> Void = {}
     package var onProcessChange: () -> Void = {}
+    package var onProcessChangeAtOnce: @Sendable (AudioObjectID) -> Void = { _ in }
     package var watchesProcesses = false {
-        didSet { processWatch = watchesProcesses ? ProcessWatch(queue) { [weak self] in
-            self?.onProcessChange()
-        } : nil }
+        didSet {
+            processWatch = watchesProcesses ? ProcessWatch(queue, atOnce: onProcessChangeAtOnce) { [weak self] in
+                self?.onProcessChange()
+            } : nil
+        }
     }
 
     package var bufferFrames = 256
@@ -50,9 +53,9 @@ package final class CoreAudioBackend: AudioBackend {
         processWatch?.follow([])
     }
 
-    package func listeners(to endpoint: String) -> Set<AudioObjectID> {
-        guard let microphone = try? system.device(forUID: VirtualAudio.microphoneUID(endpoint)),
-              (try? microphone.isRunningInAProcess) != false else { return [] }
+    package func listeners(to endpoint: String) -> Set<AudioObjectID>? {
+        guard let microphone = try? system.device(forUID: VirtualAudio.microphoneUID(endpoint)) else { return nil }
+        if (try? microphone.isRunningInAProcess) == false { return [] }
         return ProcessDirectory.recorders(of: microphone)
     }
 

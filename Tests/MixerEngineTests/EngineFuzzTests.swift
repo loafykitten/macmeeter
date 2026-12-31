@@ -138,17 +138,16 @@ private final class EngineFuzz {
         var isCallMuted = false
         var callExists = true
         var hasDesktop = false
-        /// Whether one of the apps has a source of its own. Otherwise it is part of the desktop, or not mixed.
-        var musicIsOwn = true
-        /// Whether the other one is on the call itself.
+        /// Apps with a source of their own. The others are part of the desktop, or not mixed.
+        var own: Set<String> = ["music"]
+        /// Whether one of them is on the call itself.
         var gameIsListening = false
 
         /// Whether the call may hear a sound from the microphone or one of the apps.
         func allows(_ sound: String) -> Bool {
             let id = sound == "mic" ? sound : RoutePlan.appID(sound)
-            if sound == "game", gameIsListening { return false }
-            let isPartOfDesktop = sound == "game" || (sound == "music" && !musicIsOwn)
-            if isPartOfDesktop, !hasDesktop { return false }
+            let isPartOfDesktop = sound != "mic" && !own.contains(sound)
+            if isPartOfDesktop, !hasDesktop || (sound == "game" && gameIsListening) { return false }
             let source = isPartOfDesktop ? "desktop" : id
             return callExists && !isCallMuted && excluded.isDisjoint(with: [source, id]) &&
                 (sends[source].flatMap(\.self) ?? 0) > 0
@@ -156,8 +155,7 @@ private final class EngineFuzz {
 
         var plan: RoutePlan {
             var call: [RoutePlan.Send] = []
-            let sources = [input("mic"), ownApp("chat")] + (musicIsOwn ? [ownApp("music")] : []) +
-                (hasDesktop ? [desktop] : [])
+            let sources = [input("mic"), ownApp("chat")] + own.sorted().map(ownApp) + (hasDesktop ? [desktop] : [])
             let ids = Set(sources.map(\.id))
             for (source, level) in sends.sorted(by: { $0.key < $1.key })
                 where ids.contains(source) && !excluded.contains(source) {
@@ -190,6 +188,7 @@ private final class EngineFuzz {
         // Every other run has a desktop as well.
         mix.hasDesktop = true
         mix.sends["desktop"] = 1
+        mix.sends["app:game"] = 1
         rig.mac.apps[30] = .init("game") { _, _ in 0 }
     }
 
@@ -222,7 +221,8 @@ private final class EngineFuzz {
     }
 
     private func editAnything() {
-        let source = mix.hasDesktop && oneIn(2) ? "desktop" : oneIn(2) ? "mic" : "app:music"
+        let app = mix.hasDesktop && oneIn(2) ? "game" : "music"
+        let source = mix.hasDesktop && oneIn(2) ? "desktop" : oneIn(2) ? "mic" : RoutePlan.appID(app)
         let kind = Int(upTo(mix.hasDesktop ? 6 : 5))
         log.append("edit \(kind) \(source)")
         change { mix in
@@ -232,7 +232,7 @@ private final class EngineFuzz {
             case 2: mix.excluded.formSymmetricDifference([source])
             case 3: mix.isCallMuted.toggle()
             case 4: mix.callExists.toggle()
-            default: mix.musicIsOwn.toggle()
+            default: mix.own.formSymmetricDifference([app])
             }
         }
     }
@@ -279,18 +279,19 @@ private final class EngineFuzz {
         rig.mac.apps[nextProcess] = app
     }
 
-    /// An app that starts recording can be on the call until the engine hears of it, but no longer.
+    /// The app may be on the call until macOS says that it records, but no longer, however busy the engine is.
     private func joinOrLeaveCall() {
-        let joins = !mix.gameIsListening
-        if !joins { change { $0.gameIsListening = false } }
-        for app in rig.mac.apps.values where app.identity.bundleID == "game" {
-            app.listensTo = joins ? "stream" : nil
+        let endpoint = mix.gameIsListening ? nil : "stream"
+        if endpoint == nil { change { $0.gameIsListening = false } }
+        for (process, app) in rig.mac.apps where app.identity.bundleID == "game" {
+            rig.mac.record(process, from: endpoint)
         }
-        rig.engine.somethingChanged()
-        if joins {
+        if endpoint != nil {
             mix.gameIsListening = true
             record()
         }
+        if oneIn(2) { rig.mac.wait(upTo(0.1)) }
+        rig.engine.somethingChanged()
     }
 
     /// What happened before something was heard on the call, or nil if nothing was.
