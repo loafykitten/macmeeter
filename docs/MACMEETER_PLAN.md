@@ -1,6 +1,6 @@
 # MacMeeter plan
 
-**Status, 30 December 2026:** all five sections are built and tested on simulated devices. The engine has also run on real inputs and outputs, though not yet with captured apps or the installed driver. What remains needs real devices, an administrator password or a paid Apple Developer account, and is listed under each section.
+**Status, 30 December 2026:** all five sections are built and tested on simulated devices. The engine has also run for an hour each on real devices with captured apps and with a real input. The driver has not been installed yet. What remains needs real devices, an administrator password or a paid Apple Developer account, and is listed under each section.
 
 The order changed. The plan began with a live two-app test, but the Mac's audio was in use, so the engine was chosen by design and tested on simulated clocks first. [How the engine works](ENGINE.md) records the reasoning. The live test can still overturn it.
 
@@ -27,8 +27,9 @@ The order changed. The plan began with a live two-app test, but the Mac's audio 
 
 - [x] A test tool with a stable identity: two stand-in apps to two outputs, a third left alone, measured from what each device is sent. See [live-test.sh](../scripts/live-test.sh).
 - [x] Capture is verified for each app before its direct playback is muted. A denied permission is told apart from a paused app, as long as macOS answers a private question about it.
-- [x] Clock drift is corrected. Delay, drift, dropouts and CPU use are all reported, and have been [measured](ENGINE.md#measured-on-real-devices) between one real input and three real outputs.
-- [ ] **Live:** run it for an hour with captured apps, which needs someone to answer the permission prompt. Then the routing and permission parts of the [hardware checklist](HARDWARE_CHECKLIST.md). Keep the report in `docs/measurements/`.
+- [x] Clock drift is corrected. Delay, drift, dropouts and CPU use are all reported, and have been [measured](ENGINE.md#measured-on-real-devices) on real devices.
+- [x] **Live:** an hour with captured apps, and an hour from one input to three outputs, without an interruption.
+- [ ] **Live:** the routing and permission parts of the [hardware checklist](HARDWARE_CHECKLIST.md).
 
 **Passes when** the hour shows independent gains, no duplicate signal, no drift or dropouts, no rerouting when a device is lost, an unaffected third app, and normal playback after quitting and force quitting.
 

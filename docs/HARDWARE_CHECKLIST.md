@@ -21,7 +21,7 @@ scripts/live-test.sh devices --input UID --outputs 'UID;UID;UID' --minutes 60
 
 ## Routing
 
-- [ ] The hour-long live test passes on two outputs with separate clocks.
+- [x] The hour-long live test passes on two outputs with separate clocks.
 - [ ] Three outputs at different sample rates, with more than three inputs.
 - [ ] Unplug each output, and the one that is the system default. Its mix goes silent, nothing moves to another speaker, the others don't flinch, and it returns when plugged back in.
 - [ ] Change the default output, and a device's sample rate, while mixing.

@@ -25,7 +25,7 @@ Every source has its own capture and every output its own callback. Between them
 
 The plan suggested starting with one aggregate device and Core Audio's drift correction, then switching if reconfiguring it disturbed healthy routes. An aggregate has to be rebuilt to add a tap, because one attached later is silently ignored. Rebuilding interrupts everything in it. Losing the device that clocks it does the same. Separate callbacks avoid both by design, and all of their behaviour can be tested without hardware.
 
-**Real inputs and outputs have borne this out: closing and reopening one never disturbed the others. Captured apps still have to.**
+**Real devices and captured apps have borne this out: closing and reopening one never disturbed the others.**
 
 ## Rules that keep it safe
 
@@ -95,21 +95,35 @@ Everything here runs in `swift test` without opening an audio device.
 
 ## Measured on real devices
 
-One stereo USB input to three outputs at once: a USB interface, the built-in speakers and a display. All ran at 48 kHz on an M2 Max with macOS 27.3. No apps were captured.
+On an M2 Max with macOS 27.3. The reports are in [docs/measurements](measurements).
+
+**[Two captured apps](measurements/2026-12-30-apps-hour.md)** to a USB interface and the built-in speakers for an hour, with a third app left alone:
 
 | | Result |
 | --- | --- |
-| Delay in the mixer, by Latency setting | Low 13 to 19 ms, Balanced 21 to 30 ms, Safe 42 to 48 ms |
-| Drift from the input's clock | Under 1 ppm on the other USB device, 7 ppm on the others. All corrected. |
+| Levels | Each app only where it was sent, at the exact level. Nothing heard twice. |
+| Pausing, relaunching and muting one app | The other's route carried on untouched |
+| The whole hour, measured without a break | No gaps, clicks or changes in level. No interruptions. |
+| Delay in the mixer, on Balanced | 20 to 21 ms |
+| Quitting and force quitting | Both apps went back to playing normally |
+| CPU, with the measuring | 1.3% of one core |
+
+**[One stereo USB input](measurements/2026-12-30-devices-hour.md)** to a USB interface, the built-in speakers and a display for an hour:
+
+| | Result |
+| --- | --- |
+| Delay in the mixer, by Latency setting | Low 13 to 19 ms, Balanced 24 to 31 ms, Safe 42 to 48 ms |
+| Drift from the input's clock | Under 1 ppm on the other USB device, 8 ppm on the others. All corrected. |
 | Closing and reopening each output in turn | No interruption on the others |
-| Mixing | 6 µs a callback on average, 11 µs at worst, with 5.3 ms available |
+| The whole hour | Every second of the input arrived. No interruptions. |
+| Mixing | 6 µs a callback on average, 17 µs at worst, with 5.3 ms available |
 | CPU | 1% of one core |
 
 ## Still to be measured on real devices
 
-Run `scripts/live-test.sh`, then work through the [hardware checklist](HARDWARE_CHECKLIST.md). Until then, treat these as open:
+Work through the [hardware checklist](HARDWARE_CHECKLIST.md). Until then, treat these as open:
 
-- Whether taps, muting and handover behave as described on real apps.
+- Taps on everyday apps. The captured ones were made for the test.
 - Latency from end to end. The devices add their own to the mixer's share above.
-- An hour of captured apps.
+- Unplugging, sleep, and other Macs and devices.
 - Whether the installed driver works in the audio server's sandbox. In particular, if the sandbox hides who owns a process, every reader hears silence, and the driver logs why.
