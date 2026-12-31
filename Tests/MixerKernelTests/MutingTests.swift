@@ -28,6 +28,7 @@ import Testing
     #expect(output.left.last == 0)
 }
 
+/// The mixer plays a little behind, so there is always something captured before the change on its way.
 @Test(arguments: ["new", "muted", "off"], [64, 256, 1024])
 func whatWasSaidWhileMutedStaysUnheard(before: String, block: Int) {
     for step in 0 ..< 7 {
@@ -65,6 +66,7 @@ func whatWasSaidWhileMutedStaysUnheard(before: String, block: Int) {
     }
 }
 
+/// The longest run of positive samples. Ringing changes sign too often to make a long one.
 private func longestPositiveRun(_ samples: [Float]) -> Int {
     var run = 0, longest = 0
     for sample in samples {
@@ -74,6 +76,7 @@ private func longestPositiveRun(_ samples: [Float]) -> Int {
     return longest
 }
 
+/// The first block a capture delivers can hold sound from before the send opened.
 @Test(arguments: [0.002, 0.01, 0.018, 0.021, 0.03])
 func sendOpenedBeforeTheFirstCallbackWaitsItsTurn(opening: Double) {
     for block in [128, 512] {
@@ -90,6 +93,7 @@ func sendOpenedBeforeTheFirstCallbackWaitsItsTurn(opening: Double) {
     }
 }
 
+/// However short the mute, and wherever it falls between two callbacks. The audio thread may never see it.
 @Test(arguments: [(48000.0, 256), (48000, 3072), (16000, 1024)], [0.001, 0.01, 0.03, 0.06, 0.123, 0.3])
 func shortMuteStaysUnheard(device: (rate: Double, block: Int), length: Double) {
     for step in 0 ..< 9 {
@@ -114,6 +118,49 @@ func shortMuteStaysUnheard(device: (rate: Double, block: Int), length: Double) {
     }
 }
 
+/// With small buffers, sound arrives so soon that even the fade has to stop short of what is muted.
+@Test(arguments: [48000.0, 96000, 192_000], [64, 128, 256])
+func fadeNeverReachesWhatIsMuted(rate: Double, block: Int) {
+    for length in [0.001, 0.02, 0.3] {
+        for step in 0 ..< 9 {
+            let muting = 1 + Double(step) * 0.00037
+            let simulation = Simulation()
+            // Silent, except while muted.
+            let source = SimulatedSource(rate: rate, block: block) { time, _ in
+                (muting ..< muting + length).contains(time) ? 0.5 : 0
+            }
+            let output = SimulatedOutput(rate: rate, block: block)
+            let send = output.connect(source)
+            simulation.add(source)
+            simulation.add(output)
+            simulation.run(muting)
+            mm_send_set_gain(send, 0)
+            simulation.run(length)
+            mm_send_set_gain(send, 1)
+            simulation.run(0.5)
+            #expect(peak(output.left) < 0.001, "\(rate) Hz, \(block) frames, \(length) s, step \(step)")
+        }
+    }
+}
+
+@Test(arguments: [64, 256, 1024])
+func fadesAreStillSmooth(block: Int) {
+    let simulation = Simulation()
+    let source = SimulatedSource(rate: 48000, block: block, signal: { _, _ in 0.5 })
+    let output = SimulatedOutput(rate: 48000, block: block)
+    let send = output.connect(source)
+    simulation.add(source)
+    simulation.add(output)
+    simulation.run(1)
+    output.forget()
+    mm_send_set_gain(send, 0)
+    simulation.run(0.2)
+    #expect(output.left.last == 0 && mm_send_is_silent(send))
+    // At the very least over the 2 ms that are always kept in hand.
+    #expect(largestStep(output.left) < 0.5 / 90)
+}
+
+/// A device can change its streams while it is running. Reading on with the old layout would pick up another input.
 @Test func buffersInAnotherLayoutAreIgnored() throws {
     let capture = try #require(mm_capture_create(48000, mm_channel(buffer: 0, offset: 0, stride: 1),
                                                  mm_channel(buffer: 0, offset: 0, stride: 1)))

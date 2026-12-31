@@ -35,6 +35,12 @@ struct mm_send {
     uint64_t opened_at;
     uint64_t opened_time;
     uint32_t mutes_seen;
+    // While it fades out: the first frame that may have been captured after it was muted.
+    double muted_from;
+    bool closing;
+    // When this callback and the one before it began. One callback can ask for several blocks.
+    uint64_t now;
+    uint64_t previous;
     float gain;
     float fade;
     bool open;               // on, and not silenced
@@ -212,6 +218,7 @@ static void stop_running(mm_send *send, uint64_t now, uint64_t written, bool ran
 
 void mm_send_restart(mm_send *send) {
     send->open = false;
+    send->closing = false;
     send->running = false;
     send->fade = 0;
     send->starved_at = 0;
@@ -281,6 +288,10 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
 
 void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint64_t time, uint64_t now,
                  double ahead, mm_scratch *scratch) {
+    if (now != send->now) {
+        send->previous = send->now;
+        send->now = now;
+    }
     float target = atomic_load_explicit(&send->target, memory_order_acquire);
     uint32_t mutes = atomic_load_explicit(&send->mutes, memory_order_relaxed);
     // Muted since the last callback, if only for a moment. Fade out all the way before opening again.
@@ -307,6 +318,15 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     const mm_clock *clock = &send->clock;
     double rate = capture->rate;
     double clock_now = (double)clock->position + ((double)(int64_t)(time - clock->host_time)) / clock->ticks_per_frame;
+
+    if (target > 0) {
+        send->closing = false;
+    } else if (!send->closing) {
+        // It was muted some time after the last callback.
+        send->closing = true;
+        send->muted_from = (double)clock->position +
+            (double)(int64_t)(send->previous - clock->host_time) / clock->ticks_per_frame;
+    }
 
     double ratio = send->nominal;
     if (send->running) {
@@ -347,6 +367,12 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     bool kept = true;
     bool direct = false;
     uint64_t step_fp = (uint64_t)llround(ratio * FP_SCALE);
+    if (send->closing) {
+        // Fade within what was captured before the mute. With small buffers that is less than a whole ramp.
+        double left_to_play = floor((send->muted_from - half - 1 - (double)position - fraction) / ratio);
+        if (left_to_play < 1) gain = 0;
+        else if (gain > step * left_to_play) step = gain / (float)left_to_play;
+    }
     // Resample from a private copy, a window at a time. The history can change at any moment.
     for (uint32_t done = 0; done < ready;) {
         uint32_t count = (uint32_t)((MM_WINDOW - filter->taps - 2) / ratio);

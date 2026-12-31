@@ -9,6 +9,7 @@ import MixerKernel
 package final class MixerEngine {
     let backend: AudioBackend
     package let meters = MeterHub()
+    package let levels = RouteLevels()
     package private(set) var status = EngineStatus()
 
     var plan = RoutePlan()

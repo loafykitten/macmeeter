@@ -315,8 +315,9 @@ private extension MixerPanel {
         if model.isDemo { return "Demo only. Your Mac’s audio is unchanged." }
         if !model.isMixing { return "Stopped. Added apps play at their own volume." }
         if mix.sources.isEmpty { return "Your Mac plays as usual until you add something." }
-        let place = mix.session.captureAllowed ? "heard only through" : "playing outside"
-        return "Added apps are \(place) this mix."
+        if !mix.session.captureAllowed { return "Added apps are playing outside this mix." }
+        if mix.hasAppsOutside { return "Some added apps may be playing outside this mix." }
+        return "Added apps are heard only through this mix."
     }
 
     func summaryLabel(_ first: Bus) -> some View {

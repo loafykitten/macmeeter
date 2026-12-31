@@ -25,7 +25,7 @@ package final class LiveEngine: @unchecked Sendable {
 
     // `queue` guards everything below except `pending`.
     private let queue = DispatchQueue(label: "MacMeeter.engine", qos: .userInitiated)
-    private let backend: CoreAudioBackend
+    private let backend: any AudioBackend
     private let engine: MixerEngine
     private let onReport: @Sendable (Report) -> Void
     private var report: Report?
@@ -41,12 +41,16 @@ package final class LiveEngine: @unchecked Sendable {
     private var serverRestarts = 0
     private let pending = Mutex<Request?>(nil)
 
-    /// `onReport` runs on the engine's queue whenever something changes.
-    package init(bufferFrames: Int, onReport: @escaping @Sendable (Report) -> Void) {
-        backend = CoreAudioBackend(queue: queue)
+    private let levels: RouteLevels
+
+    /// `onReport` runs on the engine's queue whenever something changes. Only tests need another backend.
+    package init(bufferFrames: Int, backend makeBackend: (DispatchQueue) -> any AudioBackend = CoreAudioBackend.init,
+                 onReport: @escaping @Sendable (Report) -> Void) {
+        backend = makeBackend(queue)
         backend.bufferFrames = bufferFrames
         engine = MixerEngine(backend: backend)
         meters = engine.meters
+        levels = engine.levels
         self.onReport = onReport
         queue.async { [self] in
             backend.onChange = { [weak self] in self?.perform { $0.refresh() } }
@@ -55,10 +59,12 @@ package final class LiveEngine: @unchecked Sendable {
         }
     }
 
-    /// Use this plan, or stop mixing if it is nil. Only the latest of several quick calls is applied.
+    /// Use this plan, or stop mixing if it is nil. Whatever it turns down goes down at once. The rest follows when the
+    /// engine's queue gets to it, and then only the latest of several quick calls is applied.
     /// `endpoints` lists every virtual microphone that should exist, whether or not this plan feeds it. Nil leaves the
     /// driver alone.
     package func apply(_ plan: RoutePlan?, endpoints: [Endpoint]?) {
+        levels.limit(to: plan ?? RoutePlan())
         let isIdle = pending.withLock { request in
             defer { request = Request(plan: plan, endpoints: endpoints) }
             return request == nil
@@ -97,7 +103,12 @@ package final class LiveEngine: @unchecked Sendable {
     }
 
     package func statistics(output: RoutePlan.Destination) -> OutputStatistics? {
-        queue.sync { engine.statistics(output: output) }
+        onQueue { $0.statistics(output: output) }
+    }
+
+    /// Wait for everything asked so far, then look at the engine.
+    func onQueue<Result>(_ body: (MixerEngine) -> Result) -> Result {
+        queue.sync { body(engine) }
     }
 
     /// Give apps their own playback back before quitting. macOS does the same if this runs out of time.

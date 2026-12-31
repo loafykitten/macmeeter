@@ -6,12 +6,9 @@ import VirtualAudioDriver
 
 /// Opens real devices and taps. Used only from the queue it is given.
 package final class CoreAudioBackend: AudioBackend {
-    /// Called on `queue` when an open device has changed and needs another look.
-    var onChange: () -> Void = {}
-    /// Frames per callback. Smaller is quicker to be heard and costs more CPU. Other apps keep their own size.
+    package var onChange: () -> Void = {}
     package var bufferFrames = 256
-    /// False while the installed driver isn't the one this version works with.
-    var canUseEndpoints = true
+    package var canUseEndpoints = true
 
     private let queue: DispatchQueue
     private let system = AudioHardwareSystem.shared

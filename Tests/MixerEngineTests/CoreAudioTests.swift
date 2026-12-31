@@ -165,13 +165,13 @@ private func change(_ setting: AudioObjectPropertySelector) {
 @Test func newsArrivesEvenWhileTheQueueIsBusy() async throws {
     let early = Mutex(0), late = Mutex(0)
     let queue = DispatchQueue(label: "MacMeeterTests.busy")
-    let address = PropertyAddress(kAudioHardwarePropertySleepingIsAllowed)
+    let address = PropertyAddress(kAudioHardwarePropertyPowerHint)
     let watch = PropertyWatch(AudioObjectID(kAudioObjectSystemObject), address, queue: queue,
                               atOnce: { early.withLock { $0 += 1 } }, onChange: { late.withLock { $0 += 1 } })
     #expect(watch != nil)
     let busy = DispatchSemaphore(value: 0)
     queue.async { busy.wait() }
-    change(kAudioHardwarePropertySleepingIsAllowed)
+    change(kAudioHardwarePropertyPowerHint)
     try await Task.sleep(for: .milliseconds(300))
     #expect(early.withLock { $0 } == 1 && late.withLock { $0 } == 0)
     busy.signal()

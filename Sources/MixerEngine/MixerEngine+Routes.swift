@@ -11,13 +11,9 @@ extension MixerEngine {
                 }
                 continue
             }
-            var gains: [String: Float] = [:]
-            gains.reserveCapacity(output.sends.count)
-            for send in output.sends where output.excluded.isEmpty || !output.excluded.contains(send.source) {
-                gains[send.source] = send.gain * output.gain
-            }
+            let levels = output.levels
             for route in runtime.routes {
-                let allowed = gains[route.source] ?? 0
+                let allowed = levels[route.source] ?? 0
                 if allowed < route.gain { route.gain = allowed }
             }
         }
@@ -35,11 +31,13 @@ extension MixerEngine {
             runtime.isIncomplete = false
             for send in output.sends where output.excluded.isEmpty || !output.excluded.contains(send.source) {
                 let targetGain = send.gain * output.gain
-                for capture in sources[send.source]?.captures ?? [] {
+                guard let source = sources[send.source] else { continue }
+                for capture in source.captures {
                     let route: Route
                     if let existing = old.removeValue(forKey: ObjectIdentifier(capture)) {
                         route = existing
-                    } else if let new = Route(id: routesMade, source: send.source, capture: capture, output: unit) {
+                    } else if let new = Route(id: routesMade, source: source, capture: capture,
+                                              to: output.destination, on: unit, levels: levels) {
                         routesMade += 1
                         route = new
                         changed = true

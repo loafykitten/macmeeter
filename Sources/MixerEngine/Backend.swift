@@ -4,6 +4,13 @@ import MixerKernel
 
 /// Everything the engine needs from Core Audio. Tests replace it with devices on simulated clocks.
 package protocol AudioBackend: AnyObject {
+    /// Called on the engine's queue when an open device has changed and needs another look.
+    var onChange: () -> Void { get set }
+    /// Frames per callback. Smaller is quicker to be heard and costs more CPU. Other apps keep their own size.
+    var bufferFrames: Int { get set }
+    /// False while the installed driver isn't the one this version works with.
+    var canUseEndpoints: Bool { get set }
+
     var processes: [AudioProcess] { get }
     /// The audio server restarted, and what was known about processes no longer applies.
     func forgetProcesses()

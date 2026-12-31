@@ -120,19 +120,36 @@ private func rename(_ profiles: inout Profiles, channels names: [String]) {
 @Test func twoOfTheSameModelAreNotOffered() {
     let old = Device(id: "old", name: "Interface"), one = Device(id: "1", name: "Interface")
     let two = Device(id: "2", name: "Interface")
-    var hardware = Hardware(inputs: [old], outputs: [old], channelNames: ["old": ["Mic"], "1": ["Mic"], "2": ["Mic"]])
-    var mix = Mix(hardware: hardware)
-    mix.addInput(old)
-    hardware.inputs = [one, two]
-    hardware.outputs = [two, one]
-    mix.updateHardware(hardware)
-    #expect(mix.possibleReplacement(for: .personal) == nil && mix.possibleReplacement(for: .input(old)) == nil)
-    mix.replaceDevice(of: .input(old), with: one)
-    #expect(mix.unavailableReason(.input(old)) == "Disconnected")
-    hardware.inputs = [one]
-    hardware.outputs = [one]
-    mix.updateHardware(hardware)
-    #expect(mix.possibleReplacement(for: .personal) == one && mix.possibleReplacement(for: .input(old)) == one)
+    /// The old one is gone, and these are here instead.
+    func mix(_ inputs: [Device], _ outputs: [Device]) -> Mix {
+        var hardware = Hardware(inputs: [old], outputs: [old, .speakers],
+                                channelNames: ["old": ["Mic"], "1": ["Mic"], "2": ["Mic"]])
+        var mix = Mix(hardware: hardware)
+        mix.addInput(old)
+        hardware.inputs = inputs
+        hardware.outputs = outputs + [.speakers]
+        mix.updateHardware(hardware)
+        return mix
+    }
+    func offers(_ mix: Mix) -> [Device?] {
+        [mix.possibleReplacement(for: .personal), mix.possibleReplacement(for: .input(old))]
+    }
+    #expect(offers(mix([one], [one])) == [one, one])
+    #expect(offers(mix([one, two], [two, one])) == [nil, nil])
+    // One of them is in use as an input already, and the other as an output.
+    var taken = mix([one, two], [one, two])
+    taken.addInput(one)
+    taken.assign(two, to: .room)
+    #expect(taken.busMix(.room).device == two && taken.channels[.input(one)] != nil && offers(taken) == [nil, nil])
+    // Together they could do what the old one did, but not as one device.
+    #expect(offers(mix([one], [two])) == [nil, nil])
+    // Many small USB devices are separate for input and output, and always were.
+    var separate = Mix(hardware: Hardware(inputs: [one], outputs: [old, .speakers], channelNames: ["1": ["Mic"]]))
+    separate.updateHardware(Hardware(inputs: [one], outputs: [two, .speakers], channelNames: ["1": ["Mic"]]))
+    #expect(separate.possibleReplacement(for: .personal) == two)
+    var refused = mix([one, two], [one, two])
+    refused.replaceDevice(of: .input(old), with: one)
+    #expect(refused.unavailableReason(.input(old)) == "Disconnected")
 }
 
 /// Clicks through the real window, because closing a sheet is up to SwiftUI.

@@ -78,21 +78,31 @@ final class Route {
     /// The whole way from source to device: the send's level times the output's. Ramping one number means that
     /// swapping which of the two is muted can't let a moment of sound through.
     var gain: Float = 0 {
-        didSet {
-            if gain != oldValue { mm_send_set_gain(send, gain) }
-        }
+        didSet { if gain != oldValue { levels.set(id, to: gain) } }
     }
 
-    init?(id: Int, source: String, capture: Capture, output: OutputUnit) {
+    private let levels: RouteLevels
+
+    init?(
+        id: Int,
+        source: SourceRuntime,
+        capture: Capture,
+        to destination: RoutePlan.Destination,
+        on output: OutputUnit,
+        levels: RouteLevels
+    ) {
         guard let send = mm_send_create(capture.unit.capture, mm_output_sample_rate(output.mixer))
         else { return nil }
         self.id = id
-        self.source = source
+        self.source = source.id
         self.capture = capture
         self.send = send
+        self.levels = levels
+        levels.add(id, send: send, to: destination, from: source.id, source.kind)
     }
 
     deinit {
+        levels.remove(id)
         mm_send_free(send)
     }
 }

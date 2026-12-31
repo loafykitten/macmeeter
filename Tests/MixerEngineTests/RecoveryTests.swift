@@ -142,7 +142,6 @@ import Testing
     #expect(rig.mac.log.count == 3)
 }
 
-/// What was heard before permission went away proves nothing about what a new tap will hear.
 /// One helper couldn't be captured. The rest of the app is still in the mix, and has to be reported that way.
 @Test func partlyCapturedAppIsStillReportedAsMixed() {
     let rig = Rig()
@@ -247,8 +246,6 @@ func inputIsNotReopenedOnAnotherChannel(before: String, after: String) throws {
     #expect(rig.engine.status.sources["line"] == .running)
 }
 
-/// Two apps that have been heard and have since gone quiet.
-/// Waking the Mac, answering a prompt and pressing Try again all come through here.
 /// Both mixes are silent, one because the source is muted and the other because the output is.
 @Test func swappingWhichMuteIsOnNeverLetsSoundThrough() throws {
     let rig = Rig()

@@ -41,7 +41,7 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 - **A new tap opens before the old one closes**, so an app is never heard twice or let go in between.
 - **What is playing is reported as playing.** If one helper of an app can't be captured, the rest of the app is still in the mix, and the window says so. Someone may be about to join a call.
 - **A failed question isn't an answer.** If macOS can't list processes, nothing is taken to have quit. If it can't describe a device's inputs, the device isn't opened.
-- **What was captured while a send was off or muted stays unheard.** The mixer plays a little behind, so there is always some on its way. A send that opens begins with what is captured from that moment on, even after a mute too short for the audio thread to notice.
+- **What was captured while a send was off or muted stays unheard.** The mixer plays a little behind, so there is always some on its way. A send that opens begins with what is captured from that moment on, even after a mute too short for the audio thread to notice. One that closes fades out within what was captured before.
 - **Old sound is never replayed.** A send never goes back past what it has played, and one that ran dry skips to what comes after the pause. A reader that was held up drops the block if the history changed underneath it. After an output stopped for a while, as when the Mac sleeps, it starts again from silence with only what is captured from then on.
 - **The driver never calls the audio server from inside a property setter.** Doing so can hang all audio on the Mac. See [BlackHole issue 910](https://github.com/ExistentialAudio/BlackHole/issues/910).
 
@@ -51,7 +51,7 @@ The plan suggested starting with one aggregate device and Core Audio's drift cor
 | --- | --- |
 | A tap can't change which processes it covers. | Helpers found together share a tap. Ones that start later get another. Each tap is judged by its own sound. |
 | Tapping by bundle ID misses Safari's audio process. | Processes are found live and credited to the app they run from, or failing that, the app responsible for them. |
-| Opening the first tap waits until someone answers the permission prompt. Measured on macOS 27.3. | Devices open on the engine's own queue, so the window stays usable. Changes to the mix wait with it. |
+| Opening the first tap waits until someone answers the permission prompt. Measured on macOS 27.3. | Devices open on the engine's own queue, so the window stays usable. Turning down, muting and switching off don't wait for it: [RouteLevels](../Sources/MixerEngine/RouteLevels.swift) applies them at once. Other changes do. |
 | Buffer sizes are private to each process. Measured on macOS 27.3. | Latency settings don't affect other apps using the same device. |
 | A tap may never run without an output device beside it. | Each tap is clocked by the built-in speakers, which can't be unplugged. Macs without them use the default output, then any other. |
 | macOS 26 taps can go silent after some minutes. | An app that was heard, still says it is playing, and is silent for 8 seconds gets a new tap. After three tries it is shown as quiet, because a pause looks the same. **Reconnect** in its menu starts over. |

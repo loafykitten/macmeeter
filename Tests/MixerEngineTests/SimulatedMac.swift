@@ -36,6 +36,9 @@ final class SimulatedMac: AudioBackend {
         }
     }
 
+    var onChange: () -> Void = {}
+    var bufferFrames = 512
+    var canUseEndpoints = true
     let simulation = Simulation()
     var outputDevices: [RoutePlan.Destination: OutputDevice] = [:]
     var inputDevices: [String: InputDevice] = [:]

@@ -53,10 +53,14 @@ package struct RoutePlan: Equatable {
             self.sends = sends
         }
 
-        /// How loud a source should be on this output, from its send and the output's own level.
-        func gain(of source: String) -> Float {
-            guard !excluded.contains(source), let send = sends.first(where: { $0.source == source }) else { return 0 }
-            return send.gain * gain
+        /// How loud each source should be on this output, from its send and the output's own level.
+        var levels: [String: Float] {
+            var levels: [String: Float] = [:]
+            levels.reserveCapacity(sends.count)
+            for send in sends where !excluded.contains(send.source) {
+                levels[send.source] = send.gain * gain
+            }
+            return levels
         }
     }
 

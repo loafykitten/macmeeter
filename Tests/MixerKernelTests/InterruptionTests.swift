@@ -148,11 +148,6 @@ func soundFromBeforeSleepingIsNotHeardAfterwards(clock: String, pause: Double) {
     }
 }
 
-/// The mixer plays a little behind, so there is always something captured before the change on its way.
-/// The longest run of positive samples. Ringing changes sign too often to make a long one.
-/// The first block a capture delivers can hold sound from before the send opened.
-/// However short the mute, and wherever it falls between two callbacks. The audio thread may never see it.
-/// A device can change its streams while it is running. Reading on with the old layout would pick up another input.
 @Test func skippedOutputCallbacksAreCounted() {
     let simulation = Simulation()
     let output = SimulatedOutput(rate: 48000, block: 64)

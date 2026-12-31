@@ -163,11 +163,19 @@ private struct Rig {
     #expect(rig.model.profiles.mix.unavailableReason(.music) == nil && rig.model.quittingChangesPlayback)
     #expect(rig.model.notices.map(\.id) == ["failed " + Bus.virtualMic.key, "failed " + Source.music.rawValue])
     #expect(!rig.model.notices.contains { $0.text.contains("silent") })
+    #expect(rig.model.profiles.mix.hasAppsOutside)
     // Nothing of it is in the mix, but the app itself isn't silent either.
     report.status.sources = [Source.music.rawValue: .failed("The tap would not open.")]
     rig.model.receive(report)
     #expect(!rig.model.profiles.mix.summary(.virtualMic).contains("Music") && !rig.model.quittingChangesPlayback)
     #expect(rig.model.notices.last?.text.contains("plays as usual") == true)
+    #expect(rig.model.profiles.mix.hasAppsOutside)
+    report.status.sources = [Source.music.rawValue: .waiting]
+    rig.model.receive(report)
+    #expect(rig.model.profiles.mix.hasAppsOutside)
+    report.status.sources = [Source.music.rawValue: .running]
+    rig.model.receive(report)
+    #expect(!rig.model.profiles.mix.hasAppsOutside)
     // An app that has gone quiet is still muted, so quitting would let it go.
     report.status.sources = [Source.music.rawValue: .quiet]
     rig.model.receive(report)

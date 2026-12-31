@@ -38,6 +38,7 @@ import Testing
     #expect(rig.mac.playsDirectly(10) && rig.mac.playsDirectly(20))
 }
 
+/// What was heard before permission went away proves nothing about what a new tap will hear.
 @Test func soundFromBeforeLosingPermissionMutesNobody() {
     let rig = Rig()
     rig.mac.captureAllowed = true
@@ -61,6 +62,7 @@ import Testing
     #expect(!rig.mac.playsDirectly(10) && rig.hears(desk, 1000, at: 0.5))
 }
 
+/// Two apps that have been heard and have since gone quiet.
 private func quietRig() -> Rig {
     let rig = Rig()
     rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")], outputs: [output(desk, ["music": 1, "chat": 1])]))
@@ -82,6 +84,7 @@ private func quietRig() -> Rig {
     #expect(!rig.mac.playsDirectly(10) && rig.hears(desk, 1000, at: 0.5))
 }
 
+/// Waking the Mac, answering a prompt and pressing Try again all come through here.
 @Test func tryingEverythingAgainReleasesNobody() {
     let rig = quietRig()
     rig.mac.forget()

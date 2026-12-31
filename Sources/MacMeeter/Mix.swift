@@ -304,6 +304,16 @@ struct Mix: Codable, Equatable {
     }
 }
 
+extension Mix {
+    /// Whether some added app may be heard outside this mix: not captured yet, not all of it, or not at all.
+    var hasAppsOutside: Bool {
+        sources.contains { source in
+            !source.isInput && (session.waiting.contains(source) || session.problems[source] != nil ||
+                session.partial[source.rawValue] != nil)
+        }
+    }
+}
+
 // Some devices get a new identity when they are plugged into another port. Matching them by name is a guess, and
 // guessing wrong could open the wrong microphone, so these only offer a match for the user to accept.
 
@@ -311,19 +321,26 @@ extension Mix {
     func possibleReplacement(for bus: Bus) -> Device? {
         guard !bus.isVirtual, let missing = outputs[bus]?.device,
               !hardware.outputs.contains(where: { $0.id == missing.id }) else { return nil }
-        return Self.only(availableOutputs, named: missing.name)
+        return replacement(for: missing, among: hardware.outputs, available: availableOutputs)
     }
 
     func possibleReplacement(for source: Source) -> Device? {
         guard source.isInput, let missing = channels[source]?.device,
               !hardware.inputs.contains(where: { $0.id == missing.id }) else { return nil }
-        return Self.only(availableInputs, named: missing.name)
+        return replacement(for: missing, among: hardware.inputs, available: availableInputs)
     }
 
-    /// With several of the same model connected, nobody could tell which one a question is about.
-    private static func only(_ devices: [Device], named name: String) -> Device? {
-        let matches = devices.filter { $0.name == name }
-        return matches.count == 1 ? matches[0] : nil
+    /// The one connected device of the same model. With several, nobody could tell which one a question is about, and
+    /// that is so even if the others are in use already.
+    private func replacement(for missing: Device, among connected: [Device], available: [Device]) -> Device? {
+        let same = connected.filter { $0.name == missing.name }
+        guard same.count == 1, available.contains(same[0]) else { return nil }
+        // If it was both a microphone and an output, one device has to stand in for both.
+        let wasInput = channels.values.contains { $0.device?.id == missing.id }
+        let wasOutput = outputs.values.contains { $0.device?.id == missing.id }
+        let everyone = hardware.inputs + hardware.outputs
+        guard wasInput, wasOutput else { return same[0] }
+        return everyone.allSatisfy { $0.name != missing.name || $0.id == same[0].id } ? same[0] : nil
     }
 
     /// Keep the label, icon, level and sends, and use `device` from now on.
