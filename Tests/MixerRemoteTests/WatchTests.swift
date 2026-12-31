@@ -259,6 +259,30 @@ private final class Pair {
     #expect(watch.isConnected && watch.store.isLive && !watch.store.isWaiting)
 }
 
+/// The watch has been told that an output went down, but the phone lost its connection before the Mac heard of it.
+@MainActor
+@Test func watchCannotCountOnWhatTheMacNeverHeard() {
+    let phone = MixerStore(), desk = WatchDesk(phone), status = WatchUpdate.Status.connected(mac: "Mac")
+    var mix = RemoteMix.demo
+    mix.outputs[0].isMuted = true
+    var sent: [RemoteMessage] = []
+    phone.receive(.mix(mix, acknowledged: 0))
+    phone.send = { sent.append($0) }
+    let down = RemoteMessage.command(.setLevel(level, 5), place: mix.place, number: 1)
+    _ = desk.answer(WatchRequest(messages: [down], needsAll: true), status: status)
+    #expect(sent == [down])
+    // Back before the watch asks again.
+    phone.disconnected()
+    phone.receive(.mix(mix, acknowledged: 0))
+    let unmute = RemoteMessage.command(.setOutputMuted("personal", false), place: mix.place, number: 2)
+    let update = desk.answer(WatchRequest(messages: [unmute]), status: status)
+    #expect(update.wasLate && sent == [down])
+    #expect(update.messages == [.levels([.init(key: level, level: 85)], acknowledged: 2)])
+    // Now that it knows, it can ask again.
+    #expect(!desk.answer(WatchRequest(messages: [unmute]), status: status).wasLate)
+    #expect(sent.count == 2)
+}
+
 /// The phone knows more than the watch: another device is in that output now.
 @MainActor
 @Test func watchCannotUnmuteAnotherDevice() {

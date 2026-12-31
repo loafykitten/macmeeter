@@ -48,6 +48,8 @@ public final class MixerStore {
     /// What the Mac last said, without anything it hasn't answered yet.
     @ObservationIgnored private var confirmed: RemoteMix?
     @ObservationIgnored private var pending: [Pending] = []
+    /// How often the connection was lost, and what the Mac hadn't answered with it.
+    @ObservationIgnored private(set) var losses = 0
     /// `confirmed` with everything pending done to it, levels included.
     @ObservationIgnored private var shown: RemoteMix?
     @ObservationIgnored private var levels: [RemoteLevel: Level] = [:]
@@ -151,6 +153,7 @@ public final class MixerStore {
 
     /// Forget what the Mac hasn't answered. Doing it later, when the user has moved on, would be a surprise.
     public func disconnected() {
+        losses += 1
         pending = []
         askedForIcons = []
         show(confirmed)

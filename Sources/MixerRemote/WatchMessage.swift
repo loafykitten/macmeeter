@@ -41,7 +41,8 @@ public struct WatchUpdate: Codable, Equatable, Sendable {
     }
 
     public var status: Status
-    /// Whether the question came too late, and nothing it asked for was done.
+    /// Whether nothing the question asked for was done: it came too late, or counted on something that was lost on its
+    /// way to the Mac.
     public var wasLate: Bool
     public var messages: [MacMessage]
     private var levels: [UInt8]?
@@ -84,6 +85,8 @@ public final class WatchDesk {
     /// Its last command, and the last one it knows was passed on.
     private var acknowledged = 0
     private var told = 0
+    /// The store's, at the last answer.
+    private var losses: Int
     private var wantedIcons: Set<String> = []
     /// The newest levels it hasn't had.
     public var meters: MeterFrame?
@@ -92,6 +95,7 @@ public final class WatchDesk {
     public init(_ store: MixerStore, shrink: @escaping (Data) -> Data = { $0 }) {
         self.store = store
         self.shrink = shrink
+        losses = store.losses
     }
 
     public func answer(_ request: WatchRequest, status: WatchUpdate.Status) -> WatchUpdate {
@@ -99,7 +103,8 @@ public final class WatchDesk {
             known = nil
             acknowledged = 0
         }
-        let isLate = request.isLate
+        let isLate = request.isLate || store.losses != losses
+        losses = store.losses
         for message in request.messages {
             pass(message, isLate: isLate)
         }
