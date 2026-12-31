@@ -118,6 +118,28 @@ func shortMuteStaysUnheard(device: (rate: Double, block: Int), length: Double) {
     }
 }
 
+/// It never got to play before the mute, so nothing from before it may turn up afterwards either.
+@Test func muteWhileWaitingToStartLeavesNoBlip() {
+    for step in 0 ..< 60 {
+        let simulation = Simulation()
+        let muting = 1 + Double(step) * 0.0005
+        let source = SimulatedSource(rate: 48000, block: 256) { time, _ in time < muting ? 0.5 : 0 }
+        let output = SimulatedOutput(rate: 48000, block: 256)
+        let send = output.connect(source, gain: 0)
+        simulation.add(source)
+        simulation.add(output)
+        simulation.run(1)
+        mm_send_set_gain(send, 1)
+        simulation.run(muting - 1)
+        guard !mm_send_get_stats(send).running else { continue }
+        output.forget()
+        mm_send_set_gain(send, 0)
+        mm_send_set_gain(send, 1)
+        simulation.run(0.3)
+        #expect(peak(output.left) < 0.001, "muted after \(step * 5 / 10) ms")
+    }
+}
+
 /// With small buffers, sound arrives so soon that even the fade has to stop short of what is muted.
 @Test(arguments: [48000.0, 96000, 192_000], [64, 128, 256])
 func fadeNeverReachesWhatIsMuted(rate: Double, block: Int) {
@@ -222,28 +244,27 @@ func pauseDuringTheFirstBlocksUncoversNothing(pause: Double) {
     }
     mm_output_set_gain(output, 1)
     _ = withUnsafePointer(to: send) { mm_output_set_sends(output, $0, 1) }
-    let unmuted = 48000 + 180
-    var loudest: Float = 0
-    for frame in stride(from: 0, to: 96000, by: 64) {
-        var stamp = AudioTimeStamp()
-        stamp.mFlags = [.sampleTimeValid, .hostTimeValid]
+    // Each output callback of 256 frames begins on time, but gets to its work 192 frames later.
+    let unmuted = 48000 - 48000 % 256 + 180
+    var loudest: Float = 0, captured = 0
+    var stamp = AudioTimeStamp()
+    stamp.mFlags = [.sampleTimeValid, .hostTimeValid]
+    for began in stride(from: 0, to: 96000, by: 256) {
+        let working = began + 192
         // Captured in larger blocks, so that some of it is always still on its way.
-        if (frame + 64) % 512 == 0 {
-            let first = frame + 64 - 512
-            stamp.mSampleTime = Double(first)
-            stamp.mHostTime = Simulation.ticks(Double(first) / rate)
-            var samples = (first ..< frame + 64).map { Float($0 < unmuted ? 0.5 : 0) }
+        while captured + 512 <= working {
+            stamp.mSampleTime = Double(captured)
+            stamp.mHostTime = Simulation.ticks(Double(captured) / rate)
+            var samples = (captured ..< captured + 512).map { Float($0 < unmuted ? 0.5 : 0) }
+            captured += 512
             withBuffers(&samples, channels: 1) {
-                mm_capture_process(capture, $0, &stamp, Simulation.ticks(Double(frame + 64) / rate))
+                mm_capture_process(capture, $0, &stamp, Simulation.ticks(Double(captured) / rate))
             }
         }
-        var samples = [Float](repeating: 0, count: 64)
-        // Each output callback begins on time, but mixes 192 frames later.
-        guard frame >= 128 else { continue }
-        if frame + 64 >= unmuted { mm_send_set_gain(send, 1) }
-        let began = frame + 64 - 192
+        if working >= unmuted { mm_send_set_gain(send, 1) }
+        var samples = [Float](repeating: 0, count: 256)
         stamp.mSampleTime = Double(began)
-        stamp.mHostTime = Simulation.ticks(Double(began + 64) / rate)
+        stamp.mHostTime = Simulation.ticks(Double(began + 256) / rate)
         withBuffers(&samples, channels: 1) {
             mm_output_process(output, $0, &stamp, Simulation.ticks(Double(began) / rate))
         }

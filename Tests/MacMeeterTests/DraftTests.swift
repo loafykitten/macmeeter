@@ -188,6 +188,29 @@ private func rename(_ profiles: inout Profiles, channels names: [String]) {
     #expect(mix.possibleReplacement(for: .personal) == two && mix.possibleReplacement(for: .input(one)) == two)
 }
 
+/// The other half of the new one belongs to something else, so the two could never come together on it.
+@Test func interfaceWithAHalfInUseIsNotOffered() {
+    let devices = ["A", "B", "C"].map { Device(id: $0, name: "Interface") }
+    func hardware(_ here: [Int]) -> Hardware {
+        Hardware(inputs: here.map { devices[$0] }, outputs: here.map { devices[$0] } + [.speakers, .display],
+                 channelNames: ["A": ["Mic"], "B": ["Mic"], "C": ["Mic"]])
+    }
+    var mix = Mix(hardware: hardware([0]))
+    mix.addInput(devices[0])
+    mix.updateHardware(hardware([1]))
+    mix.assign(devices[1], to: .room)
+    #expect(mix.busMix(.room).device == devices[1] && mix.possibleReplacement(for: .input(devices[0])) == nil)
+    // Two of them were in use, and one new one can only stand in for one.
+    var both = Mix(hardware: hardware([0, 1]))
+    both.addInput(devices[0])
+    both.addInput(devices[1])
+    #expect(both.busMix(.personal).device == devices[0] && both.busMix(.room).device == devices[1])
+    both.updateHardware(hardware([2]))
+    both.replaceDevice(of: .personal, with: devices[2])
+    #expect(both.possibleReplacement(for: .input(devices[1])) == nil)
+    #expect(both.possibleReplacement(for: .input(devices[0])) == devices[2])
+}
+
 /// Identical interfaces come and go, a half at a time, and the user says yes to everything. The microphone and the
 /// output started out on one of them, so a yes must never leave them on two.
 @Test func randomReconnectingNeverSplitsAnInterface() {

@@ -93,3 +93,19 @@ struct BusMix: Codable, Equatable, DeviceLabel {
     var level: Int
     var muted = false
 }
+
+extension Int {
+    var clampedToPercent: Int {
+        Swift.min(100, Swift.max(0, self))
+    }
+}
+
+extension String {
+    var trimmed: String {
+        trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func matches(_ other: String) -> Bool {
+        localizedCaseInsensitiveCompare(other) == .orderedSame
+    }
+}

@@ -266,7 +266,7 @@ static void finish(mm_send *send, float target, uint32_t mutes) {
 }
 
 /// Choose where to read from so the capture's next block always lands before it is needed.
-static bool start_running(mm_send *send, double clock_now, double ahead, uint64_t now, uint64_t written) {
+static bool start_running(mm_send *send, float target, double clock_now, double ahead, uint64_t now, uint64_t written) {
     const mm_clock *clock = &send->clock;
     double rate = send->capture->rate;
     if (send->starved_at != 0) {
@@ -293,7 +293,6 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
     send->correction = 0;
     send->fade = 0;
     // It starts from silence, so there is nothing to fade down from if it was turned down meanwhile.
-    float target = atomic_load_explicit(&send->target, memory_order_relaxed);
     if (send->gain > target) send->gain = target;
     send->running = true;
     send->waiting = false;
@@ -362,7 +361,7 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     bool delivered = !send->waiting || written != send->waiting_after;
     bool current = delivered && ((double)(int64_t)(now - clock->host_time)) / clock->ticks_per_frame <
         clock->block * 3 + clock->lateness + 0.050 * rate;
-    if (!send->running && !(current && start_running(send, clock_now, ahead, now, written))) {
+    if (!send->running && !(current && start_running(send, target, clock_now, ahead, now, written))) {
         send->gain = approach(send->gain, target, step * frames);
         finish(send, target, mutes);
         return;

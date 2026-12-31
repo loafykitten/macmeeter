@@ -50,6 +50,7 @@ extension MixerEngine {
             capture.history.playingSince = isPlaying ? capture.history.playingSince ?? now : nil
         }
 
+        letGoOfStalled(runtime, now: now)
         if runtime.captures.contains(where: { $0.heardAt != nil }) { proven.insert(runtime.id) }
         captureAll(processes, of: runtime, muting: proven.contains(runtime.id), now: now)
         runtime.state = appState(of: runtime, now: now)
@@ -61,15 +62,18 @@ extension MixerEngine {
         let ids = Set(processes.map(\.id))
         var isComplete = true
         for old in runtime.captures {
-            let isStuck = needsReplacing(old, now: now)
+            let isDead = !old.unit.isHealthy
+            let isStuck = isDead || needsReplacing(old, now: now)
             guard isStuck || old.isLive != muting else { continue }
             isComplete = false
-            guard runtime.retry.isDue(at: now) else { return }
-            let isOpen = openTap(on: old.processes.intersection(ids), for: runtime, muting: muting, replacing: old,
-                                 now: now)
-            if isStuck, isOpen {
+            if runtime.retry.isDue(at: now),
+               openTap(on: old.processes.intersection(ids), for: runtime, muting: muting, replacing: old, now: now) {
+                guard isStuck else { continue }
                 old.history.rebuilds += 1
                 old.history.rebuiltAt = now
+            } else if isDead {
+                // It hears nothing, but would go on muting the app. Let the app play as usual until a new one opens.
+                close([old], of: runtime)
             }
         }
         // A tap can't change which processes it covers, so new ones get their own.
@@ -118,14 +122,23 @@ extension MixerEngine {
         return proven.isEmpty && runtime.captures.contains { isSilent($0, for: 3, now: now) } ? .noSignal : .waiting
     }
 
-    /// Whether a tap has stopped calling back, or delivers only silence from an app that was heard and is still
-    /// playing. macOS 26 has a fault that causes the second. A pause looks the same, so give up after three tries.
+    /// Close taps that have stopped calling back. The next one may stop as well, so the app plays as usual until one
+    /// has
+    /// heard it.
+    private func letGoOfStalled(_ runtime: SourceRuntime, now: Double) {
+        let stalled = runtime.captures.filter { $0.unit.isHealthy && now - $0.advancedAt > 3 }
+        guard !stalled.isEmpty else { return }
+        proven.remove(runtime.id)
+        close(stalled, of: runtime)
+        runtime.retry.failed(AudioFailure("Its capture stopped."), at: now)
+    }
+
+    /// Whether a tap delivers only silence from an app that was heard and is still playing. macOS 26 has a fault that
+    /// causes this. A pause looks the same, so give up after three tries.
     private func needsReplacing(_ capture: Capture, now: Double) -> Bool {
         let history = capture.history
         if let heardAt = capture.heardAt, heardAt > history.rebuiltAt { history.rebuilds = 0 }
-        if !capture.unit.isHealthy { return true }
         guard history.rebuilds < 3, now - history.rebuiltAt > 10 else { return false }
-        if now - capture.advancedAt > 3 { return true }
         return capture.isLive && isSilent(capture, now: now)
     }
 

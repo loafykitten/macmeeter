@@ -337,7 +337,9 @@ extension Mix {
         // One device was both, so one device has to be both again. Stay with the other half if that is here.
         let everyone = (hardware.inputs + hardware.outputs).filter { $0.name == missing.name }
         if everyone.contains(where: { $0.id == other }) { return device.id == other ? device : nil }
-        return everyone.count == 2 && everyone.allSatisfy { $0.id == device.id } ? device : nil
+        // Otherwise it has to be complete, with nothing else on its other half already.
+        let otherAvailable = isInput ? availableOutputs : availableInputs
+        return everyone.count == 2 && otherAvailable.contains { $0.id == device.id } ? device : nil
     }
 
     /// The device that goes with this one the other way: itself if it is used both ways, or wherever the other half of
@@ -379,21 +381,5 @@ extension Mix {
             outputs[bus]?.exclusions.insert(new)
         }
         session.problems[source] = nil
-    }
-}
-
-extension Int {
-    var clampedToPercent: Int {
-        Swift.min(100, Swift.max(0, self))
-    }
-}
-
-extension String {
-    var trimmed: String {
-        trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    func matches(_ other: String) -> Bool {
-        localizedCaseInsensitiveCompare(other) == .orderedSame
     }
 }

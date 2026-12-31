@@ -276,7 +276,11 @@ private extension MixerPanel {
             MixerRow(
                 source: source, mix: mix, sizes: sizes,
                 animate: animate, showDivider: source != sources.last, liveMix: liveMix,
-                editSource: { editor = .input(source) },
+                editSource: {
+                    // Offer the channels it has now. Nobody hears about a change to one that isn't open.
+                    model.refreshDevices()
+                    editor = .input(source)
+                },
                 enableSend: { enable(source, $0) }
             )
             .equatable()

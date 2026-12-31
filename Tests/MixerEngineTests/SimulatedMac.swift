@@ -51,6 +51,8 @@ final class SimulatedMac: AudioBackend {
     var captureAllowed: Bool?
     /// Mimics the macOS fault that leaves taps silent. New ones work once it clears.
     var tapsAreStuck = false
+    /// New taps open, but never call back.
+    var newTapsAreFrozen = false
     /// Runs while a tap is opening, which can take a while on a real Mac.
     var whileOpeningTap: () -> Void = {}
     var failing: Set<String> = []
@@ -64,7 +66,12 @@ final class SimulatedMac: AudioBackend {
     private(set) var log: [String] = []
     private var generation = 0
     private var inputSources: [SimulatedSource] = []
-    fileprivate var taps: [ObjectIdentifier: (processes: Set<AudioObjectID>, muting: Bool)] = [:]
+    fileprivate var taps: [ObjectIdentifier: Tap] = [:]
+    fileprivate struct Tap {
+        let unit: SimulatedCaptureUnit
+        let processes: Set<AudioObjectID>
+        let muting: Bool
+    }
 
     var processes: [AudioProcess] {
         apps.map { AudioProcess(id: $0.key, app: $0.value.identity, isPlaying: $0.value.isPlaying) }
@@ -161,9 +168,9 @@ final class SimulatedMac: AudioBackend {
             }
         }
         feeding = source
-        simulation.add(source)
+        if !newTapsAreFrozen { simulation.add(source) }
         let unit = SimulatedCaptureUnit(mac: self, source: source, input: nil)
-        taps[ObjectIdentifier(unit)] = (processes, muting)
+        taps[ObjectIdentifier(unit)] = Tap(unit: unit, processes: processes, muting: muting)
         return unit
     }
 
@@ -190,6 +197,20 @@ final class SimulatedMac: AudioBackend {
     /// Silence the taps that are open now, for good. Ones opened later work.
     func stopHearing() {
         generation += 1
+    }
+
+    /// The device that times the taps changed, so each stops listening. It goes on muting its app until it is closed.
+    func breakTaps() {
+        for tap in taps.values {
+            mm_capture_hold(tap.unit.capture)
+            tap.unit.isBroken = true
+        }
+        onChange()
+    }
+
+    /// The taps stop calling back without a word.
+    func freezeTaps() {
+        taps.values.forEach { simulation.remove($0.unit.source) }
     }
 
     /// Stop every input calling back, as a wedged device does.
@@ -226,6 +247,7 @@ private final class SimulatedOutputUnit: OutputUnit {
 private final class SimulatedCaptureUnit: CaptureUnit {
     let source: SimulatedSource
     let input: String?
+    var isBroken = false
     private let mac: SimulatedMac
 
     init(mac: SimulatedMac, source: SimulatedSource, input: String?) {
@@ -233,6 +255,10 @@ private final class SimulatedCaptureUnit: CaptureUnit {
         self.source = source
         self.input = input
         super.init(capture: source.capture)
+    }
+
+    override var isHealthy: Bool {
+        !isBroken
     }
 
     override func setBufferFrames(_ frames: Int) {

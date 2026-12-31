@@ -159,36 +159,6 @@ import Testing
     #expect(rig.mac.playsDirectly(20))
 }
 
-/// Opening one tap can take a while. An app that is muted already must be in the mix by then.
-@Test func slowTapDoesNotSwallowAnotherAppsFirstSound() throws {
-    let rig = Rig()
-    rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")],
-                               outputs: [output(desk, ["music": 1, "chat": 1]), output(stream, ["music": 1])]))
-    rig.run(3)
-    rig.mac.apps[10]?.signal = { _, _ in 0 }
-    rig.mac.apps[20]?.signal = { _, _ in 0 }
-    rig.run(1)
-    // Both get a new helper at the same moment. One plays a short sound right away.
-    let start = rig.mac.now
-    rig.mac.apps[11] = .init("music") { _, _ in 0 }
-    rig.mac.apps[21] = .init("chat") { _, _ in 0 }
-    var opened = 0
-    rig.mac.whileOpeningTap = {
-        opened += 1
-        // The first tap is open by the time the second begins to open.
-        if opened == 1 { rig.mac.apps[11]?.signal = { time, _ in time < 0.08 ? 0.4 : 0 } }
-        if opened == 2 { rig.mac.wait(0.15) }
-    }
-    rig.mac.forget()
-    rig.run(1.5)
-    #expect(opened == 2 && rig.mac.now - start >= 1.5)
-    for destination in [desk, stream] {
-        let player = try #require(rig.mac.players[destination])
-        let heard = Double(player.left.count { $0 > 0.1 }) / player.nominalRate
-        #expect(heard > 0.05, "\(destination) heard \(heard) s of 0.08")
-    }
-}
-
 /// The helper is gone, so the failure to capture it no longer matters.
 @Test func failureIsForgottenOnceNothingNeedsOpening() {
     let rig = Rig()

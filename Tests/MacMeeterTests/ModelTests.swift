@@ -145,6 +145,34 @@ private struct Rig {
     #expect(rig.model.notices.isEmpty)
 }
 
+/// An interface can move its channels without leaving, and only the engine notices.
+@MainActor
+@Test func channelsThatMovedInPlaceShowUp() throws {
+    let suite = "MacMeeterTests." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    nonisolated(unsafe) var hardware = Hardware.fixture
+    hardware.channelNames[Device.line.id] = ["Mic 1", "Mic 2"]
+    let model = MixerModel(store: ProfileStore(defaults: defaults, preview: nil), readHardware: { hardware },
+                           center: NotificationCenter())
+    let source = Source.input(.line)
+    model.profiles.mix.addInput(.line)
+    model.profiles.mix.setEnabled(true, source, .virtualMic)
+    #expect(model.profiles.mix.usableChannels(source) != nil)
+    var report = LiveEngine.Report()
+    report.status.isMixing = true
+    model.receive(report)
+    hardware.channelNames[Device.line.id] = ["Loopback 1", "Loopback 2", "Mic 1", "Mic 2"]
+    // Something else changed, and then the interface did.
+    report.status.sources[source.rawValue] = .running
+    model.receive(report)
+    #expect(model.profiles.mix.usableChannels(source) != nil)
+    report.deviceChanges += 1
+    model.receive(report)
+    #expect(model.profiles.mix.unavailableReason(source) == "Choose a channel")
+    #expect(Draft(.input(source), of: model.profiles).channelNames.count == 4)
+}
+
 /// An app that was just added can wait for a permission prompt, and it plays as usual until someone answers.
 @MainActor
 @Test func appWithoutAReportMayStillPlayOutside() throws {

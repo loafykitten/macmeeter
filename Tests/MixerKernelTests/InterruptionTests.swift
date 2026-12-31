@@ -159,6 +159,40 @@ func soundFromBeforeSleepingIsNotHeardAfterwards(clock: String, pause: Double) {
     #expect(mm_output_get_stats(output.output).gaps == 1)
 }
 
+/// As after a stall, or on waking. It says nothing about the callbacks to come.
+@Test(arguments: [(48000.0, 3.0), (192_000, 0.35), (192_000, 3), (16000, 1)])
+func oneVeryLateCallbackDoesNotSilenceWhatOpensNext(rate: Double, late: Double) throws {
+    let channel = mm_channel(buffer: 0, offset: 0, stride: 1)
+    let capture = try #require(mm_capture_create(rate, channel, channel))
+    let output = try #require(mm_output_create(rate, channel, channel, true))
+    let send = try #require(mm_send_create(capture, rate))
+    defer {
+        _ = mm_output_set_sends(output, nil, 0)
+        mm_output_free(output)
+        mm_send_free(send)
+        mm_capture_free(capture)
+    }
+    mm_output_set_gain(output, 1)
+    _ = withUnsafePointer(to: send) { mm_output_set_sends(output, $0, 1) }
+    mm_send_set_gain(send, 1)
+    var heardAt: Double?
+    for block in 0 ..< Int(2 * rate / 512) {
+        let time = Double(block * 512) / rate
+        var stamp = AudioTimeStamp()
+        stamp.mFlags = [.sampleTimeValid, .hostTimeValid]
+        stamp.mSampleTime = Double(block * 512)
+        // The very first is stamped as if it had been captured long ago.
+        stamp.mHostTime = Simulation.ticks(block == 0 ? time - late : time)
+        var samples = [Float](repeating: 0.5, count: 512)
+        let now = Simulation.ticks(time + 512 / rate)
+        withBuffers(&samples, channels: 1) { mm_capture_process(capture, $0, &stamp, now) }
+        stamp.mHostTime = Simulation.ticks(time + 1024 / rate)
+        withBuffers(&samples, channels: 1) { mm_output_process(output, $0, &stamp, now) }
+        if heardAt == nil, peak(samples) > 0.4 { heardAt = time }
+    }
+    #expect(try #require(heardAt) < 0.45)
+}
+
 /// Run with `--sanitize=thread`. Frames say where they belong, so a read that mixes old and new gives itself away.
 @Test func readersNeverSeeHistoryChange() async throws {
     let capture = try #require(mm_capture_create(48000, mm_channel(buffer: 0, offset: 0, stride: 2),

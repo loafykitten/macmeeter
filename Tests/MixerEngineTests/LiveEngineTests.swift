@@ -141,6 +141,18 @@ private func call(_ microphone: Float?, on channels: InputChannels = .mono(0), w
     #expect(rig.live.onQueue { $0.status.refusal } == nil)
 }
 
+@Test func changedDevicesAreReported() {
+    let mac = Rig().mac
+    nonisolated(unsafe) var changes = 0
+    let live = LiveEngine(bufferFrames: 512, backend: { _ in mac }, onReport: { changes = $0.deviceChanges })
+    live.apply(call(1), endpoints: nil)
+    live.onQueue { _ in
+        mac.wait(1)
+        mac.onChange()
+    }
+    #expect(live.onQueue { _ in changes } == 1)
+}
+
 @Test func laterPlanTakesTheRefusalBack() {
     let rig = LiveRig()
     rig.apply(call(1), thenRun: 1)

@@ -237,13 +237,15 @@ final class MixerModel {
     /// Show what the engine says without treating it as an edit.
     func receive(_ new: LiveEngine.Report) {
         let serverRestarted = new.serverRestarts != (report?.serverRestarts ?? 0)
+        let deviceChanged = new.deviceChanges != (report?.deviceChanges ?? 0)
         report = new
         showReport()
         if serverRestarted {
             // Listeners don't survive the audio server restarting, and devices may have changed meanwhile.
             if hardwareTask != nil { watchHardware() }
-            refreshDevices()
         }
+        // It may have moved its channels, which nothing else announces.
+        if serverRestarted || deviceChanged { refreshDevices() }
     }
 
     private func showReport() {

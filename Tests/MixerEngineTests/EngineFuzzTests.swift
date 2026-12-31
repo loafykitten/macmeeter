@@ -6,13 +6,98 @@ import Testing
 /// Whatever happens to devices, apps, permission and the mix, a call hears a source only while it is sent there. Here
 /// each source makes a sound only while it isn't, so the call has to stay silent.
 ///
-///     FUZZ=20 swift test -c release -Xswiftc -enable-testing --filter 'nothingReaches|nothingEscapes'
+///     FUZZ=20 swift test -c release -Xswiftc -enable-testing --filter 'nothingReaches|nothingEscapes|appsAreAlways'
 @Test(arguments: 0 ..< 8)
 func nothingReachesACallUninvited(group: Int) {
     for seed in 0 ..< 12 * rounds {
         let fuzz = EngineFuzz(seed: UInt64(group * 1_000_000 + seed))
         let leak = fuzz.run(steps: 60)
         #expect(leak == nil, "seed \(group * 1_000_000 + seed): \(leak ?? "")")
+    }
+}
+
+/// An added app is in the mix or plays as usual: never heard twice, and silent for no longer than it takes to notice
+/// that a tap doesn't work.
+@Test(arguments: 0 ..< 8)
+func appsAreAlwaysHeardOnce(group: Int) {
+    for seed in 0 ..< 2 * rounds {
+        let fuzz = AppFuzz(seed: UInt64(group * 1_000_000 + seed))
+        let problem = fuzz.run(steps: 12)
+        #expect(problem == nil, "seed \(group * 1_000_000 + seed): \(problem ?? "")")
+    }
+}
+
+private final class AppFuzz {
+    private let rig = Rig()
+    private var random: SplitMix
+    private var nextProcess: UInt32 = 100
+    private var log: [String] = []
+
+    init(seed: UInt64) {
+        random = SplitMix(seed: seed)
+    }
+
+    private func oneIn(_ count: Int) -> Bool {
+        Int(random.next() * Double(count)) == 0
+    }
+
+    private func upsetTaps(_ kind: Int) {
+        switch kind {
+        case 0: rig.mac.failing.formSymmetricDifference(["tap"])
+        case 1: rig.mac.breakTaps()
+        case 2: rig.mac.freezeTaps()
+        case 3: rig.mac.newTapsAreFrozen.toggle()
+        default: rig.engine.reconnect(oneIn(2) ? "music" : "chat")
+        }
+    }
+
+    private func upsetTheRest(_ kind: Int) {
+        let mac = rig.mac
+        switch kind {
+        case 5:
+            mac.captureAllowed = mac.captureAllowed == false
+            mac.captureWorks = mac.captureAllowed != false
+        case 6, 7:
+            // Relaunched. Each app keeps to one process, so that its level says how often it is heard.
+            let old: UInt32 = mac.apps.keys.sorted()[kind - 6]
+            nextProcess += 1
+            mac.apps[nextProcess] = mac.apps.removeValue(forKey: old)
+        case 8: mac.outputDevices[stream] = mac.outputDevices[stream] == nil ? .init(block: 256) : nil
+        default: rig.engine.setBufferFrames(oneIn(2) ? 128 : 1024)
+        }
+    }
+
+    /// How each app was heard in the last second, unless it was handed over meanwhile.
+    private func listen() -> (silent: [String], twice: [String]) {
+        let before = Set(rig.mac.apps.keys.filter(rig.mac.playsDirectly))
+        rig.run(1.2)
+        var silent: [String] = [], twice: [String] = []
+        for (process, playing) in rig.mac.apps where before.contains(process) == rig.mac.playsDirectly(process) {
+            let name = playing.identity.bundleID, mixed = rig.level(desk, name == "music" ? 1000 : 1500)
+            if before.contains(process), mixed > 0.01 { twice.append(name) }
+            if !before.contains(process), abs(mixed - 0.5) > 0.01 { silent.append(name) }
+        }
+        return (silent, twice)
+    }
+
+    /// What happened before an app was lost or heard twice, or nil if none was.
+    func run(steps: Int) -> String? {
+        rig.mac.captureAllowed = true
+        rig.engine.apply(RoutePlan(sources: [app("music"), app("chat")],
+                                   outputs: [output(desk, ["music": 1, "chat": 1]), output(stream, ["chat": 1])]))
+        for _ in 0 ..< steps {
+            let kind = Int(random.next() * 10)
+            log.append("\(kind)")
+            if kind < 5 { upsetTaps(kind) } else { upsetTheRest(kind) }
+            rig.run(random.next() * 6)
+            let first = listen()
+            if !first.twice.isEmpty { return "\(first.twice) twice after \(log.joined(separator: " "))" }
+            guard !first.silent.isEmpty else { continue }
+            rig.run(3)
+            let silent = listen().silent.filter(first.silent.contains)
+            if !silent.isEmpty { return "\(silent) silent after \(log.joined(separator: " "))" }
+        }
+        return nil
     }
 }
 

@@ -12,6 +12,8 @@ package final class LiveEngine: @unchecked Sendable {
         package var endpointProblem: String?
         /// How many times the audio server has restarted. Anything listening to it has to start over.
         package var serverRestarts = 0
+        /// How many times an open device has changed, as when an interface moves its channels.
+        package var deviceChanges = 0
 
         package init() {}
     }
@@ -42,6 +44,7 @@ package final class LiveEngine: @unchecked Sendable {
     private var endpoints: [Endpoint]?
     private var watches: [PropertyWatch] = []
     private var serverRestarts = 0
+    private var deviceChanges = 0
     private let pending = Mutex<Request?>(nil)
 
     private let levels: RouteLevels
@@ -56,7 +59,10 @@ package final class LiveEngine: @unchecked Sendable {
         levels = engine.levels
         self.onReport = onReport
         queue.async { [self] in
-            backend.onChange = { [weak self] in self?.perform { $0.refresh() } }
+            backend.onChange = { [weak self] in
+                self?.deviceChanges += 1
+                self?.perform { $0.refresh() }
+            }
             startWatching()
             perform(checkingDriver: true) { _ in }
         }
@@ -73,7 +79,7 @@ package final class LiveEngine: @unchecked Sendable {
             defer {
                 // One that will be refused must not take the place of a good one that is still waiting.
                 request = isRefused ? Request(change: request?.change, refused: plan)
-                    : Request(change: (plan, endpoints))
+                    : Request(change: (plan, endpoints ?? request?.change?.endpoints))
             }
             return request == nil
         }
@@ -84,8 +90,11 @@ package final class LiveEngine: @unchecked Sendable {
                 return request
             }
             guard let request else { return }
-            let endpointsChanged = request.change.map { $0.endpoints != self.endpoints } ?? false
-            if let change = request.change { self.endpoints = change.endpoints }
+            var endpointsChanged = false
+            if let endpoints = request.change?.endpoints, endpoints != self.endpoints {
+                self.endpoints = endpoints
+                endpointsChanged = true
+            }
             perform(checkingDriver: endpointsChanged) { engine in
                 if let change = request.change {
                     if let plan = change.plan { engine.apply(plan) } else { engine.stop() }
@@ -145,6 +154,7 @@ package final class LiveEngine: @unchecked Sendable {
         }
         change(engine)
         new.status = engine.status
+        new.deviceChanges = deviceChanges
         if new != report {
             report = new
             onReport(new)

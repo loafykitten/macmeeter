@@ -6,6 +6,7 @@
 #include <string.h>
 
 #define MM_MASK (MM_HISTORY - 1)
+#define MAX_LATE_SECONDS 0.1       // most to allow for callbacks that run late
 #define MAX_GAP (MM_HISTORY / 8)  // longest gap to fill, in frames
 
 static double ticks_per_second;
@@ -165,6 +166,7 @@ void mm_capture_process(mm_capture *capture, const AudioBufferList *input, const
         // The source stopped and came back, or its clock was reset. Keep the two stretches of audio apart.
         mm_count(&capture->gaps, 1);
         atomic_store_explicit(&capture->fresh_from, written, memory_order_relaxed);
+        capture->lateness = 0;
     } else if (missing >= 1) {
         // Fill a short gap with silence, so later audio keeps its place on the clock.
         mm_count(&capture->gaps, 1);
@@ -186,9 +188,10 @@ void mm_capture_process(mm_capture *capture, const AudioBufferList *input, const
         : now - (uint64_t)(frames * ticks_per_frame);
     answer_mark(capture, written, host_time, ticks_per_frame, frames);
     double lateness = ((double)(int64_t)(now - host_time)) / ticks_per_frame - frames;
-    // Forget an unusually late callback over a few seconds.
+    // Forget an unusually late callback over a few seconds. One that is later still, as after a stall, says nothing
+    // about the next. Waiting for more like it could take longer than there is history.
     double remembered = capture->lateness * 0.999;
-    capture->lateness = lateness > remembered ? lateness : remembered;
+    capture->lateness = fmin(fmax(lateness, remembered), MAX_LATE_SECONDS * capture->rate);
 
     uint32_t sequence = atomic_load_explicit(&capture->sequence, memory_order_relaxed);
     atomic_store_explicit(&capture->sequence, sequence + 1, memory_order_relaxed);
