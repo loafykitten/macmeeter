@@ -104,7 +104,7 @@ import Testing
     var name = Draft(.input(capture), of: rig.model.profiles)
     name.name = "Host"
 
-    #expect(rig.now(.setDevice(output: "personal", device: Device.display.id)) == nil)
+    #expect(rig.now(.setDevice(output: "personal", device: Device.display.id, hearing: [capture.rawValue])) == nil)
     #expect(input.save(to: &rig.model.profiles) == .refused)
     #expect(rig.model.profiles.mix.usableChannels(capture) == .mono(0))
     // It says why, keeps what was chosen, and takes a second yes.
@@ -143,6 +143,64 @@ import Testing
     #expect(rig.now(.setOutputMuted("personal", true)) == nil)
     #expect(rig.model.perform(edit, in: seen.place) == nil)
     #expect(rig.model.profiles.mix.usableChannels(capture) == .mono(1))
+}
+
+/// Two things go wrong at once. Being told of one is no yes to the other.
+@MainActor
+@Test func sheetsAskAboutEachChange() throws {
+    let rig = try RaceRig()
+    defer { rig.close() }
+    rig.model.profiles.mix.setInputChannels(.mono(0), of: capture)
+    rig.model.profiles.mix.setEnabled(false, capture, .room)
+    var named = Draft(.input(capture), of: rig.model.profiles)
+    named.name = "Guest"
+    named.inputChannels = .mono(1)
+    var moved = Draft(.input(capture), of: rig.model.profiles)
+    #expect(rig.now(.startSend(source: capture.rawValue, output: "room")) == nil)
+
+    #expect(rig.now(.editInput(source: Source.input(.interface).rawValue, name: "Guest", symbol: nil,
+                               channels: nil)) == nil)
+    #expect(named.save(to: &rig.model.profiles) == .refused)
+    named.name = "Second guest"
+    #expect(named.save(to: &rig.model.profiles) == .refused && named.problem != nil)
+
+    rig.hardware.channelNames[Device.capture.id] = ["Left", "Right", "Loopback"]
+    rig.connect(rig.hardware)
+    moved.followChannels(of: rig.model.profiles)
+    moved.inputChannels = .mono(1)
+    #expect(moved.save(to: &rig.model.profiles) == .refused && moved.problem != nil)
+    #expect(rig.model.profiles.mix.usableChannels(capture) != .mono(1))
+    #expect(moved.save(to: &rig.model.profiles) == .saved(new: nil))
+}
+
+/// Someone picks speakers for an output that carried only apps. Meanwhile a microphone has been sent there.
+@MainActor
+@Test func anotherDeviceNeverPlaysAnInputTheUserDidNotSeeThere() throws {
+    let rig = try RaceRig()
+    defer { rig.close() }
+    rig.model.profiles.mix.setEnabled(false, capture, .personal)
+    let seen = rig.seen
+    #expect(seen.inputs(heardIn: "personal").isEmpty)
+    #expect(rig.now(.startSend(source: capture.rawValue, output: "personal")) == nil)
+    func choose(_ seen: RemoteMix) -> String? {
+        rig.model.perform(.setDevice(output: "personal", device: Device.display.id,
+                                     hearing: seen.inputs(heardIn: "personal")), in: seen.place)
+    }
+    #expect(choose(seen) != nil)
+    #expect(rig.model.profiles.mix.busMix(.personal).device != .display)
+    #expect(choose(rig.seen) == nil)
+    #expect(rig.model.profiles.mix.busMix(.personal).device == .display)
+}
+
+/// It lets an app play at its own volume for a while, so nobody gets it for one that works.
+@MainActor
+@Test func onlySilentAppsCanReconnect() throws {
+    let rig = try RaceRig()
+    defer { rig.close() }
+    let id = Source.music.rawValue
+    #expect(rig.seen.source(id)?.canReconnect == false && rig.now(.reconnect(source: id)) != nil)
+    rig.model.profiles.mix.session.quiet = [.music]
+    #expect(rig.seen.source(id)?.canReconnect == true && rig.now(.reconnect(source: id)) == nil)
 }
 
 /// The Mac only finds out while it is doing the edit.

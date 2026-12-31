@@ -3,6 +3,8 @@ import Foundation
 /// Goes up when either side could no longer understand the other.
 public let remoteProtocolVersion = 1
 
+// `hello` and `welcome` say which version each side has, so those have to stay readable for every other version.
+
 /// From the Mac to a remote.
 public enum MacMessage: Codable, Equatable, Sendable {
     /// The first message on every connection. `time` is the Mac's clock, for `TimedMessage`.
@@ -40,19 +42,19 @@ public enum RemoteMessage: Codable, Equatable, Sendable {
     case icon(bundleID: String)
 }
 
-/// How a remote's messages travel. A busy network or Mac can hold one up for seconds, and by then the remote has shown
-/// that it wasn't done.
+/// How a remote's messages travel once it has said hello. A busy network or Mac can hold one up for seconds, and by
+/// then the remote has shown that it wasn't done.
 public struct TimedMessage: Codable, Sendable {
-    /// How late the Mac still does something, in seconds. By then a remote that hears nothing has given up too.
-    public static let limit = 3.0
+    /// How long a remote waits for a Mac that has gone quiet, in seconds.
+    public static let patience = 3.0
 
     public let message: RemoteMessage
-    /// When it was sent, in seconds on the Mac's clock. 0 until the Mac has said what that is.
-    public let time: Double
+    /// When the remote gives up on it, in seconds on the Mac's clock.
+    public let expires: Double
 
-    public init(_ message: RemoteMessage, time: Double) {
+    public init(_ message: RemoteMessage, expires: Double) {
         self.message = message
-        self.time = time
+        self.expires = expires
     }
 }
 

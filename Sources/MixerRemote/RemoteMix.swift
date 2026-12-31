@@ -63,6 +63,13 @@ public extension RemoteMix {
     }
 }
 
+public extension RemoteMix {
+    /// The inputs that come out of an output.
+    func inputs(heardIn output: String) -> Set<String> {
+        Set(sources.filter { $0.kind == .input && outputs(hearing: $0).contains(output) }.map(\.id))
+    }
+}
+
 public struct RemoteSource: Codable, Equatable, Identifiable, Sendable {
     public enum Kind: Codable, Equatable, Sendable {
         case app(bundleID: String)
@@ -85,12 +92,15 @@ public struct RemoteSource: Codable, Equatable, Identifiable, Sendable {
     public var status: String?
     /// False while it can't be heard. Its settings can still be changed.
     public var isAvailable: Bool
+    /// Whether starting over with it could help.
+    public var canReconnect: Bool
     /// By output. One that is missing has never been set.
     public var sends: [String: RemoteSend]
 
     public init(id: String, kind: Kind, name: String, detail: String? = nil, symbol: String,
                 channels: RemoteChannelChoice? = nil, isMuted: Bool = false,
-                status: String? = nil, isAvailable: Bool = true, sends: [String: RemoteSend] = [:]) {
+                status: String? = nil, isAvailable: Bool = true,
+                canReconnect: Bool = false, sends: [String: RemoteSend] = [:]) {
         self.id = id
         self.kind = kind
         self.name = name
@@ -100,6 +110,7 @@ public struct RemoteSource: Codable, Equatable, Identifiable, Sendable {
         self.isMuted = isMuted
         self.status = status
         self.isAvailable = isAvailable
+        self.canReconnect = canReconnect
         self.sends = sends
     }
 

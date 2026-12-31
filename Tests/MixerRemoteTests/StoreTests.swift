@@ -36,6 +36,25 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
     #expect(store.level(level).value == 20)
 }
 
+/// Unmuted by accident and muted again at once. It was muted before, so what the Mac last said is no proof.
+@MainActor
+@Test func onlyTheLastMuteCounts() {
+    let (store, _) = connectedStore()
+    let place = RemoteMix.demo.place
+    var mix = RemoteMix.demo
+    mix.apply(.setSourceMuted("input:mic", true))
+    store.receive(.mix(mix, acknowledged: 0))
+    store.perform(.setSourceMuted("input:mic", false), in: place)
+    store.perform(.setSourceMuted("input:mic", true), in: place)
+    #expect(store.unansweredMutes == ["input:mic"])
+    mix.apply(.setSourceMuted("input:mic", false))
+    store.receive(.mix(mix, acknowledged: 1))
+    #expect(store.mix?.source("input:mic")?.isMuted == true && store.unansweredMutes == ["input:mic"])
+    mix.apply(.setSourceMuted("input:mic", true))
+    store.receive(.mix(mix, acknowledged: 2))
+    #expect(store.mix?.source("input:mic")?.isMuted == true && store.unansweredMutes.isEmpty)
+}
+
 @MainActor
 @Test func draggingIsNotPulledBackByOlderAnswers() throws {
     let (store, _) = connectedStore()

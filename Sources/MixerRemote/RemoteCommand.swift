@@ -27,6 +27,7 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case editInput(source: String, name: String?, symbol: String?, channels: RemoteChannelChoice?,
                    heardIn: Set<String> = [])
     case removeSource(String)
+    /// Only for those that say `canReconnect`. They can play at their own volume until the Mac hears them again.
     case reconnect(source: String)
 
     /// Outputs
@@ -36,7 +37,8 @@ public enum RemoteCommand: Codable, Equatable, Sendable {
     case editPhysicalOutput(String, name: String?, symbol: String?)
     /// Only the exclusions that change, so one made on the Mac meanwhile stays.
     case editVirtualOutput(String, name: String?, exclude: Set<String>, include: Set<String>)
-    case setDevice(output: String, device: String)
+    /// `hearing` are the inputs the user saw come out of it. The new device must not play any others.
+    case setDevice(output: String, device: String, hearing: Set<String> = [])
     case removeOutput(String)
 
     /// Press one of a notice's buttons.

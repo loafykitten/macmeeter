@@ -8,11 +8,9 @@ struct MuteButton: View {
     let isMuted: Bool
     var isMic = false
     let toggle: () -> Void
-    @Environment(MixerStore.self) private var store
 
     var body: some View {
         let symbol = isMic ? "mic" : "speaker"
-        let isConfirmed = store.confirmedMutes.contains(id)
         Button(action: toggle) {
             Image(systemName: isMuted ? "\(symbol).slash.fill" : isMic ? "mic.fill" : "speaker.wave.2.fill")
                 .font(.system(size: 17, weight: .medium))
@@ -24,9 +22,8 @@ struct MuteButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .waiting(isConfirmed != isMuted)
         .accessibilityLabel((isMuted ? "Unmute " : "Mute ") + name + " in this mix")
-        .sensoryFeedback(.impact(weight: .light), trigger: isConfirmed)
+        .feelsMute(of: id, isMuted: isMuted)
     }
 }
 
@@ -261,6 +258,7 @@ struct SourceLabel: View {
     var showsDetail = false
     /// Whether the name needs all the width there is.
     var isNarrow = false
+    @Environment(MixerStore.self) private var store
     @Environment(\.showSheet) private var showSheet
 
     var body: some View {
@@ -285,7 +283,7 @@ struct SourceLabel: View {
                         }
                     }
                     if source.isMuted {
-                        Text("Muted").font(.caption).foregroundStyle(Palette.muted)
+                        Text("Muted").font(.caption).foregroundStyle(Palette.muted).waitsForMute(of: source.id)
                     } else if let status = source.status {
                         Text(status).font(.caption).foregroundStyle(Palette.subdued).lineLimit(1)
                     } else {
@@ -302,7 +300,7 @@ struct SourceLabel: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(source.name)
-        .accessibilityValue(source.isMuted ? "Muted" : source.status ?? "")
+        .accessibilityValue(source.isMuted ? store.muteStatus(of: source.id) : source.status ?? "")
         .accessibilityHint("Shows it in every output")
         .accessibilityAddTraits(.isButton)
     }

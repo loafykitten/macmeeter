@@ -43,13 +43,15 @@ struct Dial<Actions: View>: View {
                     Text(problem).font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(problem == "Muted" ? Palette.muted : Palette.warning).lineLimit(1)
                         .minimumScaleFactor(0.7)
+                        .waitsForMute(of: meter)
                 } else {
                     LiveMeter(id: meter, color: color).frame(width: 58, height: 5).padding(.bottom, 6)
                 }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title + (destination.map { " in " + $0 } ?? ""))
-            .accessibilityValue("\(level) percent" + (problem.map { ", " + $0 } ?? ""))
+            .accessibilityValue("\(level) percent" +
+                (problem.map { ", " + ($0 == "Muted" ? store.muteStatus(of: meter) : $0) } ?? ""))
             .accessibilityAdjustableAction { direction in
                 let next = level + (direction == .increment ? 5 : -5)
                 perform(.setLevel(key, min(100, max(0, next))))
@@ -180,20 +182,17 @@ struct MuteButton: View {
     /// Said beside the symbol when it mutes more than this screen shows.
     var scope: String?
     let toggle: () -> Void
-    @Environment(MixerStore.self) private var store
 
     var body: some View {
         let symbol = isMic ? "mic" : "speaker"
-        let isConfirmed = store.confirmedMutes.contains(id)
         Button(action: toggle) {
             ActionLabel(title: scope.map { isMuted ? "Unmute" : $0 },
                         symbol: isMuted ? symbol + ".slash.fill" : isMic ? "mic.fill"
                             : scope == nil ? "speaker.wave.2.fill" : "speaker.fill",
                         color: isMuted ? Palette.muted : .primary)
         }
-        .waiting(isConfirmed != isMuted)
         .accessibilityLabel((isMuted ? "Unmute " : "Mute ") + name)
-        .sensoryFeedback(.impact, trigger: isConfirmed)
+        .feelsMute(of: id, isMuted: isMuted)
     }
 }
 

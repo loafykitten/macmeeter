@@ -40,6 +40,7 @@ struct SourceState: Equatable {
     let stopped: Bool
     let note: Note?
     let replacement: Device?
+    let canReconnect: Bool
     let animate: Bool
 
     init(source: Source, mix: Mix, animate: Bool) {
@@ -54,6 +55,7 @@ struct SourceState: Equatable {
         stopped = mix.session.stopped.contains(source)
         note = mix.session.waiting.contains(source) ? .waiting : mix.session.quiet.contains(source) ? .quiet : nil
         replacement = mix.possibleReplacement(for: source)
+        canReconnect = mix.canReconnect(source)
         self.animate = animate
     }
 }
@@ -114,6 +116,8 @@ struct OutputState: Equatable {
     /// Only the demo draws from these. Listing them otherwise would redraw the output on every send change.
     let meterSends: [MeterSend]
     let deviceOptions: [OutputDeviceOption]
+    /// The inputs that whoever chooses another device knows about.
+    let inputs: Set<Source>
     let canRemovePhysical: Bool
 
     init(bus: Bus, mix: Mix, animate: Bool, compact: Bool, isLastUse: Bool = false, simulated: Bool = true) {
@@ -138,6 +142,7 @@ struct OutputState: Equatable {
         deviceOptions = bus.isVirtual ? [] : mix.hardware.outputs.map {
             OutputDeviceOption(device: $0, canAssign: mix.canAssign($0, to: bus))
         }
+        inputs = bus.isVirtual ? [] : mix.inputs(heardIn: bus)
         canRemovePhysical = mix.physicalBuses.count > 1
     }
 }

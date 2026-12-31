@@ -1,7 +1,6 @@
 import AppKit
 @testable import MacMeeter
 import MixerEngine
-import MixerRemote
 import SwiftUI
 import Testing
 
@@ -255,7 +254,7 @@ private final class Flag: @unchecked Sendable {
     try rig.drag(slider, to: 0.2)
     let level = rig.level
     #expect((15 ... 25).contains(level))
-    #expect(rig.model.perform(.setDevice(output: "personal", device: Device.display.id), in: rig.model.place) == nil)
+    rig.model.profiles.mix.assign(.display, to: .personal)
     try await Task.sleep(for: .milliseconds(200))
     for position in [0.9, 1] {
         try rig.drag(slider, to: position)
@@ -275,7 +274,7 @@ private final class Flag: @unchecked Sendable {
     try rig.press(NSRightArrowFunctionKey, 124)
     try rig.press(NSRightArrowFunctionKey, 124, isHeld: true)
     #expect(rig.level == start + 2)
-    #expect(rig.model.perform(.setDevice(output: "personal", device: Device.display.id), in: rig.model.place) == nil)
+    rig.model.profiles.mix.assign(.display, to: .personal)
     try await Task.sleep(for: .milliseconds(200))
     for _ in 1 ... 3 {
         try rig.press(NSRightArrowFunctionKey, 124, isHeld: true)

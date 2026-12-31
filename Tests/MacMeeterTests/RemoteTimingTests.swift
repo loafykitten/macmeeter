@@ -21,7 +21,9 @@ private final class Speaker {
         try await until { rig.control.ports.control?.rawValue ?? 0 != 0 }
         channel = RemoteChannel(NWConnection(to: rig.endpoint(rig.control.ports.control),
                                              using: RemoteService.parameters(keys: [(mac.phone, mac.key)])))
-        channel.onReady = { [weak self] in self?.say(.hello(version: remoteProtocolVersion, device: mac.phone)) }
+        channel.onReady = { [weak channel] in
+            channel?.send(RemoteMessage.hello(version: remoteProtocolVersion, device: mac.phone))
+        }
         channel.onFrame = { [weak self] in self?.hear($0) }
         channel.onEnd = { [weak self] _ in self?.isOver = true }
         channel.start()
@@ -29,7 +31,8 @@ private final class Speaker {
     }
 
     func say(_ message: RemoteMessage, late: Double = 0) {
-        channel.send(TimedMessage(message, time: (ContinuousClock.now - start) / .seconds(1) - late))
+        let end = ContinuousClock.now + .seconds(TimedMessage.patience - late)
+        channel.send(TimedMessage(message, expires: (end - start) / .seconds(1)))
     }
 
     private func hear(_ frame: Frame) {
@@ -57,7 +60,7 @@ private final class Speaker {
     phone.say(.command(.setLevel(.output("personal"), 40), place: place, number: 1), late: 1)
     try await until { phone.acknowledged == 1 }
     #expect(rig.model.level(.output(.personal)) == 40)
-    phone.say(.command(.setLevel(.output("personal"), 5), place: place, number: 2), late: TimedMessage.limit + 0.1)
+    phone.say(.command(.setLevel(.output("personal"), 5), place: place, number: 2), late: TimedMessage.patience + 0.1)
     phone.say(.command(.setOutputMuted("personal", false), place: place, number: 3))
     try await until { phone.isOver }
     #expect(rig.model.level(.output(.personal)) == 40)
@@ -98,8 +101,9 @@ private final class Speaker {
     for isMuted in [true, false, true] {
         try watch.store.perform(.setSourceMuted(mic.id, isMuted), in: #require(watch.store.mix?.place))
         #expect(watch.store.mix?.source(mic.id)?.isMuted == isMuted)
-        #expect(watch.store.confirmedMutes.contains(mic.id) != isMuted)
-        try await until { watch.store.confirmedMutes.contains(mic.id) == isMuted }
+        #expect(watch.store.unansweredMutes == [mic.id])
+        try await until { watch.store.unansweredMutes.isEmpty }
+        #expect(watch.store.mix?.source(mic.id)?.isMuted == isMuted)
         #expect(rig.model.profiles.mix.channels[source]?.muted == isMuted)
     }
     for level in 20 ... 40 {

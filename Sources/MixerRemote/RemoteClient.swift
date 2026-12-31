@@ -89,8 +89,10 @@ public final class RemoteClient {
     }
 
     private func send(_ message: RemoteMessage) {
-        let time = macStart.map { (ContinuousClock.now - $0) / .seconds(1) }
-        channel?.send(TimedMessage(message, time: time ?? 0))
+        guard let macStart else { return }
+        // The watchdog has been counting since the Mac was last heard.
+        let end = (showsMeters ? lastHeard : .now) + .seconds(TimedMessage.patience)
+        channel?.send(TimedMessage(message, expires: (end - macStart) / .seconds(1)))
     }
 
     // MARK: Connecting
@@ -112,7 +114,7 @@ public final class RemoteClient {
         let parameters = RemoteService.parameters(keys: [(mac.phone, mac.key)])
         let channel = RemoteChannel(NWConnection(to: endpoint, using: parameters))
         let hello = RemoteMessage.hello(version: remoteProtocolVersion, device: mac.phone)
-        channel.onReady = { [weak self] in self?.send(hello) }
+        channel.onReady = { [weak channel] in channel?.send(hello) }
         channel.onFrame = { [weak self] in self?.receive($0) }
         channel.onEnd = { [weak self] in self?.ended($0) }
         self.channel = channel
@@ -132,7 +134,7 @@ public final class RemoteClient {
                 guard !Task.isCancelled, let self, let channel, self.channel === channel else { return }
                 let quiet = ContinuousClock.now - self.lastHeard
                 guard self.state == .connected ? self
-                    .showsMeters && quiet > .seconds(TimedMessage.limit) : quiet > .seconds(6)
+                    .showsMeters && quiet > .seconds(TimedMessage.patience) : quiet > .seconds(6)
                 else { continue }
                 channel.drop()
                 return self.ended(.closed)

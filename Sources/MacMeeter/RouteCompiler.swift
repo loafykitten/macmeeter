@@ -118,6 +118,17 @@ extension Mix {
         })
     }
 
+    /// The inputs that come out of an output.
+    func inputs(heardIn bus: Bus) -> Set<Source> {
+        Set(sources.filter { $0.isInput && outputs(hearing: $0).contains(bus) })
+    }
+
+    /// Whether starting over with an app that seems silent could help. Nobody can tell whether Desktop audio misses
+    /// one.
+    func canReconnect(_ source: Source) -> Bool {
+        source == .desktop || session.waiting.contains(source) || session.quiet.contains(source)
+    }
+
     func summary(_ bus: Bus) -> String {
         guard connected(bus) else { return "Not connected" }
         if busMix(bus).muted { return "Muted" }

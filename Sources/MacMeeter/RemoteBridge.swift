@@ -39,6 +39,7 @@ private extension RemoteSource {
             isMuted: state.muted,
             status: state.unavailableReason ?? state.note?.label,
             isAvailable: state.unavailableReason == nil,
+            canReconnect: mix.canReconnect(source),
             sends: Dictionary(uniqueKeysWithValues: sends.map { bus, send in
                 (bus.key, RemoteSend(isOn: send.enabled, level: send.level))
             })
@@ -256,17 +257,24 @@ extension MixerModel {
         case let .addInput(id): try profiles.mix.addInput(available(mix.availableInputs.first { $0.id == id }))
         case let .addPhysicalOutput(id):
             try profiles.mix.addPhysical(available(mix.availableOutputs.first { $0.id == id }))
-        case let .setDevice(output, id):
-            let bus = try existing(output: output)
-            let device = try available(mix.hardware.outputs.first { $0.id == id })
-            guard mix.canAssign(device, to: bus) else { throw Refused(Refusal.unavailable) }
-            profiles.mix.assign(device, to: bus)
+        case let .setDevice(output, id, inputs): try setDevice(existing(output: output), to: id, hearing: inputs)
         case let .removeSource(source): try profiles.mix.remove(existing(source: source))
         case let .removeOutput(output): try profiles.mix.removeOutput(existing(output: output))
-        case let .reconnect(source): try reconnect(existing(source: source))
+        case let .reconnect(source):
+            let source = try existing(source: source)
+            guard mix.canReconnect(source) else { throw Refused(Refusal.unavailable) }
+            reconnect(source)
         default: return false
         }
         return true
+    }
+
+    private func setDevice(_ bus: Bus, to id: String, hearing inputs: Set<String>) throws {
+        let mix = profiles.mix
+        let device = try available(mix.hardware.outputs.first { $0.id == id })
+        guard mix.canAssign(device, to: bus) else { throw Refused(Refusal.unavailable) }
+        guard inputs.isSuperset(of: mix.inputs(heardIn: bus).map(\.rawValue)) else { throw Refused(Refusal.place) }
+        profiles.mix.assign(device, to: bus)
     }
 
     /// Everything the window does in a sheet.

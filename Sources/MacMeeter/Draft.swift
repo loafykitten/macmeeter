@@ -1,4 +1,5 @@
 import MixerEngine
+import MixerRemote
 
 /// What an open sheet has collected, and how to save it. The mix can change underneath: a device can take a name or
 /// move its channels, the menu bar can switch profiles, and a remote can do nearly anything.
@@ -24,8 +25,17 @@ struct Draft {
         var device: Device?
     }
 
+    /// Where an input comes out.
+    private struct Listener: Hashable {
+        let bus: Bus
+        let device: String?
+    }
+
     let editor: Editor
     private var start = Start()
+    /// The mixer, and where the input came out, when the sheet opened or last said that this has changed.
+    private var place: RemotePlace
+    private var listeners: Set<Listener> = []
     /// The profiles as they were when the sheet opened or was last refused, so saving doesn't relabel or invalidate it
     /// as it closes.
     private(set) var original: Profiles
@@ -51,6 +61,7 @@ struct Draft {
     init(_ editor: Editor, of profiles: Profiles) {
         self.editor = editor
         original = profiles
+        place = profiles.place
         switch editor {
         case .rename: name = profiles.current.name
         case .duplicate: name = profiles.current.name + " copy"
@@ -75,6 +86,7 @@ struct Draft {
         start.exclusions = exclusions
         start.inputChannels = inputChannels
         start.device = device
+        listeners = listeners(in: profiles)
     }
 
     /// Whether this makes a new output.
@@ -182,15 +194,19 @@ struct Draft {
         !isNew || reused.map(profiles.reusableEndpoints.contains) ?? profiles.canAddEndpoint
     }
 
-    /// Whether saving lets something be heard that wasn't: other channels, or a source that was excluded.
-    private var letsMoreThrough: Bool {
-        inputChannels != start.inputChannels || !start.exclusions.isSubset(of: exclusions)
+    private func listeners(in profiles: Profiles) -> Set<Listener> {
+        guard case let .input(source) = editor else { return [] }
+        let mix = profiles.mix
+        return Set(mix.outputs(hearing: source).map { Listener(bus: $0, device: mix.busMix($0).device?.id) })
     }
 
-    /// Whether an input comes out of more outputs than it did.
-    private func isHeardElsewhere(in profiles: Profiles) -> Bool {
-        guard case let .input(source) = editor else { return false }
-        return !profiles.mix.outputs(hearing: source).isSubset(of: mix.outputs(hearing: source))
+    /// Whether what this lets through would be something else by now, or be heard somewhere else.
+    private func hasMoved(in profiles: Profiles) -> Bool {
+        switch editor {
+        case .input: inputChannels != start.inputChannels && !listeners(in: profiles).isSubset(of: listeners)
+        case .virtual: !start.exclusions.isSubset(of: exclusions) && profiles.place != place
+        default: false
+        }
     }
 
     /// Inputs to exclude that aren't there any more. One that was given another device goes on under another name, and
@@ -212,10 +228,13 @@ struct Draft {
         guard isStillThere(in: profiles) else { return .outdated }
         let gone = goneInputs(from: profiles.mix)
         inputsMoved = !gone.isEmpty
-        placeMoved = letsMoreThrough && (profiles.place != original.place || isHeardElsewhere(in: profiles))
-        guard couldChoose, accepts(in: profiles), hasRoom(in: profiles), gone.isEmpty, !placeMoved else {
+        let isFine = couldChoose && accepts(in: profiles) && hasRoom(in: profiles) && gone.isEmpty
+        placeMoved = isFine && hasMoved(in: profiles)
+        guard isFine, !placeMoved else {
             original = profiles
             exclusions.subtract(gone)
+            // Now that it says so, another yes counts.
+            if placeMoved { (place, listeners) = (profiles.place, listeners(in: profiles)) }
             return .refused
         }
         apply(to: &profiles)

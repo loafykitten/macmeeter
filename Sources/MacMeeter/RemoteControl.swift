@@ -221,21 +221,26 @@ final class RemoteControl {
         }
     }
 
-    private func receive(_ frame: Frame, from remote: Remote) {
-        guard case let .message(data) = frame, let timed = try? JSONDecoder().decode(TimedMessage.self, from: data)
+    private func greet(_ remote: Remote, _ data: Data) {
+        guard case let .hello(version, device) = try? JSONDecoder().decode(RemoteMessage.self, from: data)
         else { return }
+        remote.channel.send(MacMessage.welcome(version: remoteProtocolVersion, name: name, time: time))
+        guard version == remoteProtocolVersion else {
+            remote.channel.close()
+            return drop(ObjectIdentifier(remote))
+        }
+        remote.device = device
+        remotesChanged()
+        changed()
+    }
+
+    private func receive(_ frame: Frame, from remote: Remote) {
+        guard case let .message(data) = frame else { return }
+        guard remote.device != nil else { return greet(remote, data) }
+        guard let timed = try? JSONDecoder().decode(TimedMessage.self, from: data) else { return }
         switch timed.message {
-        case let .hello(version, device):
-            remote.channel.send(MacMessage.welcome(version: remoteProtocolVersion, name: name, time: time))
-            guard version == remoteProtocolVersion else {
-                remote.channel.close()
-                return drop(ObjectIdentifier(remote))
-            }
-            remote.device = device
-            remotesChanged()
-            changed()
-        case _ where remote.device == nil: break
-        case .command where time - timed.time > TimedMessage.limit:
+        case .hello: break
+        case .command where time > timed.expires:
             // Start over, so that nothing after it is done either. It may count on this one.
             remote.channel.drop()
             drop(ObjectIdentifier(remote))

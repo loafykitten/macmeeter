@@ -56,6 +56,7 @@ private struct SourceSheet: View {
     @Environment(\.perform) private var perform
     @Environment(\.dismiss) private var dismiss
     @State private var isRemoving = false
+    @State private var isReconnecting = false
     @State private var isEditing = false
 
     var body: some View {
@@ -71,6 +72,7 @@ private struct SourceSheet: View {
                                     if let status = output.isMuted ? "Muted" : output.status {
                                         Text(status).font(.caption)
                                             .foregroundStyle(output.isMuted ? Palette.muted : Palette.warning)
+                                            .waitsForMute(of: output.id)
                                     }
                                 }
                                 .padding(.top, 10)
@@ -101,6 +103,14 @@ private struct SourceSheet: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
+            .confirmationDialog("Reconnect “\(source.name)”?", isPresented: $isReconnecting,
+                                titleVisibility: .visible) {
+                Button("Reconnect") { perform(.reconnect(source: id)) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("For an app that is silent when it shouldn’t be. Until your Mac hears it again, it plays at its "
+                    + "own volume, which may be louder.")
+            }
             .sheet(isPresented: $isEditing) { InputEditor(mix: mix, source: source) }
         }
     }
@@ -112,6 +122,7 @@ private struct SourceSheet: View {
                 Text(source.name).font(.title3.weight(.semibold)).lineLimit(2)
                 if let status = source.isMuted ? "Muted" : source.status ?? source.detail {
                     Text(status).font(.subheadline).foregroundStyle(source.isMuted ? Palette.muted : Palette.subdued)
+                        .waitsForMute(of: source.id)
                 }
                 if !source.isMuted, source.status == nil {
                     Meter(id: source.id, color: Palette.subdued).frame(maxWidth: 160)
@@ -127,9 +138,8 @@ private struct SourceSheet: View {
         Menu("More", systemImage: "ellipsis") {
             if source.kind == .input {
                 Button("Edit input…", systemImage: "pencil") { isEditing = true }
-            } else {
-                // For one that is silent when it shouldn't be.
-                Button("Reconnect", systemImage: "arrow.clockwise") { perform(.reconnect(source: id)) }
+            } else if source.canReconnect {
+                Button("Reconnect…", systemImage: "arrow.clockwise") { isReconnecting = true }
             }
             Button("Remove from mixer…", systemImage: "minus.circle", role: .destructive) { isRemoving = true }
         }
@@ -312,12 +322,15 @@ struct OutputMenu<Label: View>: View {
     }
 
     private var devices: some View {
-        Section("Device") {
+        let inputs = store.mix?.inputs(heardIn: output.id) ?? []
+        return Section("Device") {
             if let current = store.options.devices[output.id] {
                 Button(current.name, systemImage: "checkmark") {}
             }
             ForEach(store.options.outputs) { device in
-                Button(device.name) { perform(.setDevice(output: output.id, device: device.id)) }
+                Button(device.name) {
+                    perform(.setDevice(output: output.id, device: device.id, hearing: inputs))
+                }
             }
         }
     }

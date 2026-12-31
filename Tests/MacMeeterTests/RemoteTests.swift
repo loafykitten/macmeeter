@@ -314,6 +314,49 @@ func until(_ condition: () -> Bool) async throws {
     #expect(!rig.control.isOn && rig.control.ports.control == nil)
 }
 
+/// Says hello, and then only what a test tells it to.
+@MainActor
+private final class SlowMac {
+    let listener: NWListener
+    private(set) var channel: RemoteChannel?
+    private(set) var received: [TimedMessage] = []
+    private let start = ContinuousClock.now
+
+    init(for mac: PairedMac) throws {
+        let parameters = RemoteService.parameters(keys: [(mac.phone, mac.key)])
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { [weak self] connection in
+            MainActor.assumeIsolated { self?.accept(RemoteChannel(connection)) }
+        }
+        listener.start(queue: .main)
+    }
+
+    var time: Double {
+        (ContinuousClock.now - start) / .seconds(1)
+    }
+
+    func close() {
+        listener.cancel()
+        channel?.close()
+    }
+
+    private func accept(_ new: RemoteChannel) {
+        channel = new
+        new.onFrame = { [weak self] in self?.hear($0) }
+        new.start()
+    }
+
+    private func hear(_ frame: Frame) {
+        guard case let .message(data) = frame else { return }
+        if case .hello = try? JSONDecoder().decode(RemoteMessage.self, from: data) {
+            channel?.send(MacMessage.welcome(version: remoteProtocolVersion, name: "Slow Mac", time: time))
+        } else if let message = try? JSONDecoder().decode(TimedMessage.self, from: data) {
+            received.append(message)
+        }
+    }
+}
+
 /// After a break, what the phone still shows is from before. Nobody may act on that.
 @MainActor
 @Test func nothingWorksUntilTheMacHasSaidHowThingsAre() async throws {
@@ -323,39 +366,23 @@ func until(_ condition: () -> Bool) async throws {
     let (client, store) = try await rig.connect(mac)
     client.stop()
     defer { client.stop() }
-    // A Mac that says hello and then takes its time.
-    let parameters = RemoteService.parameters(keys: [(mac.phone, mac.key)])
-    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-    let listener = try NWListener(using: parameters)
-    @MainActor final class SlowMac {
-        var channel: RemoteChannel?
-        var received: [RemoteMessage] = []
-    }
-    let server = SlowMac()
-    listener.newConnectionHandler = { connection in
-        MainActor.assumeIsolated {
-            let channel = RemoteChannel(connection)
-            channel.onFrame = { [weak channel] frame in
-                guard case let .message(data) = frame,
-                      let message = try? JSONDecoder().decode(TimedMessage.self, from: data).message else { return }
-                server.received.append(message)
-                if case .hello = message {
-                    channel?.send(MacMessage.welcome(version: remoteProtocolVersion, name: "Slow Mac", time: 0))
-                }
-            }
-            channel.start()
-            server.channel = channel
-        }
-    }
-    listener.start(queue: .main)
-    defer { listener.cancel(); server.channel?.close() }
-    try await until { listener.port?.rawValue ?? 0 != 0 }
-    client.start(at: rig.endpoint(listener.port))
+    let slow = try SlowMac(for: mac)
+    defer { slow.close() }
+    try await until { slow.listener.port?.rawValue ?? 0 != 0 }
+    client.start(at: rig.endpoint(slow.listener.port))
     try await until { client.macName == "Slow Mac" }
     #expect(client.state == .connecting && store.mix != nil && !store.isLive)
     try store.perform(.setMixing(false), in: #require(store.latest?.place))
     #expect(store.latest?.isMixing == true)
-    server.channel?.send(MacMessage.mix(.demo, acknowledged: 0))
+    slow.channel?.send(MacMessage.mix(.demo, acknowledged: 0))
     try await until { client.state == .connected }
-    #expect(server.received.count == 1 && store.isLive)
+    #expect(slow.received.isEmpty && store.isLive)
+
+    // It gives up on a silent Mac after three seconds, so the Mac may not do this any later than that.
+    client.showMeters(true)
+    let end = slow.time + TimedMessage.patience
+    try await Task.sleep(for: .seconds(1))
+    try store.perform(.setMixing(false), in: #require(store.latest?.place))
+    try await until { slow.received.count == 2 }
+    #expect(abs(slow.received[1].expires - end) < 0.3)
 }

@@ -109,6 +109,8 @@ public final class WatchDesk {
         if startsOver {
             known = nil
             passed = []
+            // It may have been restarted, and then it counts from 1 again.
+            acknowledged = 0
         }
         for message in request.messages {
             pass(message, startsOver: startsOver)

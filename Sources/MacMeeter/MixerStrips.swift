@@ -136,7 +136,10 @@ struct OutputView: View, Equatable {
                 Divider()
                 ForEach(state.deviceOptions) { option in
                     Button {
-                        liveMix.update { $0.assign(option.device, to: bus) }
+                        // A remote can send another input here while this menu is open.
+                        liveMix.update {
+                            if $0.inputs(heardIn: bus).isSubset(of: state.inputs) { $0.assign(option.device, to: bus) }
+                        }
                     } label: {
                         if option.device.id == output.device?.id {
                             Label(option.device.name, systemImage: "checkmark")
@@ -245,7 +248,7 @@ struct SourceView: View, Equatable {
                     liveMix.update { $0.session.toggleRunning(state.source) }
                 }
             }
-            if state.note != nil || state.source == .desktop, !simulated {
+            if state.canReconnect, !simulated {
                 Button("Reconnect", systemImage: "arrow.clockwise") { model?.reconnect(state.source) }
             }
             Button("Remove from mixer", systemImage: "minus.circle") {

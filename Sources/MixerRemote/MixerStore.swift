@@ -45,9 +45,9 @@ public final class MixerStore {
     /// Called whenever levels arrive, with whose they are.
     @ObservationIgnored public var onMeters: (([String], MeterFrame) -> Void)?
 
-    /// The sources and outputs that the Mac says are muted. `mix` is ahead of it for a moment, and with a microphone
-    /// that matters.
-    public private(set) var confirmedMutes: Set<String> = []
+    /// The sources and outputs with a mute or unmute that the Mac hasn't answered yet. `mix` shows it already, and with
+    /// a microphone that matters.
+    public private(set) var unansweredMutes: Set<String> = []
 
     /// What the Mac last said, without anything it hasn't answered yet.
     @ObservationIgnored private(set) var confirmed: RemoteMix?
@@ -95,8 +95,8 @@ public final class MixerStore {
             // One that has gone keeps its last level while its slider leaves the screen.
             if let value = new?.level(key), value != level.value { level.value = value }
         }
-        let mutes = confirmed?.mutes ?? []
-        if mutes != confirmedMutes { confirmedMutes = mutes }
+        let mutes = Set(pending.compactMap(\.command.muting))
+        if mutes != unansweredMutes { unansweredMutes = mutes }
         showOutline()
     }
 
@@ -217,10 +217,6 @@ public final class MixerStore {
 }
 
 extension RemoteMix {
-    var mutes: Set<String> {
-        Set(sources.filter(\.isMuted).map(\.id) + outputs.filter(\.isMuted).map(\.id))
-    }
-
     /// Every level as either 0 or 1, because whether something is at 0% shows in more places than its slider.
     var withoutLevels: Self {
         var mix = self

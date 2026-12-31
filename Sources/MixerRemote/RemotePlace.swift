@@ -41,6 +41,14 @@ extension RemoteCommand {
         }
     }
 
+    /// What it mutes or unmutes, if it does.
+    var muting: String? {
+        switch self {
+        case let .setSourceMuted(id, _), let .setOutputMuted(id, _): id
+        default: nil
+        }
+    }
+
     /// Someone who reaches for a mute should get it.
     var onlySilences: Bool {
         switch self {

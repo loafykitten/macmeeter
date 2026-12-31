@@ -27,13 +27,13 @@ flowchart LR
 - **On the screen it works the same way.** Views act through `perform`, which belongs to the place they were drawn for. When that changes, drags and questions end, and so does a turn of the crown. So do those in the Mac's window, because a remote can change things under them too.
 - **Nothing can be changed until the Mac has said how things are now**, on every new connection.
 - **An edit says only what it changes.** A sheet that was open while someone else excluded a source mustn't let it back in, or bring back a name it had. If it would let something through to another device by now, it asks again.
-- **Other channels of an input come out only where the user saw it go.** If someone has sent it to one more output meanwhile, picking another microphone is refused.
-- **A mute looks done at once, but pale until the Mac has confirmed it**, and only then does it tap the finger or the wrist. One that hasn't been sent when the watch's screen goes dark goes along with its goodbye. Nothing else does.
+- **Other channels of an input come out only where the user saw it go.** If someone has sent it to one more output meanwhile, picking another microphone is refused. So is picking another device for an output that plays an input the user didn't see there.
+- **A mute looks done at once, but pale until the Mac has answered the last one**, and only then does it tap the finger or the wrist. One that hasn't been sent when the watch's screen goes dark goes along with its goodbye. Nothing else does.
 - **Switches say what they should become, never "toggle".** One that arrives twice does no harm.
 - **Nothing starts on an output without a device.** Whichever was plugged in next would play it.
-- **Nothing is done later than the user meant it, or in another order.** Whatever the Mac hasn't answered when the connection drops is forgotten. The Mac does nothing that reaches it more than three seconds late, and the phone nothing from the watch after six. What came after it may count on it, so that isn't done either: both start over.
+- **Nothing is done later than the user meant it, or in another order.** Whatever the Mac hasn't answered when the connection drops is forgotten. A command says when the phone gives up on it, which is three seconds after it last heard from the Mac, and the Mac does nothing after that. The phone does nothing the watch asked for more than six seconds ago. What came after it may count on it, so that isn't done either: both start over.
 - **A slider never jumps to the finger.** It moves by as much as the finger does. Nothing around it moves until the finger lifts.
-- **Two things ask first:** sending an input to a physical output, which can feed back, and stopping the mixer, which can make apps louder in a room the user isn't in.
+- **Three things ask first:** sending an input to a physical output, which can feed back, and stopping the mixer or reconnecting an app, which can make apps louder in a room the user isn't in.
 - **Channels picked from an old list are refused.** The same number could now be another microphone.
 - **What belongs to the Mac stays there:** the driver's installer, macOS permissions and backups. Their notices show on remotes, without those buttons.
 

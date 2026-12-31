@@ -168,7 +168,7 @@ private final class Pair {
     #expect(pair.watch.store.mix?.output("room")?.isMuted == false)
     // It looks done, but the watch knows that it isn't.
     #expect(pair.watch.store.mix?.source("input:mic")?.isMuted == true)
-    #expect(!pair.watch.store.confirmedMutes.contains("input:mic"))
+    #expect(pair.watch.store.unansweredMutes == ["input:mic", "room"])
     pair.watch.stop()
     #expect(!pair.watch.isConnected)
     #expect(pair.watch.store.mix?.output("room")?.isMuted == true)
@@ -179,7 +179,7 @@ private final class Pair {
     // Someone who puts their arm down after a mute counts on it. Anything else would be a surprise by now.
     #expect(pair.phone.mix?.source("input:mic")?.isMuted == true)
     #expect(pair.phone.mix?.output("room")?.isMuted == true)
-    #expect(pair.watch.store.confirmedMutes.isSuperset(of: ["input:mic", "room"]))
+    #expect(pair.watch.store.mix?.source("input:mic")?.isMuted == true && pair.watch.store.unansweredMutes.isEmpty)
 }
 
 @MainActor
@@ -326,6 +326,37 @@ private final class Pair {
     #expect(phone.mix?.output("personal")?.isMuted == true)
     // It hears that the command is over.
     #expect(update.messages == [.levels([], acknowledged: 5)])
+}
+
+/// It is started again while the phone still remembers the last time, and counts from 1 again.
+@MainActor
+@Test func restartedWatchIsNotAnsweredForTheLastOne() {
+    let phone = MixerStore(), desk = WatchDesk(phone), status = WatchUpdate.Status.connected(mac: "Mac")
+    var mix = RemoteMix.demo
+    phone.receive(.mix(mix, acknowledged: 0))
+    phone.send = { _ in }
+    func ask(_ commands: (RemoteCommand, Int)..., needsAll: Bool = false) -> [MacMessage] {
+        let messages = commands.map { RemoteMessage.command($0, place: mix.place, number: $1) }
+        return desk.answer(WatchRequest(messages: messages, needsAll: needsAll), status: status).messages
+    }
+    _ = ask(needsAll: true)
+    _ = ask((.setOutputMuted("room", true), 9))
+    mix.outputs[1].isMuted = true
+    phone.receive(.mix(mix, acknowledged: 1))
+    _ = ask()
+
+    let watch = MixerStore()
+    ask(needsAll: true).forEach(watch.receive)
+    watch.send = { _ in }
+    watch.perform(.setOutputMuted("personal", true), in: mix.place)
+    mix.outputs[1].level = 10
+    phone.receive(.mix(mix, acknowledged: 1))
+    ask((.setOutputMuted("personal", true), 1)).forEach(watch.receive)
+    #expect(watch.isWaiting && watch.unansweredMutes == ["personal"])
+    mix.outputs[0].isMuted = true
+    phone.receive(.mix(mix, acknowledged: 2))
+    ask().forEach(watch.receive)
+    #expect(!watch.isWaiting && watch.mix?.output("personal")?.isMuted == true)
 }
 
 @Test func watchMessagesSurviveBluetooth() throws {
