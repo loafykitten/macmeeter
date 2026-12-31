@@ -11,7 +11,7 @@ struct SourceList: View {
                 if output.excluded.contains(source.id) {
                     SourceRow(source: source, output: output)
                 } else {
-                    NavigationLink(value: source.id) {
+                    NavigationLink(value: Route.send(source: source.id, output: output.id)) {
                         SourceRow(source: source, output: output)
                     }
                 }

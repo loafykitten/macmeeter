@@ -66,6 +66,8 @@ swift test --filter Remote                              # the protocol, and a ph
 REMOTE_HOST=600 swift test --filter hostsAMixer         # a made-up mixer for simulators to pair with
 xcodebuild -project Mobile/MacMeeter.xcodeproj -scheme MacMeeter \
     -destination 'platform=iOS Simulator,name=iPhone Air' test
+xcodebuild -project Mobile/MacMeeter.xcodeproj -scheme "MacMeeter Watch" \
+    -destination 'platform=watchOS Simulator,name=Apple Watch Series 12 (46mm)' test
 ```
 
 `-demo busy -show source` opens a made-up mix on one screen. See [Launch.swift](../Mobile/Shared/Launch.swift).

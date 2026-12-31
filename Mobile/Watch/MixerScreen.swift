@@ -1,6 +1,12 @@
 import MixerRemote
 import SwiftUI
 
+/// What opens over the outputs. Each says all it needs, because a screen is made before `path` has changed.
+enum Route: Hashable {
+    case sources(output: String)
+    case send(source: String, output: String)
+}
+
 /// Raise the wrist and turn the crown. Swipe sideways for another output.
 struct MixerScreen: View {
     let mix: RemoteMix
@@ -9,8 +15,7 @@ struct MixerScreen: View {
     @AppStorage private var last: String
     @State private var selected: String
     @State private var isShowingMixer = false
-    /// An output, then one of its sources.
-    @State private var path: [String] = []
+    @State private var path: [Route] = []
 
     init(mix: RemoteMix) {
         self.mix = mix
@@ -30,7 +35,7 @@ struct MixerScreen: View {
                         MuteButton(id: output.id, name: output.name, isMuted: output.isMuted) {
                             perform(.setOutputMuted(output.id, !output.isMuted))
                         }
-                        NavigationLink(value: output.id) {
+                        NavigationLink(value: Route.sources(output: output.id)) {
                             Image(systemName: "slider.horizontal.3").foregroundStyle(output.color)
                         }
                         .accessibilityLabel("Sources in " + output.name)
@@ -48,11 +53,10 @@ struct MixerScreen: View {
                     .accessibilityLabel(mix.isMixing ? "Mixing. Profiles." : "Stopped. Profiles.")
                 }
             }
-            .navigationDestination(for: String.self) { id in
-                if id == path.first {
-                    SourceList(mix: mix, output: id)
-                } else {
-                    SendScreen(source: id, output: path.first ?? "")
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case let .sources(output): SourceList(mix: mix, output: output)
+                case let .send(source, output): SendScreen(source: source, output: output)
                 }
             }
         }
@@ -63,8 +67,10 @@ struct MixerScreen: View {
         }
         .onAppear {
             isShowingMixer = Launch.show == "mixer"
-            if Launch.show == "sources" { path = ["personal"] }
-            if Launch.show == "send" { path = ["personal", "app:music"] }
+            if Launch.show == "sources" { path = [.sources(output: "personal")] }
+            if Launch.show == "send" {
+                path = [.sources(output: "personal"), .send(source: "app:music", output: "personal")]
+            }
         }
     }
 
