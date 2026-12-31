@@ -44,7 +44,10 @@ public final class PairingClient {
         browser.onChange = { [weak self] found in
             self?.macs = found.map { Mac(id: $0.id, name: $0.name, endpoint: $0.endpoint) }
         }
-        browser.onNotAllowed = { [weak self] in self?.state = .failed(.notAllowed) }
+        browser.onAllowed = { [weak self] isAllowed in
+            guard let self, isAllowed == (self.state == .failed(.notAllowed)) else { return }
+            self.state = isAllowed ? .choosing : .failed(.notAllowed)
+        }
     }
 
     public func start() {
@@ -74,7 +77,8 @@ public final class PairingClient {
         // A new identity each time, so nobody can follow this device from one Mac to another.
         let pairing = PhonePairing(phone: PairedName(id: UUID(), name: deviceName))
         self.pairing = pairing
-        let channel = RemoteChannel(NWConnection(to: endpoint, using: RemoteService.pairingParameters))
+        let channel = RemoteChannel(NWConnection(to: endpoint, using: RemoteService.pairingParameters),
+                                    limit: Frame.pairingLimit)
         channel.onReady = { [weak channel] in channel?.send(pairing.request) }
         channel.onFrame = { [weak self] in self?.receive($0, from: name) }
         channel.onEnd = { [weak self] end in

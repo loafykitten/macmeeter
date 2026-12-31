@@ -7,7 +7,9 @@ public enum Frame: Equatable, Sendable {
     case meters(MeterFrame)
 
     /// No message comes close to this. Something that says it is longer isn't ours.
-    static let limit = 4 << 20
+    public static let limit = 4 << 20
+    /// Enough for pairing, where the other side may be anyone.
+    public static let pairingLimit = 4 << 10
     static let headerLength = 5
 
     public init(_ message: some Encodable) throws {
@@ -42,8 +44,11 @@ public struct FrameReader {
     }
 
     private var buffer = Data()
+    private let limit: Int
 
-    public init() {}
+    public init(limit: Int = Frame.limit) {
+        self.limit = limit
+    }
 
     public mutating func append(_ data: Data) {
         buffer.append(data)
@@ -53,7 +58,7 @@ public struct FrameReader {
     public mutating func next() throws -> Frame? {
         while buffer.count >= Frame.headerLength {
             let length = Int(buffer.bigEndian(at: 0))
-            guard length <= Frame.limit else { throw Failure.notOurs }
+            guard length <= limit else { throw Failure.notOurs }
             let end = Frame.headerLength + length
             guard buffer.count >= end else { return nil }
             let kind = buffer[buffer.startIndex + 4]

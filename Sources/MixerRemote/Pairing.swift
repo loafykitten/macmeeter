@@ -212,6 +212,11 @@ public struct PairedDevice: Codable, Equatable, Identifiable, Sendable {
     public let name: PairedName
     public let key: Data
 
+    public init(name: PairedName, key: Data) {
+        self.name = name
+        self.key = key
+    }
+
     public var id: UUID {
         name.id
     }

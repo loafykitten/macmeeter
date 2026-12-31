@@ -230,16 +230,33 @@ struct MuteButton: View {
     let name: String
     let isMuted: Bool
     var isMic = false
+    /// Said beside the symbol when it mutes more than this screen shows.
+    var scope: String?
     let toggle: () -> Void
 
     var body: some View {
         let symbol = isMic ? "mic" : "speaker"
         Button(action: toggle) {
-            Image(systemName: isMuted ? symbol + ".slash.fill" : isMic ? "mic.fill" : "speaker.wave.2.fill")
-                .foregroundStyle(isMuted ? .red : .primary)
+            ActionLabel(title: scope.map { isMuted ? "Unmute" : $0 },
+                        symbol: isMuted ? symbol + ".slash.fill" : isMic ? "mic.fill" : "speaker.fill",
+                        color: isMuted ? .red : .primary)
         }
         .accessibilityLabel((isMuted ? "Unmute " : "Mute ") + name)
         .sensoryFeedback(.impact, trigger: isMuted)
+    }
+}
+
+private struct ActionLabel: View {
+    var title: String?
+    let symbol: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: symbol).font(.system(size: title == nil ? 19 : 13, weight: .semibold))
+            if let title { Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize() }
+        }
+        .foregroundStyle(color)
     }
 }
 
@@ -331,13 +348,15 @@ private struct SendScreen: View {
                         store.perform(.setSend(source: source.id, output: output.id, isOn: !send.isOn))
                     }
                 } label: {
-                    Image(systemName: "power").foregroundStyle(send.isOn ? output.color : .primary)
+                    ActionLabel(title: send.isOn ? "Turn off" : "Send", symbol: "power",
+                                color: send.isOn ? output.color : .primary)
                 }
                 .accessibilityLabel((send.isOn ? "Stop sending " : "Send ") + source.name + " to " + output.name)
                 MuteButton(
                     name: source.name + " in every output",
                     isMuted: source.isMuted,
-                    isMic: source.kind == .input
+                    isMic: source.kind == .input,
+                    scope: "Mute all"
                 ) {
                     store.perform(.setSourceMuted(source.id, !source.isMuted))
                 }

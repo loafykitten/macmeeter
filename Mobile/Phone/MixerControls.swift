@@ -193,8 +193,20 @@ struct OutputHeader: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if style == .large { MuteButton(output: output, store: store) }
+                if style == .large, output.isConnected { MuteButton(output: output, store: store) }
             }
+            if output.isConnected { levels } else { absence }
+        }
+    }
+
+    private var absence: some View {
+        Text(output.isVirtual ? "Other apps hear silence" : "Silent until it returns")
+            .font(style == .large ? .subheadline : .footnote).foregroundStyle(Palette.subdued)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+    }
+
+    private var levels: some View {
+        VStack(alignment: .leading, spacing: style == .large ? 6 : 4) {
             HStack(spacing: 8) {
                 if style != .large { MuteButton(output: output, store: store) }
                 LevelSlider(key: .output(output.id), name: output.name + " output", color: output.color, isMaster: true)
@@ -203,7 +215,7 @@ struct OutputHeader: View {
                         .frame(minWidth: 46, alignment: .trailing)
                 }
             }
-            .opacity(output.isMuted || !output.isConnected ? 0.48 : 1)
+            .opacity(output.isMuted ? 0.48 : 1)
             HStack(spacing: 8) {
                 Meter(id: output.id, color: output.color)
                 if style == .narrow {
@@ -245,9 +257,16 @@ struct SourceLabel: View {
                     .opacity(source.isMuted || !source.isAvailable ? 0.55 : 1)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 5) {
-                        Text(source.name).font(isNarrow ? .subheadline.weight(.medium) : .callout.weight(.medium))
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                        if !isNarrow {
+                        if isNarrow {
+                            // Two lines before it gets cut short.
+                            ViewThatFits(in: .horizontal) {
+                                Text(source.name).fixedSize()
+                                Text(source.name).font(.footnote.weight(.medium)).fixedSize()
+                                Text(source.name).lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.leading)
+                            }
+                            .font(.subheadline.weight(.medium))
+                        } else {
+                            Text(source.name).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
                             Image(systemName: "chevron.right").font(.caption2.weight(.bold))
                                 .foregroundStyle(Palette.subdued.opacity(0.7))
                         }
@@ -293,6 +312,40 @@ struct SectionLabel: View {
         .frame(minHeight: isSmall ? 20 : 30)
         .background(Palette.section)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The one thing to do on a screen.
+struct PrimaryButton: View {
+    let title: String
+    let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).fontWeight(.semibold).foregroundStyle(Palette.onTeal)
+        }
+        .buttonStyle(.glassProminent).tint(Palette.teal)
+    }
+}
+
+/// The tick at the top of a sheet.
+struct ConfirmButton: View {
+    var title = "Done"
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "checkmark").fontWeight(.semibold)
+                .foregroundStyle(isEnabled ? AnyShapeStyle(Palette.onTeal) : AnyShapeStyle(.tertiary))
+        }
+        .buttonStyle(.glassProminent).tint(Palette.teal)
+        .accessibilityLabel(title)
     }
 }
 

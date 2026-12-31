@@ -22,7 +22,7 @@ struct SheetView: View {
     }
 }
 
-/// A sheet with a title and a way out.
+/// A sheet with a title and a way out. What it does happens at once, so there is nothing to confirm.
 struct SheetFrame<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
@@ -33,8 +33,8 @@ struct SheetFrame<Content: View>: View {
             content
                 .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", systemImage: "checkmark") { dismiss() }
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", systemImage: "xmark") { dismiss() }.tint(.primary)
                     }
                 }
         }
@@ -82,7 +82,7 @@ private struct SourceSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { menu(source) }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", systemImage: "checkmark") { dismiss() }
+                        ConfirmButton { dismiss() }
                     }
                 }
             }

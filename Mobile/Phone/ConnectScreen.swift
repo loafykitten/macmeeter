@@ -181,10 +181,10 @@ struct LocalNetworkHelp: View {
         VStack(spacing: 20) {
             Message(title: "Allow the local network",
                     text: "MacMeeter needs it to find your Mac. Turn on **Local Network** in Settings.")
-            Button("Open Settings") {
+            PrimaryButton("Open Settings") {
                 if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
             }
-            .buttonStyle(.glassProminent).controlSize(.large)
+            .controlSize(.large)
         }
     }
 }

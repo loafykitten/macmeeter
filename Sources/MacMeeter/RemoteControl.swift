@@ -50,6 +50,7 @@ final class RemoteControl {
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var demoTimer: Timer?
 
+    private static let connectionLimit = 32
     private static let onKey = "remoteControl"
     private static let idKey = "remoteControlID"
     private static let devicesKey = "remoteControlDevices"
@@ -213,7 +214,7 @@ final class RemoteControl {
     private func meet(_ connection: NWConnection) {
         guard pairing == .waiting, pairingChannel == nil else { return connection.cancel() }
         exchange = MacPairing(mac: PairedName(id: id, name: Self.computerName))
-        let channel = RemoteChannel(connection)
+        let channel = RemoteChannel(connection, limit: Frame.pairingLimit)
         channel.onFrame = { [weak self] in self?.receivePairing($0) }
         channel.onEnd = { [weak self] _ in self?.pairingEnded() }
         pairingChannel = channel
@@ -248,7 +249,12 @@ final class RemoteControl {
     }
 
     func allowPairing() {
-        guard case let .comparing(name, _) = pairing, let (device, reply) = exchange?.accept() else { return }
+        guard case .comparing = pairing, let (new, reply) = exchange?.accept() else { return }
+        // An iPhone only says that it is one, so a second needs telling apart.
+        let taken = devices.map(\.name.name)
+        let name = ([new.name.name] + (2 ... 99).lazy.map { "\(new.name.name) \($0)" })
+            .first { !taken.contains($0) } ?? new.name.name
+        let device = PairedDevice(name: PairedName(id: new.id, name: name), key: new.key)
         devices.append(device)
         devicesChanged()
         dropPairingChannel(saying: reply)
@@ -272,6 +278,7 @@ final class RemoteControl {
     // MARK: Connections
 
     private func accept(_ connection: NWConnection) {
+        guard remotes.count < Self.connectionLimit else { return connection.cancel() }
         let remote = Remote(RemoteChannel(connection))
         let key = ObjectIdentifier(remote)
         remotes[key] = remote
@@ -283,6 +290,13 @@ final class RemoteControl {
             if let self, let remote { self.bringUpToDate(remote) }
         }
         remote.channel.start()
+        // One without a key can still knock. It mustn't stay.
+        Task { [weak self, weak remote] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, let remote, remote.device == nil else { return }
+            remote.channel.close()
+            self.drop(key)
+        }
     }
 
     private func drop(_ key: ObjectIdentifier) {

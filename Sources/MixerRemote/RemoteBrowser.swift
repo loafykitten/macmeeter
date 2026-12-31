@@ -12,7 +12,8 @@ final class RemoteBrowser {
 
     /// Called with everything there is, whenever that changes.
     var onChange: (([Found]) -> Void)?
-    var onNotAllowed: (() -> Void)?
+    /// Called with whether the app may look at all. It can change while the user answers a question about it.
+    var onAllowed: ((Bool) -> Void)?
 
     private let type: String
     private var browser: NWBrowser?
@@ -43,11 +44,12 @@ final class RemoteBrowser {
 
     private func changed(_ state: NWBrowser.State) {
         switch state {
-        case let .waiting(error) where error.isNotAllowed: onNotAllowed?()
+        case .ready: onAllowed?(true)
+        case let .waiting(error) where error.isNotAllowed: onAllowed?(false)
         case let .failed(error):
             // As when the network service restarts.
             stop()
-            if error.isNotAllowed { onNotAllowed?() } else { start() }
+            if error.isNotAllowed { onAllowed?(false) } else { start() }
         default: break
         }
     }

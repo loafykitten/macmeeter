@@ -81,12 +81,13 @@ public final class RemoteChannel {
     public private(set) var unsent = 0
 
     private let connection: NWConnection
-    private var reader = FrameReader()
+    private var reader: FrameReader
     private var wasReady = false
     private var isOver = false
 
-    public init(_ connection: NWConnection) {
+    public init(_ connection: NWConnection, limit: Int = Frame.limit) {
         self.connection = connection
+        reader = FrameReader(limit: limit)
     }
 
     public func start() {
@@ -118,6 +119,9 @@ public final class RemoteChannel {
         guard !isOver else { return }
         isOver = true
         let connection = connection
+        // Nothing can be sent before then, and waiting for it would keep a silent stranger connected.
+        guard wasReady else { return connection.cancel() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { connection.cancel() }
         connection.send(
             content: nil,
             contentContext: .finalMessage,

@@ -107,9 +107,7 @@ struct MixerScreen: View {
                 } else if let notice = mix.notices.first {
                     NoticeBar(notice: notice, others: mix.notices.count - 1)
                 }
-                if mix.sources.isEmpty {
-                    EmptyMixer(mix: mix)
-                } else if proxy.size.width >= 700 {
+                if proxy.size.width >= 700 {
                     GridView(mix: mix, width: proxy.size.width - 32)
                         .opacity(isConnected && mix.isMixing ? 1 : 0.5)
                 } else {
@@ -260,8 +258,7 @@ private struct StoppedBar: View {
                 Text("Added apps play at their own volume.").font(.footnote).foregroundStyle(Palette.subdued)
             }
             Spacer(minLength: 0)
-            Button("Start mixing") { store.perform(.setMixing(true)) }
-                .buttonStyle(.borderedProminent).fontWeight(.semibold)
+            PrimaryButton("Start mixing") { store.perform(.setMixing(true)) }
         }
         .padding(14)
         .background(Color.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 18))
@@ -326,18 +323,18 @@ struct NoticeActions: View {
 
 // MARK: Nothing to show
 
-private struct EmptyMixer: View {
-    let mix: RemoteMix
+/// In place of the sources. The outputs are still there, and new apps go to the first of them.
+struct EmptyMixer: View {
     @Environment(\.showSheet) private var showSheet
 
     var body: some View {
         VStack(spacing: 20) {
             Message(title: "Add an app or input",
                     text: "Give each one its own volume in every output. Everything you don’t add plays as usual.")
-            Button("Add source") { showSheet(.addSource) }.buttonStyle(.glassProminent).controlSize(.large)
+            PrimaryButton("Add source") { showSheet(.addSource) }.controlSize(.large)
         }
-        .frame(maxWidth: 380).padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: 380).padding(.horizontal, 24).padding(.vertical, 56)
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -379,7 +376,7 @@ private struct LostScreen: View {
                         title: "Can’t reach your Mac",
                         text: "\(client.macName) isn’t answering. Check that it’s awake, on this network, and that MacMeeter is open. Its mix plays on without this device."
                     )
-                    Button("Try again") { client.tryAgain() }.buttonStyle(.glassProminent).controlSize(.large)
+                    PrimaryButton("Try again") { client.tryAgain() }.controlSize(.large)
                 }
             } else {
                 Message(title: "Connecting to \(client.macName)…", text: "")

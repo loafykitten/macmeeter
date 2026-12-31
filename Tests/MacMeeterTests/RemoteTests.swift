@@ -242,3 +242,32 @@ private func until(_ condition: () -> Bool) async throws {
     #expect(edit(names) == nil)
     #expect(rig.model.profiles.mix.channels[input]?.inputChannels == .mono(0))
 }
+
+@MainActor
+@Test func secondPhoneGetsANameOfItsOwn() async throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    _ = try await rig.pair()
+    _ = try await rig.pair()
+    #expect(rig.control.devices.map(\.name.name) == ["Test iPhone", "Test iPhone 2"])
+}
+
+/// Someone without a key can connect, but that is all.
+@MainActor
+@Test func silentStrangerDoesNotStay() async throws {
+    let rig = try Rig()
+    defer { rig.close() }
+    _ = try await rig.pair()
+    try await until { rig.control.ports.control?.rawValue ?? 0 != 0 }
+    let connection = NWConnection(to: rig.endpoint(rig.control.ports.control), using: .tcp)
+    nonisolated(unsafe) var isOver = false
+    connection.start(queue: .main)
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 10) { _, _, isComplete, error in
+        isOver = isComplete || error != nil
+    }
+    let start = ContinuousClock.now
+    while !isOver, ContinuousClock.now - start < .seconds(15) {
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(isOver)
+}

@@ -10,6 +10,8 @@ enum Palette {
     static let track = pair(0xCDD0D6, 0x51565D)
     static let subdued = pair(0x656972, 0xA9AEB8)
     static let teal = pair(0x007D74, 0x54DACA)
+    /// For words and symbols on a teal button.
+    static let onTeal = pair(0xFFFFFF, 0x0C2623)
     static let indigo = pair(0x5156BD, 0xA1A8FF)
     static let blue = pair(0x24679A, 0x73C4F8)
     static let amber = pair(0xA65C00, 0xF5BB68)

@@ -27,6 +27,7 @@ struct OutputPager: View {
                     .opacity(isDimmed ? 0.5 : 1)
                 ScrollView {
                     VStack(spacing: 0) {
+                        if mix.sources.isEmpty { EmptyMixer() }
                         section("Applications", mix.sources.filter { $0.kind != .input }, output)
                         section("Inputs", mix.sources.filter { $0.kind == .input }, output)
                     }
@@ -89,11 +90,30 @@ private struct OutputBar: View {
             ScrollViewReader { reader in
                 ScrollView(.horizontal) { items(fill: false) }
                     .scrollIndicators(.hidden)
+                    // More to come, instead of half a letter.
+                    .mask {
+                        HStack(spacing: 0) {
+                            LinearGradient(
+                                colors: [.black.opacity(0), .black],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: 14)
+                            Color.black
+                            LinearGradient(
+                                colors: [.black, .black.opacity(0)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: 34)
+                        }
+                    }
                     .onAppear { reader.scrollTo(selected) }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 26))
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26))
+        // Enough of its own colour to read names over whatever scrolls underneath.
+        .glassEffect(.regular.tint(Palette.base.opacity(0.7)), in: RoundedRectangle(cornerRadius: 26))
         .padding(.horizontal, 14).padding(.vertical, 6)
         .sensoryFeedback(.selection, trigger: selected)
     }
@@ -116,14 +136,20 @@ private struct OutputBar: View {
         let status = output.isConnected ? output.isMuted ? "Muted" : nil : output.status
         return Button { select(output.id) } label: {
             VStack(spacing: 3) {
-                Image(systemName: output.isConnected ? output.isMuted ? "speaker.slash.fill" : output.symbol
-                    : "exclamationmark.triangle.fill")
-                    .font(.system(size: 18, weight: .semibold)).frame(height: 22)
+                Image(systemName: output.symbol).font(.system(size: 18, weight: .semibold)).frame(height: 22)
+                    .overlay(alignment: .topTrailing) {
+                        if status != nil {
+                            Image(systemName: output
+                                .isConnected ? "speaker.slash.circle.fill" : "exclamationmark.circle.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white, output.isConnected ? Color.red : .orange)
+                                .offset(x: 11, y: -4)
+                        }
+                    }
                 Text(output.name).font(.caption2.weight(.semibold)).lineLimit(1).fixedSize()
                 Meter(id: output.id, color: output.color, thickness: 3).frame(width: 48)
             }
-            .foregroundStyle(!output.isConnected ? .orange : output.isMuted ? .red : isSelected ? output.color
-                : Palette.subdued)
+            .foregroundStyle(isSelected ? output.color : Palette.subdued)
             .padding(.horizontal, 8).padding(.vertical, 8)
             .frame(minWidth: 72, maxWidth: fill ? .infinity : nil, minHeight: 56)
             .background(isSelected ? output.color.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 21))

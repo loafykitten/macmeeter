@@ -31,13 +31,18 @@ public final class RemoteClient {
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var showsMeters = false
+    @ObservationIgnored private var lastHeard = ContinuousClock.now
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
 
     public init(_ mac: PairedMac, store: MixerStore) {
         self.mac = mac
         self.store = store
         macName = mac.mac.name
         browser.onChange = { [weak self] in self?.found($0) }
-        browser.onNotAllowed = { [weak self] in self?.state = .notAllowed }
+        browser.onAllowed = { [weak self] isAllowed in
+            guard let self, isAllowed == (self.state == .notAllowed) else { return }
+            self.state = isAllowed ? .connecting : .notAllowed
+        }
     }
 
     public func start() {
@@ -56,6 +61,7 @@ public final class RemoteClient {
     public func stop() {
         browser.stop()
         retry?.cancel()
+        watchdog?.cancel()
         channel?.close()
         channel = nil
         endpoint = nil
@@ -75,6 +81,7 @@ public final class RemoteClient {
     public func showMeters(_ show: Bool) {
         guard show != showsMeters else { return }
         showsMeters = show
+        lastHeard = .now
         if state == .connected { channel?.send(RemoteMessage.showMeters(show)) }
     }
 
@@ -104,7 +111,23 @@ public final class RemoteClient {
         channel.start()
     }
 
+    /// Levels arrive all the time while they are on screen. When they stop, the Mac has gone, though the network may
+    /// take a while to say so.
+    private func watch(_ channel: RemoteChannel) {
+        watchdog?.cancel()
+        watchdog = Task { [weak self, weak channel] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, let channel, self.channel === channel else { return }
+                guard self.showsMeters, ContinuousClock.now - self.lastHeard > .seconds(3) else { continue }
+                channel.close()
+                return self.ended(.closed)
+            }
+        }
+    }
+
     private func ended(_ end: RemoteChannel.End) {
+        watchdog?.cancel()
         channel = nil
         store.send = nil
         store.disconnected()
@@ -125,6 +148,7 @@ public final class RemoteClient {
     }
 
     private func receive(_ frame: Frame) {
+        lastHeard = .now
         switch frame {
         case let .meters(meters): store.receive(meters)
         case let .message(data):
@@ -146,6 +170,7 @@ public final class RemoteClient {
         failures = 0
         state = .connected
         store.send = { [weak self] in self?.channel?.send($0) }
+        if let channel { watch(channel) }
         if showsMeters { channel?.send(RemoteMessage.showMeters(true)) }
     }
 }

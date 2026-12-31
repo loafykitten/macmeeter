@@ -19,7 +19,7 @@ private struct Editor<Content: View>: View {
                         Button("Cancel", systemImage: "xmark", role: .cancel) { dismiss() }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(action, systemImage: "checkmark") {
+                        ConfirmButton(title: action) {
                             save()
                             dismiss()
                         }

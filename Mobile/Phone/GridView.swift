@@ -25,6 +25,7 @@ struct GridView: View {
                     let rows = Rows(height: proxy.size.height, count: mix.sources.count, smallest: smallestRow)
                     ScrollView {
                         VStack(spacing: 0) {
+                            if mix.sources.isEmpty { EmptyMixer() }
                             section("Applications", mix.sources.filter { $0.kind != .input }, columns, rows)
                             section("Inputs", mix.sources.filter { $0.kind == .input }, columns, rows)
                         }
@@ -90,6 +91,22 @@ struct GridView: View {
 
     private func group(_ title: String, _ page: Columns.Page, _ offset: Binding<Int>, limit: Int? = nil,
                        in columns: Columns) -> some View {
+        Group {
+            // One narrow column has no room for arrows and a button.
+            if page.isPaged, page.outputs.count == 1 {
+                GroupMenu(title: title, page: page, offset: offset)
+            } else {
+                groupBar(title, page, offset, limit: limit, in: columns)
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(Palette.subdued)
+        .padding(.leading, 14)
+    }
+
+    private func groupBar(_ title: String, _ page: Columns.Page, _ offset: Binding<Int>, limit: Int?,
+                          in columns: Columns) -> some View {
         HStack(spacing: 6) {
             // Short when it has to share the width.
             Text((page.isPaged || page.outputs.count < 2 && columns.isNarrow ? title : title + " outputs").uppercased())
@@ -101,22 +118,15 @@ struct GridView: View {
                     Image(systemName: "chevron.left").frame(width: 28, height: 38).contentShape(Rectangle())
                 }
                 .disabled(page.first == 0).accessibilityLabel("Previous output")
-                // One column has no room for it.
-                if page.outputs.count > 1 {
-                    Text("\(page.first + 1)–\(page.first + page.outputs.count) / \(page.total)").monospacedDigit()
-                        .fixedSize()
-                }
+                Text("\(page.first + 1)–\(page.first + page.outputs.count) / \(page.total)").monospacedDigit()
+                    .fixedSize()
                 Button { offset.wrappedValue = page.first + 1 } label: {
                     Image(systemName: "chevron.right").frame(width: 28, height: 38).contentShape(Rectangle())
                 }
                 .disabled(page.first + page.outputs.count >= page.total).accessibilityLabel("Next output")
             }
-            if !page.isPaged || page.outputs.count > 1 { add }
+            add
         }
-        .buttonStyle(.plain)
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(Palette.subdued)
-        .padding(.leading, 14)
     }
 
     private var add: some View {
@@ -181,6 +191,37 @@ struct GridView: View {
     }
 }
 
+/// Which one of a group's outputs to show, when there is only room for one.
+private struct GroupMenu: View {
+    let title: String
+    let page: GridView.Columns.Page
+    @Binding var offset: Int
+    @Environment(\.showSheet) private var showSheet
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: Binding(get: { page.first }, set: { offset = $0 })) {
+                ForEach(Array(page.all.enumerated()), id: \.element.id) { index, output in
+                    Label(output.name, systemImage: output.symbol).tag(index)
+                }
+            }
+            .pickerStyle(.inline)
+            Button("Add output…", systemImage: "plus") { showSheet(.addOutput) }
+        } label: {
+            HStack(spacing: 6) {
+                Text(title.uppercased()).tracking(0.8)
+                Text("\(page.first + 1) / \(page.total)").monospacedDigit()
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+                Spacer(minLength: 0)
+            }
+            .lineLimit(1)
+            .frame(height: 38)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(title) output \(page.first + 1) of \(page.total)")
+    }
+}
+
 private struct GridRow: View {
     let source: RemoteSource
     let columns: GridView.Columns
@@ -226,12 +267,16 @@ extension GridView {
         struct Page {
             let first: Int
             let outputs: [RemoteOutput]
-            let total: Int
+            let all: [RemoteOutput]
 
             init(_ all: [RemoteOutput], capacity: Int, offset: Int) {
                 first = max(0, min(offset, all.count - capacity))
                 outputs = Array(all.dropFirst(first).prefix(capacity))
-                total = all.count
+                self.all = all
+            }
+
+            var total: Int {
+                all.count
             }
 
             var isPaged: Bool {

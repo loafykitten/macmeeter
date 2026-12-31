@@ -38,6 +38,8 @@ public extension RemoteMix {
     static let busyDemo: Self = {
         var mix = demo
         mix.sources[1].isMuted = true
+        mix.sources[2].status = "2 copies open"
+        mix.sources[2].isAvailable = false
         mix.sources.insert(contentsOf: [
             .demoApp("browser", "Browser", "globe", ["personal": 40, "third": 100], status: "Waiting for sound"),
             .demoApp("player", "Media Player", "play.fill", ["room": 80], status: "Not running", isAvailable: false),
