@@ -84,8 +84,7 @@ typedef struct {
 void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint64_t time, uint64_t now,
                  double ahead, mm_scratch *scratch);
 
-/// Forget where this send was, and never go back to what had been captured by now. It starts again as soon as there is
-/// something new.
+/// Stop, and never go back to anything captured before the next `mm_send_mix`. It starts again from there.
 void mm_send_restart(mm_send *send);
 
 // MARK: Limiter

@@ -84,19 +84,32 @@ extension MixerModel {
     }
 
     private func moved(in mix: Mix) -> [MixerNotice] {
-        func notice(_ name: String, _ device: Device, use: @escaping () -> Void) -> MixerNotice {
-            MixerNotice(id: "moved " + device.id, text: "Another “\(device.name)” is connected. Use it for \(name)?",
-                        isWarning: false, actions: [.init(title: "Use it", perform: use)])
-        }
-        return mix.physicalBuses.compactMap { bus in
+        // One interface can be both, and reconnecting a microphone is a different thing to agree to.
+        let outputs = mix.physicalBuses.compactMap { bus in
             mix.possibleReplacement(for: bus).map { device in
-                notice(mix.busMix(bus).name, device) { self.profiles.mix.replaceDevice(of: bus, with: device) }
-            }
-        } + mix.sources.compactMap { source in
-            mix.possibleReplacement(for: source).map { device in
-                notice(mix.name(source), device) { self.profiles.mix.replaceDevice(of: source, with: device) }
+                MixerNotice(
+                    id: "moved " + bus.key,
+                    text: "Another “\(device.name)” is connected. Play \(mix.busMix(bus).name) on it?",
+                    isWarning: false,
+                    actions: [.init(title: "Use for output") {
+                        self.profiles.mix.replaceDevice(of: bus, with: device)
+                    }]
+                )
             }
         }
+        let inputs = mix.sources.compactMap { source in
+            mix.possibleReplacement(for: source).map { device in
+                MixerNotice(
+                    id: "moved " + source.rawValue,
+                    text: "Another “\(device.name)” is connected. Use its input for \(mix.name(source))?",
+                    isWarning: false,
+                    actions: [.init(title: "Use for input") {
+                        self.profiles.mix.replaceDevice(of: source, with: device)
+                    }]
+                )
+            }
+        }
+        return outputs + inputs
     }
 
     private func copies(in mix: Mix) -> [MixerNotice] {
@@ -112,16 +125,15 @@ extension MixerModel {
     }
 
     private func failures(in mix: Mix) -> [MixerNotice] {
-        let outputs = mix.buses.compactMap { bus in
-            mix.session.outputProblems[bus].map { (mix.busMix(bus).name, $0) }
-        }
-        let sources = mix.sources.compactMap { source -> (String, String)? in
-            guard case let .failed(message) = mix.session.problems[source] else { return nil }
-            return (mix.name(source), message)
-        }
-        return (outputs + sources).map { name, message in
-            MixerNotice(id: "failed " + name, text: "\(name) is silent. \(message)",
+        func notice(_ id: String, _ name: String, _ message: String) -> MixerNotice {
+            MixerNotice(id: "failed " + id, text: "\(name) is silent. \(message)",
                         actions: [.init(title: "Try again") { self.retry() }])
+        }
+        return mix.buses.compactMap { bus in
+            mix.session.outputProblems[bus].map { notice(bus.key, mix.busMix(bus).name, $0) }
+        } + mix.sources.compactMap { source in
+            guard case let .failed(message) = mix.session.problems[source] else { return nil }
+            return notice(source.rawValue, mix.name(source), message)
         }
     }
 

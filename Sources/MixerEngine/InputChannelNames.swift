@@ -39,10 +39,14 @@ package extension [String] {
         return [self[channels.left], self[channels.right]]
     }
 
-    /// Whether these are still the channels that were picked. If their names weren't known then, anything will do but
-    /// the Mac's own sound.
-    func stillHave(_ channels: InputChannels, named picked: [String]?) -> Bool {
-        guard let names = names(of: channels) else { return false }
-        return picked.map { $0 == names } ?? !carryLoopback(channels)
+    /// Whether these are still the channels that were picked from `before`, when the device had those instead.
+    ///
+    /// A name of its own says which channel it is. Blanks, plain numbers and names used twice don't, so then nothing
+    /// about the device may have changed.
+    func stillHave(_ channels: InputChannels, pickedFrom before: [String]) -> Bool {
+        guard let names = names(of: channels), names == before.names(of: channels) else { return false }
+        return self == before || names.allSatisfy { name in
+            !name.isEmpty && Int(name) == nil && [self, before].allSatisfy { $0.count { $0 == name } == 1 }
+        }
     }
 }

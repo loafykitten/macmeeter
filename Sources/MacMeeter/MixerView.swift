@@ -2,12 +2,13 @@ import SwiftUI
 
 struct MixerView: View {
     let model: MixerModel
+    @State private var animate = true
 
     var body: some View {
         // Change profiles only through this binding. The model hands each edit to the saver and the engine as it
         // happens. `onChange` runs later, so quitting could miss the last one.
         let profiles = Binding(get: { model.profiles }, set: { model.profiles = $0 })
-        MixerPanel(model: model, profiles: profiles, mix: profiles.mix)
+        MixerPanel(model: model, profiles: profiles, mix: profiles.mix, animate: $animate)
             // The menu bar can switch profiles while a sheet or a question is open. Starting over closes it, so the
             // answer can't land in the other profile.
             .id(model.profiles.selected)
@@ -37,7 +38,7 @@ private struct MixerPanel: View {
     @State private var physicalOffset = 0
     @State private var virtualOffset = 0
     @State private var showingSummary = false
-    @State private var animate = true
+    @Binding var animate: Bool
     @State private var monitor: (source: Source, bus: Bus)?
     @State private var showMicWarning = false
     @State private var choosingApp = false

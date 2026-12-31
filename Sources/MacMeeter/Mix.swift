@@ -125,17 +125,17 @@ struct Mix: Codable, Equatable {
     private mutating func pick(_ selection: InputChannels?, for source: Source) {
         guard let device = channels[source]?.device else { return }
         channels[source]?.inputChannels = selection
-        channels[source]?.channelNames = selection.flatMap { hardware.channelNames[device.id]?.names(of: $0) }
+        channels[source]?.pickedFrom = selection == nil ? nil : hardware.channelNames[device.id]
     }
 
     /// The channels to take from an input, or nil until the user picks some. The wrong ones could send out another
     /// microphone, or the Mac's own sound, so this is nil too when the device has put others in their place.
     func usableChannels(_ source: Source) -> InputChannels? {
-        guard let channel = channels[source], let device = channel.device,
-              let selection = channel.inputChannels else { return nil }
+        guard let channel = channels[source], let device = channel.device, let selection = channel.inputChannels,
+              let before = channel.pickedFrom else { return nil }
         // An unplugged device can't say. The engine looks again before it opens one.
         guard let names = hardware.channelNames[device.id] else { return selection }
-        return names.stillHave(selection, named: channel.channelNames) ? selection : nil
+        return names.stillHave(selection, pickedFrom: before) ? selection : nil
     }
 
     mutating func allowEveryCopy(of source: Source) {
@@ -190,11 +190,9 @@ struct Mix: Codable, Equatable {
                   let current = hardware.inputs.first(where: { $0.id == previous.id }) else { continue }
             if name(source) == previous.name { channels[source]?.name = current.name }
             channels[source]?.device = current
-            if let selection = channels[source]?.inputChannels {
-                // Picked while its names weren't known.
-                if channels[source]?.channelNames == nil, usableChannels(source) != nil { pick(selection, for: source) }
-            } else if !buses.contains(where: { send(source, $0).enabled }) {
-                // Nobody can hear it yet, so the usual ones are a safe start.
+            // While nobody can hear it, the usual ones are a safe start. Otherwise the user has to say.
+            let isPicked = channels[source]?.inputChannels != nil && channels[source]?.pickedFrom != nil
+            if !isPicked, !buses.contains(where: { send(source, $0).enabled }) {
                 pick(hardware.usualChannels(of: current), for: source)
             }
         }

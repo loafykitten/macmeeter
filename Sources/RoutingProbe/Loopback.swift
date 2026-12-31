@@ -10,17 +10,18 @@ final class Loopback {
     private let unit: CaptureUnit
     private let frequencies: [Double]
 
-    /// The first two channels of a device that it names as loopback, or nil.
-    static func channels(of uid: String) -> InputChannels? {
-        guard let device = try? AudioHardwareSystem.shared.device(forUID: uid) else { return nil }
-        let matches = device.inputChannelNames.loopbackChannels
-        guard let first = matches.first else { return nil }
-        return matches.count > 1 ? .stereo(first, matches[1]) : .mono(first)
+    /// The first two channels of a device that it names as loopback, or nil. The layout goes along, so that opening
+    /// them later fails if they have become something else, such as a microphone.
+    static func channels(of uid: String) -> (channels: InputChannels, layout: [String])? {
+        guard let layout = try? AudioHardwareSystem.shared.device(forUID: uid)?.inputChannelNames,
+              let first = layout.loopbackChannels.first else { return nil }
+        let second = layout.loopbackChannels.dropFirst().first
+        return (second.map { .stereo(first, $0) } ?? .mono(first), layout)
     }
 
-    init(backend: CoreAudioBackend, uid: String, channels: InputChannels, frequencies: [Double]) throws {
-        let names = try AudioHardwareSystem.shared.device(forUID: uid)?.inputChannelNames.names(of: channels)
-        unit = try backend.openInput(uid: uid, channels: channels, names: names)
+    init(backend: CoreAudioBackend, uid: String, channels: InputChannels, layout: [String],
+         frequencies: [Double]) throws {
+        unit = try backend.openInput(uid: uid, channels: channels, layout: layout)
         self.frequencies = frequencies
     }
 
@@ -43,7 +44,8 @@ final class Loopback {
             guard mm_capture_read(unit.capture, position, &left, &right, UInt32(frames)) else { return nil }
             totals.add(left, right)
         }
-        return totals.count > 0 && mm_capture_get_stats(unit.capture).gaps == start.gaps ? totals : nil
+        return totals.count > 0 && unit.isHealthy && mm_capture_get_stats(unit.capture).gaps == start
+            .gaps ? totals : nil
     }
 }
 

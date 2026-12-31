@@ -127,7 +127,7 @@ func resumedOutputPlaysNothingFromBefore(clock: String, pause: Double) {
 }
 
 /// As when the Mac sleeps. Both clocks stop together, so the send can't tell by comparing them.
-@Test(arguments: ["stopped", "kept counting", "started over"], [0.1, 0.4, 5])
+@Test(arguments: ["stopped", "kept counting", "started over"], [0.045, 0.05, 0.06, 0.1, 0.4, 5])
 func soundFromBeforeSleepingIsNotHeardAfterwards(clock: String, pause: Double) {
     for (sourceFirst, block) in [(true, 256), (false, 256), (true, 1024), (false, 64)] {
         for isMuted in [false, true] {
@@ -165,8 +165,46 @@ func soundFromBeforeSleepingIsNotHeardAfterwards(clock: String, pause: Double) {
             #expect(longest <= 3, "\(clock), \(pause) s, source first \(sourceFirst), muted \(isMuted), \(block)")
             if isMuted { #expect(output.left.allSatisfy { $0 == 0 }) }
             // Sleeping isn't a dropout, so it mustn't add delay.
-            #expect(mm_send_get_stats(send).dropouts == 0)
+            #expect(mm_send_get_stats(send).dropouts == 0 && mm_send_get_stats(send).starts <= 2)
         }
+    }
+}
+
+/// The mixer plays a little behind, so there is always something captured before the change on its way.
+@Test(arguments: ["new", "muted", "off"], [64, 256, 1024])
+func whatWasSaidWhileMutedStaysUnheard(before: String, block: Int) {
+    for step in 0 ..< 7 {
+        let simulation = Simulation()
+        // When the send opens, at no particular point in a callback.
+        let opening = 1 + Double(step) * 0.0031
+        // Said while muted, then something else. Positive and negative, so there is no mistaking them.
+        let source = SimulatedSource(rate: 48000, block: block, signal: { time, _ in time < opening ? 0.5 : -0.5 })
+        let speakers = SimulatedOutput(rate: 48000, block: block)
+        let call = SimulatedOutput(rate: 48000, block: 256)
+        speakers.connect(source)
+        var send = before == "new" ? nil : call.connect(source, gain: before == "off" ? 0 : 1)
+        simulation.add(source)
+        simulation.add(speakers)
+        simulation.add(call)
+        simulation.run(0.5)
+        if before == "muted", let send { mm_send_set_gain(send, 0) }
+        simulation.run(opening - 0.5)
+        call.forget()
+        if let send { mm_send_set_gain(send, 1) } else { send = call.connect(source) }
+        simulation.run(0.5)
+        #expect(abs((call.left.last ?? 0) + 0.5) < 0.001)
+        // Not even the step up to the new sound may ring with the old.
+        let first = call.left.firstIndex { abs($0) > 0.0001 } ?? 0
+        #expect(call.left[first] < 0, "\(before), \(block) frames, step \(step)")
+        var run = 0, longest = 0
+        for sample in call.left {
+            run = sample > 0.001 ? run + 1 : 0
+            longest = max(longest, run)
+        }
+        #expect(longest <= 3, "\(before), \(block) frames, step \(step)")
+        // It opens promptly all the same.
+        #expect(Double(first) < 48000 * 0.02 + Double(block) * 4)
+        #expect(speakers.left.suffix(100).allSatisfy { abs($0 + 0.5) < 0.001 })
     }
 }
 

@@ -137,7 +137,7 @@ private struct Rig {
     report.status.sources = [Source.music.rawValue: .noSignal, Source.chat.rawValue: .severalCopies(2)]
     report.status.outputs = ["room": .failed("Another app has exclusive use of this device.")]
     rig.model.receive(report)
-    #expect(rig.model.notices.map(\.id) == ["capture", "copies " + Source.chat.rawValue, "failed Studio Speakers"])
+    #expect(rig.model.notices.map(\.id) == ["capture", "copies " + Source.chat.rawValue, "failed room"])
     #expect(rig.model.notices.allSatisfy { !$0.actions.isEmpty })
     rig.model.notices[1].actions[0].perform()
     #expect(rig.engine.last?.plan?.sources.contains { $0.kind == .app(bundleID: "demo.chat", everyCopy: true) } == true)

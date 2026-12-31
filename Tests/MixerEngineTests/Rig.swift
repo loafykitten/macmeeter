@@ -13,7 +13,9 @@ func app(_ id: String, everyCopy: Bool = false) -> RoutePlan.Source {
 }
 
 func input(_ id: String, _ channels: InputChannels = .mono(0)) -> RoutePlan.Source {
-    RoutePlan.Source(id: id, kind: .input(uid: id, channels: channels))
+    // As many unnamed channels as the simulated devices have.
+    let layout = Array(repeating: "", count: id == "line" ? 8 : 1)
+    return RoutePlan.Source(id: id, kind: .input(uid: id, channels: channels, layout: layout))
 }
 
 func output(_ destination: RoutePlan.Destination, gain: Float = 1, _ sends: [String: Float]) -> RoutePlan

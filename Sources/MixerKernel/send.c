@@ -27,10 +27,13 @@ struct mm_send {
     double correction;  // integral part of the drift correction, in capture frames per second
     double extra;       // safety added after dropouts, in capture frames
     uint64_t starved_at;
-    uint64_t starved_after;  // frames the capture had written when this send ran out
+    uint64_t waiting_after;  // frames the capture had written when this send last stopped
     uint64_t played;         // everything before this has been played or passed over, and must not come back
+    uint64_t opened_at;      // nothing captured before this may be heard, because the send was off or muted then
     float gain;
     float fade;
+    bool open;               // on, and not silenced
+    bool waiting;            // for the capture to write something more
     bool running;
     mm_clock clock;
 
@@ -191,7 +194,8 @@ static inline float approach(float value, float target, float step) {
 static void stop_running(mm_send *send, uint64_t now, uint64_t written, bool ran_dry) {
     if (send->running) {
         send->starved_at = now;
-        send->starved_after = written;
+        send->waiting_after = written;
+        send->waiting = true;
     }
     uint64_t passed = ran_dry ? written : send->position;
     if (passed > send->played) send->played = passed;
@@ -201,12 +205,28 @@ static void stop_running(mm_send *send, uint64_t now, uint64_t written, bool ran
 }
 
 void mm_send_restart(mm_send *send) {
-    uint64_t written = atomic_load_explicit(&send->capture->written, memory_order_acquire);
-    if (written > send->played) send->played = written;
+    send->open = false;
     send->running = false;
     send->fade = 0;
     send->starved_at = 0;
     atomic_store_explicit(&send->reported_running, false, memory_order_relaxed);
+}
+
+/// Begin with what is being captured at this moment. What came before was meant to stay unheard, and that includes what
+/// is still on its way here.
+static void open_send(mm_send *send, bool has_clock, uint64_t now, uint64_t written) {
+    const mm_clock *clock = &send->clock;
+    send->opened_at = written;
+    if (has_clock) {
+        double current = (double)clock->position + (double)(int64_t)(now - clock->host_time) / clock->ticks_per_frame;
+        // The clock runs on if the source has stopped. Don't wait for frames that may never come.
+        double latest = (double)written + 2 * clock->block + fmax(0, clock->lateness);
+        current = fmin(current, latest);
+        if (current > (double)written) send->opened_at = (uint64_t)ceil(current);
+    }
+    send->open = true;
+    send->waiting = true;
+    send->waiting_after = written;
 }
 
 /// Choose where to read from so the capture's next block always lands before it is needed.
@@ -231,7 +251,8 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
     double oldest = (double)written - MM_HISTORY + MM_HISTORY / 4 + MM_MAX_TAPS;
     // Wait until the whole filter window lies in audio from since the source last started.
     double fresh = (double)atomic_load_explicit(&send->capture->fresh_from, memory_order_relaxed);
-    if (start < fresh + send->filter->taps || start < oldest || start < (double)send->played) return false;
+    double opened = (double)send->opened_at;
+    if (start < fmax(fresh, opened) + send->filter->taps || start < oldest || start < (double)send->played) return false;
     send->position = (uint64_t)start;
     send->fraction = start - (double)send->position;
     send->correction = 0;
@@ -240,6 +261,7 @@ static bool start_running(mm_send *send, double clock_now, double ahead, uint64_
     float target = atomic_load_explicit(&send->target, memory_order_relaxed);
     if (send->gain > target) send->gain = target;
     send->running = true;
+    send->waiting = false;
     mm_count(&send->starts, 1);
     atomic_store_explicit(&send->reported_delay, send->delay / rate, memory_order_relaxed);
     atomic_store_explicit(&send->reported_running, true, memory_order_relaxed);
@@ -250,11 +272,8 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
                  double ahead, mm_scratch *scratch) {
     float target = atomic_load_explicit(&send->target, memory_order_relaxed);
     if (target == 0 && send->gain == 0) {
-        // Nothing to hear. Start from the clock again when there is.
-        if (send->position > send->played) send->played = send->position;
-        send->running = false;
-        send->starved_at = 0;
-        atomic_store_explicit(&send->reported_running, false, memory_order_relaxed);
+        // Nothing to hear. Start again when there is.
+        mm_send_restart(send);
         atomic_store_explicit(&send->current_gain, 0, memory_order_relaxed);
         return;
     }
@@ -263,6 +282,7 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
     bool has_clock = mm_capture_clock(capture, &send->clock) || send->clock.ticks_per_frame > 0;
     uint64_t written = atomic_load_explicit(&capture->written, memory_order_acquire);
     float step = (float)(1 / (RAMP_SECONDS * send->output_rate));
+    if (!send->open) open_send(send, has_clock, now, written);
     if (!has_clock) {
         send->gain = approach(send->gain, target, step * frames);
         atomic_store_explicit(&send->current_gain, send->gain, memory_order_relaxed);
@@ -288,7 +308,7 @@ void mm_send_mix(mm_send *send, float *left, float *right, uint32_t frames, uint
         }
     }
     // After running out, wait for the source to deliver again instead of replaying what it left behind.
-    bool delivered = send->starved_at == 0 || written != send->starved_after;
+    bool delivered = !send->waiting || written != send->waiting_after;
     bool current = delivered && ((double)(int64_t)(now - clock->host_time)) / clock->ticks_per_frame <
         clock->block * 3 + clock->lateness + 0.050 * rate;
     if (!send->running && !(current && start_running(send, clock_now, ahead, now, written))) {

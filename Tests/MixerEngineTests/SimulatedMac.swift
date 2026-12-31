@@ -109,10 +109,10 @@ final class SimulatedMac: AudioBackend {
         if let player = players.removeValue(forKey: destination) { simulation.remove(player) }
     }
 
-    func openInput(uid: String, channels: InputChannels, names: [String]?) throws -> CaptureUnit {
+    func openInput(uid: String, channels: InputChannels, layout: [String]) throws -> CaptureUnit {
         guard let device = inputDevices[uid] else { throw AudioFailure("gone") }
         let current = device.names ?? Array(repeating: "", count: device.channels)
-        guard current.stillHave(channels, named: names) else { throw AudioFailure("The channels changed.") }
+        guard current.stillHave(channels, pickedFrom: layout) else { throw AudioFailure("The channels changed.") }
         guard !failing.contains(uid) else { throw AudioFailure("The input would not open.") }
         log.append("open input \(uid)")
         openInputs.insert(uid)

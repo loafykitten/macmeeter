@@ -110,7 +110,10 @@ private let looped = ["Loopback 1", "Loopback 2", "Mic 1", "Mic 2"]
 @Test(arguments: [
     (plain, looped, InputChannels.mono(0)), (looped, plain, .stereo(0, 1)), (looped, plain, .mono(0)),
     // Another microphone, and none at all.
-    (looped, ["Mic 1", "Mic 2", "Mic 3", "Mic 4"], .mono(2)), (looped, ["Mic 1"], .mono(2))
+    (looped, ["Mic 1", "Mic 2", "Mic 3", "Mic 4"], .mono(2)), (looped, ["Mic 1"], .mono(2)),
+    // Names that don't say which channel is which.
+    (["Loopback L", "Loopback R", "", "", "", ""], ["", "", "", ""], .mono(2)),
+    (["1", "2", "3", "4"], ["1", "2"], .mono(0)), (["Mic", "Mic", "Line"], ["Mic", "Line"], .mono(0))
 ])
 func channelsThatBecomeOthersAreNotSent(before: [String], after: [String], channels: InputChannels) throws {
     var mix = sending(before, channels)
@@ -129,12 +132,35 @@ func channelsThatBecomeOthersAreNotSent(before: [String], after: [String], chann
     #expect(isSent(mix) && mix.usableChannels(line) == channels)
 }
 
+@Test func channelWithItsOwnNameSurvivesChangesElsewhere() {
+    var mix = sending(["Mic 1", "Mic 2", "Digital 1", "Digital 2"], .stereo(0, 1))
+    // Interfaces drop digital channels at high sample rates.
+    mix.updateHardware(hardware(["Mic 1", "Mic 2"]))
+    #expect(isSent(mix) && mix.usableChannels(line) == .stereo(0, 1))
+}
+
+/// Without a record of what was picked, the number alone could mean anything now.
+@Test func savedChoiceWithoutItsLayoutHasToBeMadeAgain() throws {
+    let data = try JSONEncoder().encode(sending(looped, .mono(0)))
+    var json = try #require(String(data: data, encoding: .utf8))
+    let layout = #""pickedFrom":["Loopback 1","Loopback 2","Mic 1","Mic 2"]"#
+    #expect(json.contains(layout))
+    json = json.replacingOccurrences(of: layout + ",", with: "").replacingOccurrences(of: "," + layout, with: "")
+    #expect(!json.contains("pickedFrom"))
+    var mix = try JSONDecoder().decode(Mix.self, from: Data(json.utf8))
+    for names in [plain, looped, plain] {
+        mix.updateHardware(hardware(names))
+        #expect(!isSent(mix) && mix.unavailableReason(line) == "Choose a channel")
+    }
+    #expect(mix.send(line, .virtualMic).enabled)
+}
+
 @Test func loopbackPickedOnPurposeIsKept() throws {
     var restored = try reopened(Profiles(starting: Profile("One", mix: sending(looped, .stereo(0, 1))))).mix
     restored.updateHardware(hardware(looped))
     #expect(isSent(restored))
     #expect(restored.routePlan.sources.map(\.kind) == [
-        .input(uid: Device.line.id, channels: .stereo(0, 1), names: ["Loopback 1", "Loopback 2"])
+        .input(uid: Device.line.id, channels: .stereo(0, 1), layout: looped)
     ])
 }
 
@@ -159,7 +185,10 @@ func channelsThatBecomeOthersAreNotSent(before: [String], after: [String], chann
     profiles.mix.setInputChannels(.stereo(2, 3), of: .input(.line))
     let restored = try reopened(profiles)
     #expect(restored.mix.routePlan.sources == [
-        RoutePlan.Source(id: "input:line", kind: .input(uid: "line", channels: .stereo(2, 3), names: ["C", "D"]))
+        RoutePlan.Source(
+            id: "input:line",
+            kind: .input(uid: "line", channels: .stereo(2, 3), layout: ["A", "B", "C", "D"])
+        )
     ])
 }
 

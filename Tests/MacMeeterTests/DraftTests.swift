@@ -90,6 +90,32 @@ private func rename(_ profiles: inout Profiles, channels names: [String]) {
     #expect(Set(profiles.endpoints.map(\.id)) == ids && profiles.mix.outputs[new] == nil)
 }
 
+/// One interface is often both, and agreeing to a microphone is not the same as agreeing to a speaker.
+@MainActor
+@Test func reconnectingAnInputAndAnOutputAreSeparateQuestions() throws {
+    let suite = "MacMeeterTests." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let old = Device(id: "old", name: "Interface"), new = Device(id: "new", name: "Interface")
+    var hardware = Hardware(inputs: [old], outputs: [old], channelNames: ["old": ["Mic"], "new": ["Mic"]])
+    let model = MixerModel(store: ProfileStore(defaults: defaults, preview: nil), readHardware: { hardware },
+                           center: NotificationCenter())
+    model.profiles.mix.addInput(old)
+    model.profiles.mix.setEnabled(true, .input(old), .virtualMic)
+    hardware.inputs = [new]
+    hardware.outputs = [new]
+    model.profiles.updateHardware(hardware)
+    let notices = model.notices.filter { $0.id.hasPrefix("moved") }
+    #expect(notices.count == 2 && Set(notices.map(\.id)).count == 2 && Set(notices.map(\.text)).count == 2)
+    #expect(Set(notices.flatMap(\.actions).map(\.title)).count == 2)
+    let output = try #require(notices.first { $0.text.contains("Play") })
+    output.actions[0].perform()
+    #expect(model.profiles.mix.connected(.personal))
+    #expect(model.profiles.mix.unavailableReason(.input(old)) == "Disconnected")
+    model.notices.first { $0.text.contains("input") }?.actions[0].perform()
+    #expect(model.profiles.mix.usableChannels(.input(new)) == .mono(0))
+}
+
 /// Clicks through the real window, because closing a sheet is up to SwiftUI.
 @MainActor
 @Test func switchingProfilesClosesSheetsAndQuestions() async throws {

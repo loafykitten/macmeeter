@@ -165,7 +165,7 @@ import Testing
 func inputIsNotReopenedOnAnotherChannel(before: String, after: String) throws {
     let rig = Rig()
     func plan(_ name: String) -> RoutePlan {
-        let source = RoutePlan.Source(id: "mic", kind: .input(uid: "mic", channels: .mono(0), names: [name, name]))
+        let source = RoutePlan.Source(id: "mic", kind: .input(uid: "mic", channels: .mono(0), layout: [name]))
         return RoutePlan(sources: [source], outputs: [output(stream, ["mic": 1])])
     }
     rig.mac.inputDevices["mic"]?.names = [before]

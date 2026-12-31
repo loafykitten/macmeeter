@@ -18,10 +18,11 @@ extension Mix {
                     bundleID: bundleID, everyCopy: channel?.everyCopy == true
                 )))
                 if let channel { routable.append((source, channel)) }
-            } else if let channel, let device = channel.device, let selection = usableChannels(source) {
+            } else if let channel, let device = channel.device, let selection = usableChannels(source),
+                      let layout = channel.pickedFrom {
                 planSources.append(RoutePlan.Source(
                     id: source.rawValue,
-                    kind: .input(uid: device.id, channels: selection, names: channel.channelNames)
+                    kind: .input(uid: device.id, channels: selection, layout: layout)
                 ))
                 routable.append((source, channel))
             }

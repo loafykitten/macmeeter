@@ -8,8 +8,8 @@ package struct RoutePlan: Equatable {
     package enum Kind: Equatable {
         /// `everyCopy` allows for several installed copies of one app being open at once.
         case app(bundleID: String, everyCopy: Bool)
-        /// `names` is what the channels were called when they were picked, if that is known.
-        case input(uid: String, channels: InputChannels, names: [String]? = nil)
+        /// `layout` is what all of the device's channels were called when these were picked.
+        case input(uid: String, channels: InputChannels, layout: [String])
     }
 
     package struct Source: Equatable {

@@ -46,8 +46,9 @@ final class DeviceTest {
     }
 
     private func plan(_ uids: [String]) -> RoutePlan {
-        RoutePlan(
-            sources: [.init(id: "input", kind: .input(uid: input, channels: .stereo(0, 1)))],
+        let layout = (try? AudioHardwareSystem.shared.device(forUID: input))?.inputChannelNames ?? []
+        return RoutePlan(
+            sources: [.init(id: "input", kind: .input(uid: input, channels: .stereo(0, 1), layout: layout))],
             outputs: uids.map {
                 .init(
                     id: $0,

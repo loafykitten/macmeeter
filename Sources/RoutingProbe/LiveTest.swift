@@ -294,11 +294,11 @@ private extension LiveTest {
     func checkLoopback(_ title: String, _ wanted: [Double]) async {
         guard usesLoopback else { return }
         let name = "\(title), as really played"
-        guard let channels = Loopback.channels(of: standard) else {
+        guard let (channels, layout) = Loopback.channels(of: standard) else {
             report.skip(name, "the default output doesn’t offer loopback")
             return
         }
-        guard let loopback = try? Loopback(backend: backend, uid: standard, channels: channels,
+        guard let loopback = try? Loopback(backend: backend, uid: standard, channels: channels, layout: layout,
                                            frequencies: tones.map(\.frequency)) else {
             report.check(name, false, "the loopback didn’t open")
             return

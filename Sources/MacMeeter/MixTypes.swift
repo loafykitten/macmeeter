@@ -78,9 +78,9 @@ struct Channel: Codable, Equatable, DeviceLabel {
     var sends: [Bus: Send] = [:]
     /// Which of an input device's channels to use. Nil until the device has been seen.
     var inputChannels: InputChannels?
-    /// What those channels were called when they were picked, so they can be told apart from ones that take their
-    /// place.
-    var channelNames: [String]?
+    /// What all of the device's channels were called when those were picked, so they can be told apart from others that
+    /// take their place. Without it the choice doesn't count.
+    var pickedFrom: [String]?
     /// Set once the user has said to include every open copy of this app.
     var everyCopy: Bool?
 }

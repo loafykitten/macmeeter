@@ -124,11 +124,14 @@ package final class CoreAudioBackend: AudioBackend {
 
     // MARK: Inputs
 
-    package func openInput(uid: String, channels: InputChannels, names: [String]?) throws -> CaptureUnit {
+    package func openInput(uid: String, channels: InputChannels, layout: [String]) throws -> CaptureUnit {
         let device = try device(uid)
         let shape = try DeviceShape(device, named: true)
         guard let left = Self.locate(channels.left, in: shape.inputs),
-              let right = Self.locate(channels.right, in: shape.inputs), shape.names.stillHave(channels, named: names)
+              let right = Self.locate(channels.right, in: shape.inputs), shape.names.stillHave(
+                  channels,
+                  pickedFrom: layout
+              )
         else { throw AudioFailure("This device’s channels have changed. Choose which to use.") }
         try checkFormats(of: device, .input)
         device.requestBufferFrames(bufferFrames)

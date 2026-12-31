@@ -16,7 +16,7 @@ package protocol AudioBackend: AnyObject {
     /// Open a destination and start playing its mix. It starts empty, so silent.
     func openOutput(_ destination: RoutePlan.Destination) throws -> OutputUnit
     /// Fails unless these are still the channels that were picked. See `stillHave`.
-    func openInput(uid: String, channels: InputChannels, names: [String]?) throws -> CaptureUnit
+    func openInput(uid: String, channels: InputChannels, layout: [String]) throws -> CaptureUnit
     /// Capture what these processes play. While a muting tap is open, they make no sound of their own.
     func openTap(on processes: Set<AudioObjectID>, muting: Bool) throws -> CaptureUnit
 
