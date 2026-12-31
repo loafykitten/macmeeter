@@ -11,6 +11,8 @@ public struct WatchRequest: Codable, Equatable, Sendable {
     public var needsAll: Bool
     /// Whether the mixer is leaving the watch's screen. If it can't say so, the phone notices by itself.
     public var isLast: Bool
+    /// When it was asked. Waking the phone can take a while, and then what the user wanted may be long past.
+    public var date = Date.now
 
     public init(messages: [RemoteMessage] = [], needsAll: Bool = false, isLast: Bool = false) {
         self.messages = messages
@@ -70,6 +72,8 @@ public final class WatchDesk {
     private var acknowledged = 0
     private var told = 0
     private var wantedIcons: Set<String> = []
+    /// How late something may still be done, in seconds.
+    private static let patience = 10.0
     /// The newest levels it hasn't had.
     public var meters: MeterFrame?
 
@@ -84,16 +88,19 @@ public final class WatchDesk {
             known = nil
             acknowledged = 0
         }
-        request.messages.forEach(pass)
+        let isLate = Date.now.timeIntervalSince(request.date) > Self.patience
+        for message in request.messages {
+            pass(message, isLate: isLate)
+        }
         defer { meters = nil }
         return WatchUpdate(status: status, messages: news(), meters: meters)
     }
 
-    private func pass(_ message: RemoteMessage) {
+    private func pass(_ message: RemoteMessage, isLate: Bool) {
         switch message {
         case let .command(command, place, number):
             // One that comes too late is dropped here, without a word on the phone. The watch shows what became of it.
-            if let current = store.latest?.place, place.allows(command, in: current) {
+            if !isLate, let current = store.latest?.place, place.allows(command, in: current) {
                 store.perform(command, in: place)
             }
             acknowledged = number

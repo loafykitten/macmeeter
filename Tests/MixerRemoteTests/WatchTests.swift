@@ -129,6 +129,38 @@ private final class Pair {
     #expect(pair.watch.store.mix?.source("app:game")?.isMuted == true)
 }
 
+@MainActor
+@Test func watchDoesNotWaitForEver() async throws {
+    var asked = 0
+    let watch = WatchConversation(patience: .milliseconds(50)) { _ in
+        asked += 1
+        // The first one never comes back.
+        if asked == 1 { try? await Task.sleep(for: .seconds(60)) }
+        return WatchUpdate(status: .connected(mac: "Mac"), messages: [.mix(.demo, acknowledged: 0)])
+    }
+    watch.start()
+    defer { watch.stop() }
+    let start = ContinuousClock.now
+    while !watch.isConnected {
+        try #require(ContinuousClock.now - start < .seconds(5))
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(asked > 1)
+}
+
+/// The phone was slow to wake up. By now the user has long put their arm down.
+@MainActor
+@Test func oldWishesAreDropped() {
+    let phone = MixerStore(demo: .demo)
+    var request = WatchRequest(messages: [.command(.setMixing(false), place: RemoteMix.demo.place, number: 3)])
+    request.date = .now - 60
+    _ = WatchDesk(phone).answer(request, status: .connected(mac: "Mac"))
+    #expect(phone.mix?.isMixing == true)
+    request.date = .now
+    _ = WatchDesk(phone).answer(request, status: .connected(mac: "Mac"))
+    #expect(phone.mix?.isMixing == false)
+}
+
 /// The phone knows more than the watch: another device is in that output now.
 @MainActor
 @Test func watchCannotUnmuteAnotherDevice() {

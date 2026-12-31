@@ -24,14 +24,17 @@ public final class WatchConversation {
     @ObservationIgnored public let store: MixerStore
     /// Takes a question to the phone, and brings the answer or nil if there is none.
     @ObservationIgnored private let ask: (WatchRequest) async -> WatchUpdate?
+    /// How long to wait for an answer. Waking the phone's app takes a second or two.
+    @ObservationIgnored private let patience: Duration
     @ObservationIgnored private var outbox: [RemoteMessage] = []
     @ObservationIgnored private var needsAll = true
     @ObservationIgnored private var talk: Task<Void, Never>?
     @ObservationIgnored private var pause: Task<Void, Never>?
 
-    public init(ask: @escaping (WatchRequest) async -> WatchUpdate?) {
+    public init(patience: Duration = .seconds(8), ask: @escaping (WatchRequest) async -> WatchUpdate?) {
         store = MixerStore()
         self.ask = ask
+        self.patience = patience
         store.send = { [weak self] in self?.enqueue($0) }
         store.onMeters = { [weak self] ids, frame in
             self?.meters = Dictionary(zip(ids, frame.levels.map(MeterFrame.position)), uniquingKeysWith: max)
@@ -42,6 +45,7 @@ public final class WatchConversation {
     public init(demo: RemoteMix) {
         store = MixerStore(demo: demo)
         ask = { _ in nil }
+        patience = .zero
         state = .connected(mac: "Studio Mac")
         meters = Dictionary(uniqueKeysWithValues: demo.sources.map { ($0.id, $0.demoLevel(at: 1.2)) }
             + demo.outputs.map { ($0.id, demo.demoLevel(of: $0, at: 1.2)) })
@@ -99,10 +103,26 @@ public final class WatchConversation {
     private func exchange() async {
         let request = WatchRequest(messages: outbox, needsAll: needsAll)
         outbox = []
-        let update = await ask(request)
+        let update = await answer(to: request)
         guard !Task.isCancelled else { return }
         needsAll = update == nil
         if let update { receive(update) } else { lose(.noPhone) }
+    }
+
+    /// Nil if there is none in time. One that comes after that is dropped, and the next question asks for everything.
+    private func answer(to request: WatchRequest) async -> WatchUpdate? {
+        let (answers, continuation) = AsyncStream.makeStream(of: WatchUpdate?.self)
+        let ask = ask
+        Task { continuation.yield(await ask(request)) }
+        let limit = Task {
+            try? await Task.sleep(for: patience)
+            if !Task.isCancelled { continuation.yield(nil) }
+        }
+        defer { limit.cancel() }
+        for await answer in answers {
+            return answer
+        }
+        return nil
     }
 
     private func rest() async {
