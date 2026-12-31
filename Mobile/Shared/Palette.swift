@@ -15,11 +15,14 @@ enum Palette {
     static let amber = pair(0xA65C00, 0xF5BB68)
     static let pink = pair(0xB4336B, 0xF297BB)
 
-    private static func pair(_ light: Int, _ dark: Int) -> Color {
+    /// SwiftUI asks for these on whichever thread it draws, so nothing here may belong to the main one.
+    private nonisolated static func pair(_ light: Int, _ dark: Int) -> Color {
         #if os(watchOS)
             Color(hex: dark)
         #else
-            Color(uiColor: UIColor { UIColor(Color(hex: $0.userInterfaceStyle == .dark ? dark : light)) })
+            Color(uiColor: UIColor { @Sendable traits in
+                UIColor(Color(hex: traits.userInterfaceStyle == .dark ? dark : light))
+            })
         #endif
     }
 }
