@@ -37,7 +37,16 @@ if [[ "${1-list}" == microphone ]]; then
     plutil -replace CFBundleIdentifier -string io.github.loafykitten.MacMeeter "$feeder/Contents/Info.plist"
     codesign --force --sign "${identity:--}" "$feeder" 2>/dev/null
     register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-    trap '"$register" -u "$feeder"; rm -rf "$feeder"' EXIT
+    tidy() {
+        # However it ended, leave nothing running and none of its microphones behind.
+        pkill -KILL -f "^$out/" || true
+        sleep 1
+        "$out/RoutingProbe.app/Contents/MacOS/RoutingProbe" tidy ||
+            echo "The test's microphones may still be listed. Opening MacMeeter removes them." >&2
+        "$register" -u "$feeder"
+        rm -rf "$feeder"
+    }
+    trap tidy EXIT
 fi
 
 if [[ "${1-list}" == list ]]; then

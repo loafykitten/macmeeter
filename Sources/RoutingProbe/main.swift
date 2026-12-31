@@ -117,10 +117,17 @@ case "devices":
         exit(2)
     }
 case "hear":
-    guard let uid = option("--uid") else { exit(64) }
-    do { try await MicrophoneTest.hear(uid) } catch { exit(2) }
+    do {
+        let isRight = try await MicrophoneTest.hear(seconds: Double(option("--seconds") ?? "1") ?? 1)
+        exit(isRight ? 0 : 1)
+    } catch {
+        print(error.localizedDescription)
+        exit(2)
+    }
 case "feed":
-    await MicrophoneTest.feed()
+    do { try await MicrophoneTest.feed() } catch { exit(2) }
+case "tidy":
+    do { try MicrophoneTest.tidy() } catch { exit(2) }
 case "microphone":
     guard let file = option("--report") else {
         print("microphone needs --report")

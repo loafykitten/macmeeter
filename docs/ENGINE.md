@@ -144,8 +144,8 @@ On an M2 Max with macOS 27.3. The reports are in [docs/measurements](measurement
 | | Result |
 | --- | --- |
 | Installing it | Sound stopped for about two seconds |
-| Two microphones, and two processes on one of them | Each heard exactly what was sent, without a gap for a minute |
-| An app in the desktop starts to record from a microphone | Out of its mix before the next measurement, an eighth of a second later |
+| Two microphones with different mixes, and two processes on one of them | Each heard exactly its own mix, without a gap for a minute |
+| An app in the desktop starts to record from a microphone | Out of its mix within an eighth of a second |
 | Killing the mixer | Silence at once, and no loop |
 | Starting it again | Back, without choosing the microphone again |
 
