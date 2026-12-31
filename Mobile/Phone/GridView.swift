@@ -9,6 +9,12 @@ struct GridView: View {
     @State private var virtualOffset = 0
     @ScaledMetric(relativeTo: .callout) private var smallestRow: CGFloat = 50
     @Environment(\.showSheet) private var showSheet
+    @Environment(\.verticalSizeClass) private var heightClass
+
+    /// A phone on its side has room for the mixer and little else.
+    private var isShort: Bool {
+        heightClass == .compact
+    }
 
     var body: some View {
         let columns = Columns(width: width, mix: mix, physicalOffset: physicalOffset, virtualOffset: virtualOffset)
@@ -28,7 +34,7 @@ struct GridView: View {
             }
             .panel(24)
             .padding(.horizontal, 16)
-            footer
+            if isShort { Color.clear.frame(height: 8) } else { footer }
         }
     }
 
@@ -44,15 +50,17 @@ struct GridView: View {
             .padding(.leading, 18)
             .frame(width: columns.source, alignment: .leading)
             VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    group("Physical", columns.physical, $physicalOffset, limit: 3, in: columns)
-                        .frame(width: columns.output * CGFloat(columns.physical.outputs.count))
-                        .overlay(alignment: .leading) { VerticalRule() }
-                    group("Virtual", columns.virtual, $virtualOffset, in: columns)
-                        .overlay(alignment: .leading) { VerticalRule(isStrong: true) }
+                if !isShort {
+                    HStack(spacing: 0) {
+                        group("Physical", columns.physical, $physicalOffset, limit: 3, in: columns)
+                            .frame(width: columns.output * CGFloat(columns.physical.outputs.count))
+                            .overlay(alignment: .leading) { VerticalRule() }
+                        group("Virtual", columns.virtual, $virtualOffset, in: columns)
+                            .overlay(alignment: .leading) { VerticalRule(isStrong: true) }
+                    }
+                    .frame(height: 38)
+                    .background(Palette.section)
                 }
-                .frame(height: 38)
-                .background(Palette.section)
                 HStack(spacing: 0) {
                     ForEach(columns.outputs) { output in
                         OutputHeader(output: output, style: columns.isNarrow ? .narrow : .column)
