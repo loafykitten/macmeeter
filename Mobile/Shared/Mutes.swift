@@ -37,10 +37,18 @@ private struct MuteWait: ViewModifier {
 }
 
 private struct MuteTap: ViewModifier {
+    struct Done: Equatable {
+        let id: String
+        let count: Int
+    }
+
     let id: String
     @Environment(MixerStore.self) private var store
 
     func body(content: Content) -> some View {
-        content.sensoryFeedback(.impact(weight: .light), trigger: store.doneMutes[id])
+        content.sensoryFeedback(trigger: Done(id: id, count: store.doneMutes[id] ?? 0)) { old, new in
+            // The phone uses a button again when it shows another output, and then nothing has been done.
+            old.id == new.id ? .impact(weight: .light) : nil
+        }
     }
 }
