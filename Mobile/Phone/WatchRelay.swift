@@ -30,7 +30,7 @@ final class WatchRelay: NSObject {
             return WatchUpdate(status: status)
         }
         stayAwake()
-        follow()
+        follow(wantsMeters: request.wantsMeters)
         return desk?.answer(request, status: status) ?? WatchUpdate(status: status)
     }
 
@@ -46,12 +46,20 @@ final class WatchRelay: NSObject {
 
     // MARK: While the watch is in use
 
-    private func follow() {
-        guard session !== model.session || desk == nil else { return }
-        session?.meters.onFrame = nil
-        session = model.session
-        desk = session.map { WatchDesk($0.store, shrink: \.smallIcon) }
-        session?.meters.onFrame = { [weak self] in self?.desk?.meters = $0 }
+    private func follow(wantsMeters: Bool) {
+        if session !== model.session || desk == nil {
+            session?.meters.onFrame = nil
+            session = model.session
+            desk = session.map { WatchDesk($0.store, shrink: \.smallIcon) }
+        }
+        if wantsMeters {
+            if session?.meters.onFrame == nil {
+                session?.meters.onFrame = { [weak self] in self?.desk?.meters = $0 }
+            }
+        } else {
+            session?.meters.onFrame = nil
+            desk?.meters = nil
+        }
     }
 
     private func stayAwake() {

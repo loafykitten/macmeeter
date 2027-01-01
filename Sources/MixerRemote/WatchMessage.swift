@@ -11,6 +11,8 @@ public struct WatchRequest: Codable, Equatable, Sendable {
     public var needsAll: Bool
     /// Whether the mixer is leaving the watch's screen. If it can't say so, the phone notices by itself.
     public var isLast: Bool
+    /// Whether the watch's screen is awake and showing meters.
+    public var wantsMeters: Bool
     /// When the user asked for the first of them.
     public var date: Date
 
@@ -18,11 +20,22 @@ public struct WatchRequest: Codable, Equatable, Sendable {
     /// wanted may be long past.
     static let limit = 6.0
 
-    public init(messages: [RemoteMessage] = [], needsAll: Bool = false, isLast: Bool = false, date: Date = .now) {
+    public init(messages: [RemoteMessage] = [], needsAll: Bool = false, isLast: Bool = false,
+                wantsMeters: Bool = true, date: Date = .now) {
         self.messages = messages
         self.needsAll = needsAll
         self.isLast = isLast
+        self.wantsMeters = wantsMeters
         self.date = date
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        messages = try container.decode([RemoteMessage].self, forKey: .messages)
+        needsAll = try container.decode(Bool.self, forKey: .needsAll)
+        isLast = try container.decode(Bool.self, forKey: .isLast)
+        wantsMeters = try container.decodeIfPresent(Bool.self, forKey: .wantsMeters) ?? true
+        date = try container.decode(Date.self, forKey: .date)
     }
 
     /// All of them or none, because each may count on the one before.

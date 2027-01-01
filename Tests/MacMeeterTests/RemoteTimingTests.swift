@@ -112,3 +112,59 @@ private final class Speaker {
     try await until { !watch.store.isWaiting }
     #expect(rig.model.level(.output(.personal)) == 40 && watch.store.level(.output("personal")).value == 40)
 }
+
+@MainActor
+@Test func remoteIconsLoadOffMainThreadAndCache() async throws {
+    RemoteIcons.resetCache()
+    var first: Data?
+    var second: Data?
+    var missing: Data? = Data([1])
+    var done = 0
+    RemoteIcons.load(for: "com.apple.finder") { first = $0; done += 1 }
+    RemoteIcons.load(for: "com.apple.finder") { second = $0; done += 1 }
+    RemoteIcons.load(for: "no.such.macmeeter.app") { missing = $0; done += 1 }
+    try await until { done == 3 }
+    let png = try #require(first)
+    #expect(png.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+    #expect(second == png)
+    #expect(missing == nil)
+
+    // A cached icon answers right away, without another trip off the main thread.
+    var immediate: Data?
+    RemoteIcons.load(for: "com.apple.finder") { immediate = $0 }
+    #expect(immediate == png)
+}
+
+/// While the watch's wrist is down, the phone turns off meter streaming from the Mac.
+@MainActor
+@Test func dimmedWatchStopsMacMeterStreaming() async throws {
+    let rig = try RemoteRig()
+    defer { rig.close() }
+    let (client, phone) = try await rig.connect(rig.pair())
+    defer { client.stop() }
+    let desk = WatchDesk(phone)
+    var frames = 0
+    phone.onMeters = { _, frame in
+        frames += 1
+        desk.meters = frame
+    }
+    let watch = WatchConversation { request in
+        client.showMeters(request.wantsMeters)
+        return desk.answer(request, status: .connected(mac: "Mac"))
+    }
+    watch.start()
+    defer { watch.stop() }
+    try await until { watch.isConnected && frames >= 3 }
+    #expect(rig.control.demoTimer != nil)
+
+    // Wrist down: Mac stops its meter timer and sends 0 frames while dimmed.
+    watch.isDimmed = true
+    try await until { rig.control.demoTimer == nil }
+    let atDim = frames
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(frames == atDim)
+
+    // Wrist up: Mac resumes streaming meters immediately.
+    watch.isDimmed = false
+    try await until { rig.control.demoTimer != nil && frames > atDim + 2 }
+}

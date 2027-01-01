@@ -19,7 +19,9 @@ public final class WatchConversation {
     /// Levels from 0 to 1, by the id of a source or an output.
     public private(set) var meters: [String: Double] = [:]
     /// Whether the wrist is down. Then there is little to see, and no hurry.
-    @ObservationIgnored public var isDimmed = false
+    @ObservationIgnored public var isDimmed = false {
+        didSet { if oldValue != isDimmed { hurry() } }
+    }
 
     @ObservationIgnored public let store: MixerStore
     /// Takes a question to the phone, and brings the answer or nil if there is none.
@@ -108,7 +110,8 @@ public final class WatchConversation {
 
     /// One question and its answer. There is never more than one on its way, so nothing arrives in the wrong order.
     private func exchange() async {
-        let request = WatchRequest(messages: outbox, needsAll: needsAll, date: outbox.isEmpty ? .now : oldest)
+        let request = WatchRequest(messages: outbox, needsAll: needsAll, wantsMeters: !isDimmed,
+                                   date: outbox.isEmpty ? .now : oldest)
         outbox = []
         let update = await answer(to: request)
         guard !Task.isCancelled else { return }
