@@ -26,7 +26,7 @@ struct OutputPager: View {
                     .padding(.horizontal, 14)
                     .opacity(isDimmed ? 0.5 : 1)
                 ScrollView {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         if mix.sources.isEmpty { EmptyMixer() }
                         section("Applications", mix.sources.filter { $0.kind != .input }, output)
                         section("Inputs", mix.sources.filter { $0.kind == .input }, output)
@@ -40,7 +40,6 @@ struct OutputPager: View {
                     OutputBar(outputs: mix.outputs, selected: output.id) { selected = $0 }
                 }
             }
-            .id(output.id)
         }
     }
 
@@ -110,6 +109,7 @@ private struct OutputBar: View {
                         }
                     }
                     .onAppear { reader.scrollTo(selected) }
+                    .onChange(of: selected) { reader.scrollTo(selected) }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 26))

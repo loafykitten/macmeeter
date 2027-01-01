@@ -7,8 +7,10 @@ enum Launch {
     static var demo: RemoteMix? {
         switch UserDefaults.standard.string(forKey: "demo") {
         case "busy": .busyDemo
+        case "crowd": .crowdDemo
+        case "crowdQuiet": quiet(.crowdDemo)
         case "empty": .emptyDemo
-        case "stopped": stopped
+        case "stopped": quiet(.demo)
         case nil: nil
         default: .demo
         }
@@ -18,8 +20,8 @@ enum Launch {
         UserDefaults.standard.string(forKey: "show")
     }
 
-    private static var stopped: RemoteMix {
-        var mix = RemoteMix.demo
+    private static func quiet(_ mix: RemoteMix) -> RemoteMix {
+        var mix = mix
         mix.isMixing = false
         return mix
     }

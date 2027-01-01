@@ -85,6 +85,29 @@ public extension RemoteMix {
         mix.footnote = "Your Mac plays as usual until you add something."
         return mix
     }()
+
+    /// Twenty-one active sources across five outputs, for stress-testing large mixes.
+    static let crowdDemo: Self = {
+        var mix = busyDemo
+        for index in mix.outputs.indices {
+            mix.outputs[index].isMuted = false
+            mix.outputs[index].isConnected = true
+            mix.outputs[index].status = nil
+        }
+        for index in mix.sources.indices {
+            mix.sources[index].isMuted = false
+            mix.sources[index].isAvailable = true
+            mix.sources[index].status = nil
+        }
+        let extra = 21 - mix.sources.count
+        for index in 1 ... max(1, extra) {
+            mix.sources.append(.demoApp(
+                "extra\(index)", "App \(index)", "app.fill",
+                ["personal": 50 + index % 40, "room": 40 + index % 30, "mic": 60]
+            ))
+        }
+        return mix
+    }()
 }
 
 extension RemoteOptions {

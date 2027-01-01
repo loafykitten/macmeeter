@@ -24,7 +24,7 @@ struct GridView: View {
                 GeometryReader { proxy in
                     let rows = Rows(height: proxy.size.height, count: mix.sources.count, smallest: smallestRow)
                     ScrollView {
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
                             if mix.sources.isEmpty { EmptyMixer() }
                             section("Applications", mix.sources.filter { $0.kind != .input }, columns, rows)
                             section("Inputs", mix.sources.filter { $0.kind == .input }, columns, rows)
