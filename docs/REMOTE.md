@@ -70,6 +70,8 @@ xcodebuild -project Mobile/MacMeeter.xcodeproj -scheme "MacMeeter Watch" \
     -destination 'platform=watchOS Simulator,name=Apple Watch Series 12 (46mm)' test
 ```
 
+**On your own watch,** run the scheme "MacMeeter Watch". With watchOS 26, that needs the iPhone on a cable and both unlocked, and Developer Mode only appears on the watch after it has been asked to trust the Mac. Don't unpair the watch in Xcode: getting it back takes another round of that. If Xcode calls it unavailable, unplug the phone and plug it in again.
+
 `-demo busy -show source` opens a made-up mix on one screen. See [Launch.swift](../Mobile/Shared/Launch.swift).
 
 **Watch and phone simulators only talk after some persuasion.** Boot the watch before the phone, and wait until `xcrun simctl list pairs` says connected. If messages never arrive, the phone is missing a service. Start it with `xcrun simctl spawn <phone> launchctl enable user/501/com.apple.appconduitd`, then `launchctl bootstrap` with its file from the runtime's `NanoLaunchDaemons`. Answers can take seconds there, nearly all of it between the simulators.

@@ -73,7 +73,7 @@ The step that used another loopback driver was dropped. MacMeeter's own driver c
 - [x] Pairing by comparing six digits, a key for each device, and nothing open until the user turns it on.
 - [x] The same rules as the window: edits land in the profile the user was looking at, and inputs ask before they reach a speaker.
 - [x] Tested on simulators: finding the Mac, pairing, controlling it, losing it, and the Watch through the phone.
-- [ ] **Live:** real devices. How the crown feels and how fast the Watch answers can’t be told from a simulator.
+- [ ] **Live:** real devices. An iPhone Air and a Watch Series 9 pair, connect and control the mixer over Wi-Fi. Still to judge over a longer time: how the crown feels, how fast the Watch answers, and the battery.
 
 ## 6. Release
 
