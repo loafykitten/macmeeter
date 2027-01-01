@@ -43,6 +43,7 @@ extension RemoteControl {
 
     /// The demo has no engine to read, so make up the same levels its window does.
     private func collectDemo() {
+        guard model.isMixing else { return collect(.init()) }
         let mix = model.profiles.mix
         let now = CACurrentMediaTime()
         var levels = MeterHub.Levels()
