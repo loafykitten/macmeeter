@@ -190,8 +190,7 @@ final class LevelSliderView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func cancelDrag() {
-        guard start != nil else { return }
-        // Switching a recognizer off ends what it was doing.
+        // Switching a recognizer off ends what it was doing, also when a finger is down and hasn't moved far yet.
         pan.isEnabled = false
         pan.isEnabled = true
         endDrag()

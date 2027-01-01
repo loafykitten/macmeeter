@@ -226,8 +226,7 @@ final class MeterStore {
         isVisible = bars.values.contains { $0.bar.window?.occlusionState.contains(.visible) == true }
         let isWanted = onLevels != nil || isVisible
         if isWanted, timer == nil {
-            last = CACurrentMediaTime()
-            // Forget peaks from while nothing was on screen.
+            // Forget peaks from while nothing was on screen. The bars fall by as much time as has passed.
             _ = hub.take()
             let new = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.update() }

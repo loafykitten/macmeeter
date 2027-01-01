@@ -66,6 +66,8 @@ public final class MixerStore {
     /// What the Mac last said, without anything it hasn't answered yet.
     @ObservationIgnored private(set) var confirmed: RemoteMix?
     @ObservationIgnored private var pending: [Pending] = []
+    /// Since when the Mac has owed an answer.
+    @ObservationIgnored private(set) var waitingSince: ContinuousClock.Instant?
     /// How often the connection was lost, and what the Mac hadn't answered with it.
     @ObservationIgnored private(set) var losses = 0
     /// `confirmed` with everything pending done to it, levels included.
@@ -165,6 +167,7 @@ public final class MixerStore {
         if isDemo { return performInDemo(command) }
         guard let send else { return }
         lastNumber += 1
+        if waitingSince == nil { waitingSince = .now }
         // Only the last level of a drag still matters.
         if case let .setLevel(key, _) = command {
             pending.removeAll { if case .setLevel(key, _) = $0.command { true } else { false } }
@@ -190,6 +193,7 @@ public final class MixerStore {
     public func disconnected() {
         losses += 1
         pending = []
+        waitingSince = nil
         askedForIcons = []
         show(confirmed)
     }
@@ -229,6 +233,7 @@ public final class MixerStore {
         self.acknowledged = acknowledged
         let answered = pending.filter { $0.number <= acknowledged }
         pending.removeAll { $0.number <= acknowledged }
+        if pending.isEmpty { waitingSince = nil }
         countMutes(in: answered)
         var new = confirmed
         for item in pending {

@@ -7,6 +7,7 @@ extension RemoteControl {
     /// Read levels only while a remote shows them.
     func updateMeters() {
         let areWanted = remotes.values.contains(where: \.showsMeters)
+        if !areWanted { (peaks, ticks) = (.init(), 0) }
         if let meters = model.meters {
             if areWanted, meters.onLevels == nil {
                 meters.onLevels = { [weak self] in self?.collect($0) }

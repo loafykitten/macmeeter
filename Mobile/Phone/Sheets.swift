@@ -319,6 +319,8 @@ struct OutputMenu<Label: View>: View {
         } message: {
             if output.isVirtual { Text("An app that uses it as its microphone may lose it.") }
         }
+        // Another window can show another output here while this is open.
+        .onChange(of: output.id) { isRemoving = false }
     }
 
     private var devices: some View {

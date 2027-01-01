@@ -31,7 +31,7 @@ flowchart LR
 - **A mute looks done at once, but pale until the Mac has answered the last one**, and only then does it tap the finger or the wrist. One that hasn't been sent when the watch's screen goes dark goes along with its goodbye. Nothing else does.
 - **Switches say what they should become, never "toggle".** One that arrives twice does no harm.
 - **Nothing starts on an output without a device.** Whichever was plugged in next would play it.
-- **Nothing is done later than the user meant it, or in another order.** Whatever the Mac hasn't answered when the connection drops is forgotten. A command says when the phone gives up on it, which is three seconds after it last heard from the Mac, and the Mac does nothing after that. The phone does nothing the watch asked for more than six seconds ago. What came after it may count on it, so that isn't done either: both start over.
+- **Nothing is done later than the user meant it, or in another order.** Whatever the Mac hasn't answered when the connection drops is forgotten. The phone gives up on a Mac that owes it an answer, or levels, and says nothing for three seconds. Each command carries that moment, and the Mac does nothing after it. The phone does nothing the watch asked for more than six seconds ago. What came after it may count on it, so that isn't done either: both start over.
 - **A slider never jumps to the finger.** It moves by as much as the finger does. Nothing around it moves until the finger lifts. Mutes still show, because the other hand may be on one.
 - **Three things ask first:** sending an input to a physical output, which can feed back, and stopping the mixer or reconnecting an app, which can make apps louder in a room the user isn't in.
 - **Channels picked from an old list are refused.** The same number could now be another microphone.
@@ -53,7 +53,7 @@ Each device gets a key of its own. From then on both sides prove they have it be
 - **Levels travel alone.** While a slider moves, only its new level is sent, and only that slider redraws. UIKit draws the sliders and meters, as AppKit does on the Mac.
 - **A change shows at once** and settles on what the Mac says. See [MixerStore](../Sources/MixerRemote/MixerStore.swift).
 - **Whatever can wait is merged.** If the network is still busy with the last message, the next one holds everything since.
-- **Meters are one byte each**, 15 times a second, and only while a remote shows them. Reading the engine's levels starts them over, so the window and the remotes share one reader.
+- **Meters are one byte each**, 15 times a second, and only while someone can see them: in front on a phone, or on a watch with the wrist up. Reading the engine's levels starts them over, so the window and the remotes share one reader.
 
 ## The watch
 

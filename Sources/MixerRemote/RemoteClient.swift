@@ -31,7 +31,8 @@ public final class RemoteClient {
     @ObservationIgnored private var channel: RemoteChannel?
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var failures = 0
-    @ObservationIgnored private var showsMeters = false
+    /// Since when the Mac should send levels. Nil while it shouldn't.
+    @ObservationIgnored private var metersSince: ContinuousClock.Instant?
     @ObservationIgnored private var lastHeard = ContinuousClock.now
     /// When the Mac's clock was at 0.
     @ObservationIgnored private var macStart: ContinuousClock.Instant?
@@ -82,16 +83,20 @@ public final class RemoteClient {
 
     /// Whether the Mac should send levels. Turn it off when none are on screen.
     public func showMeters(_ show: Bool) {
-        guard show != showsMeters else { return }
-        showsMeters = show
-        lastHeard = .now
+        guard show != (metersSince != nil) else { return }
+        metersSince = show ? .now : nil
         if state == .connected { send(.showMeters(show)) }
+    }
+
+    /// Since when the Mac has said nothing though it should have. Nil while nothing is expected of it.
+    private var quietSince: ContinuousClock.Instant? {
+        [metersSince, store.waitingSince].compactMap(\.self).min().map { max($0, lastHeard) }
     }
 
     private func send(_ message: RemoteMessage) {
         guard let macStart else { return }
-        // The watchdog has been counting since the Mac was last heard.
-        let end = (showsMeters ? lastHeard : .now) + .seconds(TimedMessage.patience)
+        // The watchdog may have been counting for a while.
+        let end = (quietSince ?? .now) + .seconds(TimedMessage.patience)
         channel?.send(TimedMessage(message, expires: (end - macStart) / .seconds(1)))
     }
 
@@ -125,16 +130,16 @@ public final class RemoteClient {
     }
 
     /// Give up on a Mac that has gone quiet, though the network may take a while to say so. Levels arrive all the time
-    /// while they are on screen, and a new connection starts with the mix.
+    /// while they are on screen, every command is answered, and a new connection starts with the mix.
     private func watch(_ channel: RemoteChannel) {
         watchdog?.cancel()
         watchdog = Task { [weak self, weak channel] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, let channel, self.channel === channel else { return }
-                let quiet = ContinuousClock.now - self.lastHeard
-                guard self.state == .connected ? self
-                    .showsMeters && quiet > .seconds(TimedMessage.patience) : quiet > .seconds(6)
+                let isConnected = self.state == .connected
+                guard let since = isConnected ? self.quietSince : self.lastHeard,
+                      ContinuousClock.now - since > .seconds(isConnected ? TimedMessage.patience : 6)
                 else { continue }
                 channel.drop()
                 return self.ended(.closed)
@@ -199,6 +204,6 @@ public final class RemoteClient {
         failures = 0
         state = .connected
         store.send = { [weak self] in self?.send($0) }
-        if showsMeters { send(.showMeters(true)) }
+        if metersSince != nil { send(.showMeters(true)) }
     }
 }

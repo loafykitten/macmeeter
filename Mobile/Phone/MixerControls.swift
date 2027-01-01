@@ -161,6 +161,8 @@ private struct MonitoringQuestion: ViewModifier {
             } message: {
                 Text("Speakers can cause feedback. With hardware monitoring, you may hear yourself twice.")
             }
+            // Another window can show another output here while this is open.
+            .onChange(of: output.id) { isAsking = false }
         } else {
             content
         }

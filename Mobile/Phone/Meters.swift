@@ -141,12 +141,19 @@ final class MeterBar: UIView {
 /// Moves the meters on screen to the levels the Mac last sent. Does nothing while there are none, or all is quiet.
 @MainActor
 final class Meters {
-    /// Called when the first meter appears here or on a watch, and when the last one goes.
+    /// Called when levels start to show somewhere, here or on a watch, and when they no longer do.
     var onWanted: ((Bool) -> Void)?
     /// Gets everything that arrives, while a watch shows levels.
     var onFrame: ((MeterFrame) -> Void)? {
-        didSet { if (onFrame == nil) != (oldValue == nil), bars.isEmpty { onWanted?(onFrame != nil) } }
+        didSet { lookAgain() }
     }
+
+    /// Whether anyone can see the meters here. They stay when a watch keeps this app going in the background.
+    var isInForeground = false {
+        didSet { lookAgain() }
+    }
+
+    private var areWanted = false
 
     private var bars: [ObjectIdentifier: (bar: MeterBar, id: String)] = [:]
     private var levels: [String: UInt8] = [:]
@@ -160,13 +167,20 @@ final class Meters {
 
     func add(_ bar: MeterBar, for id: String) {
         bars[ObjectIdentifier(bar)] = (bar, id)
-        if bars.count == 1, onFrame == nil { onWanted?(true) }
+        lookAgain()
     }
 
     func remove(_ bar: MeterBar) {
         guard bars.removeValue(forKey: ObjectIdentifier(bar)) != nil, bars.isEmpty else { return }
         stop()
-        if onFrame == nil { onWanted?(false) }
+        lookAgain()
+    }
+
+    private func lookAgain() {
+        let now = onFrame != nil || isInForeground && !bars.isEmpty
+        guard now != areWanted else { return }
+        areWanted = now
+        onWanted?(now)
     }
 
     /// Let every meter fall, as when the connection is lost.

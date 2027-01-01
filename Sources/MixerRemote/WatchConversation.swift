@@ -20,7 +20,12 @@ public final class WatchConversation {
     public private(set) var meters: [String: Double] = [:]
     /// Whether the wrist is down. Then there is little to see, and no hurry.
     @ObservationIgnored public var isDimmed = false {
-        didSet { if oldValue != isDimmed { hurry() } }
+        didSet {
+            guard oldValue != isDimmed else { return }
+            // Or the last ones would still be there when the wrist comes up.
+            if !meters.isEmpty { meters = [:] }
+            hurry()
+        }
     }
 
     @ObservationIgnored public let store: MixerStore
@@ -34,6 +39,7 @@ public final class WatchConversation {
     /// When the user asked for the first of those.
     @ObservationIgnored private var oldest = Date.now
     @ObservationIgnored private var needsAll = true
+    @ObservationIgnored private var askedForMeters = true
     @ObservationIgnored private var talk: Task<Void, Never>?
     @ObservationIgnored private var pause: Task<Void, Never>?
 
@@ -43,7 +49,8 @@ public final class WatchConversation {
         self.patience = patience
         isDemo = false
         store.onMeters = { [weak self] ids, frame in
-            self?.meters = Dictionary(zip(ids, frame.levels.map(MeterFrame.position)), uniquingKeysWith: max)
+            guard let self, !self.isDimmed else { return }
+            self.meters = Dictionary(zip(ids, frame.levels.map(MeterFrame.position)), uniquingKeysWith: max)
         }
     }
 
@@ -115,6 +122,7 @@ public final class WatchConversation {
         outbox = []
         let update = await answer(to: request)
         guard !Task.isCancelled else { return }
+        askedForMeters = request.wantsMeters
         needsAll = update == nil
         if let update { receive(update) } else { lose(.noPhone) }
     }
@@ -136,7 +144,8 @@ public final class WatchConversation {
     }
 
     private func rest() async {
-        guard outbox.isEmpty, !Task.isCancelled else { return }
+        // If the wrist has moved since, the phone should know at once.
+        guard outbox.isEmpty, askedForMeters == !isDimmed, !Task.isCancelled else { return }
         let time: Duration = isDimmed ? .seconds(3) : isConnected ? .milliseconds(150) : .milliseconds(600)
         let pause = Task { _ = try? await Task.sleep(for: time) }
         self.pause = pause

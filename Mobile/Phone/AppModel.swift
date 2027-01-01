@@ -46,7 +46,10 @@ final class AppModel {
     /// What went wrong with the list of Macs, until the user has seen it.
     var problem: String?
     /// Nil until the user has chosen a Mac or the demo.
-    private(set) var session: Session?
+    private(set) var session: Session? {
+        didSet { session?.meters.isInForeground = isInForeground }
+    }
+
     /// Whether to show the list of Macs, even though there is a session.
     var isChoosing = false
 
@@ -154,11 +157,13 @@ final class AppModel {
         // Only a watch can have asked for anything meanwhile, and it has shown what became of it.
         if !isInForeground { session?.store.refusal = nil }
         isInForeground = true
+        session?.meters.isInForeground = true
         connectIfNeeded()
     }
 
     func enterBackground() {
         isInForeground = false
+        session?.meters.isInForeground = false
         disconnectIfUnused()
     }
 
