@@ -135,7 +135,7 @@ public final class MixerStore {
         if outline != mix { mix = outline }
     }
 
-    /// Keep everything where it is until `release`. Only levels and mutes still change.
+    /// Keep everything where it is until `release`. Only what is heard still changes.
     public func hold() {
         holds += 1
     }
@@ -268,14 +268,12 @@ extension RemoteMix {
         source(id)?.isMuted ?? output(id)?.isMuted
     }
 
-    /// Its mutes and levels, for what is in both.
+    /// Its mutes, sends and levels, for what is in both. None of these moves a row.
     mutating func takeSound(from other: Self) {
         for index in sources.indices {
             guard let now = other.source(sources[index].id) else { continue }
             sources[index].isMuted = now.isMuted
-            for (output, send) in now.sends {
-                sources[index].sends[output]?.level = send.level
-            }
+            sources[index].sends = now.sends
         }
         for index in outputs.indices {
             guard let now = other.output(outputs[index].id) else { continue }

@@ -94,6 +94,10 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
     #expect(!carriesMicrophone())
     store.perform(.setLevel(send, 60), in: mix.place)
     #expect(carriesMicrophone())
+    store.perform(.stopSend(source: "input:mic", output: "mic"), in: mix.place)
+    #expect(!carriesMicrophone())
+    store.perform(.startSend(source: "input:mic", output: "mic"), in: mix.place)
+    #expect(carriesMicrophone())
     // Someone mutes an output and renames it. Only the mute shows, because a name can move things.
     mix.apply(.setOutputMuted("personal", true))
     mix.outputs[0].name = "Cans"

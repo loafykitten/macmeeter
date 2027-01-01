@@ -241,7 +241,7 @@ struct SourceView: View, Equatable {
                 if let device = state.replacement {
                     Button("Use the connected “\(device.name)”") {
                         liveMix.update {
-                            guard $0.outputs(hearing: state.source).isSubset(of: state.outputs) else { return }
+                            guard $0.listeners(to: state.source).isSubset(of: state.listeners) else { return }
                             $0.replaceDevice(of: state.source, with: device)
                         }
                     }

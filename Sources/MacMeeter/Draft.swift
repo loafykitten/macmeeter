@@ -25,17 +25,11 @@ struct Draft {
         var device: Device?
     }
 
-    /// Where an input comes out.
-    private struct Listener: Hashable {
-        let bus: Bus
-        let device: String?
-    }
-
     let editor: Editor
     private var start = Start()
     /// The mixer, and where the input came out, when the sheet opened or last said that this has changed.
     private var place: RemotePlace
-    private var listeners: Set<Listener> = []
+    private var listeners: Set<Mix.Listener> = []
     /// The profiles as they were when the sheet opened or was last refused, so saving doesn't relabel or invalidate it
     /// as it closes.
     private(set) var original: Profiles
@@ -194,10 +188,8 @@ struct Draft {
         !isNew || reused.map(profiles.reusableEndpoints.contains) ?? profiles.canAddEndpoint
     }
 
-    private func listeners(in profiles: Profiles) -> Set<Listener> {
-        guard case let .input(source) = editor else { return [] }
-        let mix = profiles.mix
-        return Set(mix.outputs(hearing: source).map { Listener(bus: $0, device: mix.busMix($0).device?.id) })
+    private func listeners(in profiles: Profiles) -> Set<Mix.Listener> {
+        if case let .input(source) = editor { profiles.mix.listeners(to: source) } else { [] }
     }
 
     /// Whether what this lets through would be something else by now, or be heard somewhere else.

@@ -119,6 +119,16 @@ extension Mix {
         })
     }
 
+    /// Where an input comes out.
+    struct Listener: Hashable {
+        let bus: Bus
+        let device: String?
+    }
+
+    func listeners(to source: Source) -> Set<Listener> {
+        Set(outputs(hearing: source).map { Listener(bus: $0, device: busMix($0).device?.id) })
+    }
+
     struct HeardInput: Hashable {
         let source: Source
         let channels: RemoteChannelChoice?

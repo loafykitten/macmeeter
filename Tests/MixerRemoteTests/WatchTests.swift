@@ -182,6 +182,41 @@ private final class Pair {
     }
 }
 
+/// Down and up again while an answer is on its way. What it says about levels is old by then.
+@MainActor
+@Test func watchDropsLevelsFromBeforeTheWristMoved() async throws {
+    let store = MixerStore(demo: .busyDemo), desk = WatchDesk(store)
+    let mix = RemoteMix.busyDemo
+    var watch: WatchConversation!
+    var moves = 0
+    watch = WatchConversation { request in
+        if moves == 0, !request.needsAll {
+            moves += 1
+            desk.meters = MeterFrame(layout: mix.meterLayout,
+                                     levels: Array(repeating: 200, count: mix.sources.count + mix.outputs.count))
+            watch.isDimmed = true
+            watch.isDimmed = false
+        } else if moves > 0 {
+            moves += 1
+        }
+        return desk.answer(request, status: .connected(mac: "Mac"))
+    }
+    watch.start()
+    defer { watch.stop() }
+    let start = ContinuousClock.now
+    while moves < 3 {
+        try #require(ContinuousClock.now - start < .seconds(5))
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(watch.isConnected && watch.meters.isEmpty)
+
+    // Nobody would send the demo's again.
+    let demo = WatchConversation(demo: mix)
+    demo.isDimmed = true
+    demo.isDimmed = false
+    #expect(!demo.meters.isEmpty)
+}
+
 /// The screen goes dark before anything has been passed on.
 @MainActor
 @Test func watchForgetsWhatItNeverSent() async throws {

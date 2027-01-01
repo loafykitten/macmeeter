@@ -185,7 +185,11 @@ let capture = Source.input(.capture)
     _ = rig.swapCapture(for: "hdmi-b")
     let offer = try #require(rig.seen.notices.first { $0.actions == ["Use for input"] })
     let row = SourceState(source: capture, mix: rig.model.profiles.mix, animate: false)
-    #expect(row.replacement != nil && !row.outputs.contains(.room))
+    #expect(row.replacement != nil && !row.listeners.contains { $0.bus == .room })
+    // Another device in the same output is somewhere else too.
+    var moved = rig.model.profiles.mix
+    moved.assign(.display, to: .personal)
+    #expect(!moved.listeners(to: capture).isSubset(of: row.listeners))
     rig.model.profiles.mix.setEnabled(true, capture, .room)
     #expect(rig.now(.answer(notice: offer.id, action: "Use for input")) != nil)
     let next = try #require(rig.seen.notices.first { $0.actions == ["Use for input"] })

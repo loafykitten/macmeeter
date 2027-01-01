@@ -41,7 +41,7 @@ struct SourceState: Equatable {
     let note: Note?
     let replacement: Device?
     /// Where whoever chooses the replacement knows that it will be heard.
-    let outputs: Set<Bus>
+    let listeners: Set<Mix.Listener>
     let canReconnect: Bool
     let animate: Bool
 
@@ -57,7 +57,7 @@ struct SourceState: Equatable {
         stopped = mix.session.stopped.contains(source)
         note = mix.session.waiting.contains(source) ? .waiting : mix.session.quiet.contains(source) ? .quiet : nil
         replacement = mix.possibleReplacement(for: source)
-        outputs = replacement == nil ? [] : mix.outputs(hearing: source)
+        listeners = replacement == nil ? [] : mix.listeners(to: source)
         canReconnect = mix.canReconnect(source)
         self.animate = animate
     }

@@ -21,7 +21,8 @@ public final class WatchConversation {
     /// Whether the wrist is down. Then there is little to see, and no hurry.
     @ObservationIgnored public var isDimmed = false {
         didSet {
-            guard oldValue != isDimmed else { return }
+            guard oldValue != isDimmed, !isDemo else { return }
+            hasMoved = true
             // Or the last ones would still be there when the wrist comes up.
             if !meters.isEmpty { meters = [:] }
             hurry()
@@ -39,7 +40,8 @@ public final class WatchConversation {
     /// When the user asked for the first of those.
     @ObservationIgnored private var oldest = Date.now
     @ObservationIgnored private var needsAll = true
-    @ObservationIgnored private var askedForMeters = true
+    /// Whether the wrist has gone up or down since the last question.
+    @ObservationIgnored private var hasMoved = false
     @ObservationIgnored private var talk: Task<Void, Never>?
     @ObservationIgnored private var pause: Task<Void, Never>?
 
@@ -117,12 +119,12 @@ public final class WatchConversation {
 
     /// One question and its answer. There is never more than one on its way, so nothing arrives in the wrong order.
     private func exchange() async {
+        hasMoved = false
         let request = WatchRequest(messages: outbox, needsAll: needsAll, wantsMeters: !isDimmed,
                                    date: outbox.isEmpty ? .now : oldest)
         outbox = []
         let update = await answer(to: request)
         guard !Task.isCancelled else { return }
-        askedForMeters = request.wantsMeters
         needsAll = update == nil
         if let update { receive(update) } else { lose(.noPhone) }
     }
@@ -145,7 +147,7 @@ public final class WatchConversation {
 
     private func rest() async {
         // If the wrist has moved since, the phone should know at once.
-        guard outbox.isEmpty, askedForMeters == !isDimmed, !Task.isCancelled else { return }
+        guard outbox.isEmpty, !hasMoved, !Task.isCancelled else { return }
         let time: Duration = isDimmed ? .seconds(3) : isConnected ? .milliseconds(150) : .milliseconds(600)
         let pause = Task { _ = try? await Task.sleep(for: time) }
         self.pause = pause
@@ -156,7 +158,8 @@ public final class WatchConversation {
         // Whatever the user has asked since may count on it.
         if update.startsOver { lose(state) }
         update.messages.forEach(store.receive)
-        if let meters = update.meters { store.receive(meters) }
+        // Levels from before the wrist moved are old.
+        if let meters = update.meters, !hasMoved { store.receive(meters) }
         switch update.status {
         case let .connected(mac) where store.mix != nil:
             if state != .connected(mac: mac) { state = .connected(mac: mac) }
