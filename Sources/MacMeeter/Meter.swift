@@ -193,6 +193,7 @@ final class MeterStore {
 
     private let hub: MeterHub
     private var bars: [ObjectIdentifier: (bar: MeterBar, key: MeterKey)] = [:]
+    private var isVisible = false
     private var timer: Timer?
     private var last = 0.0
     private var observer: NSObjectProtocol?
@@ -222,8 +223,8 @@ final class MeterStore {
     }
 
     func barsChanged() {
-        let isWanted = onLevels != nil
-            || bars.values.contains { $0.bar.window?.occlusionState.contains(.visible) == true }
+        isVisible = bars.values.contains { $0.bar.window?.occlusionState.contains(.visible) == true }
+        let isWanted = onLevels != nil || isVisible
         if isWanted, timer == nil {
             last = CACurrentMediaTime()
             // Forget peaks from while nothing was on screen.
@@ -241,11 +242,13 @@ final class MeterStore {
     }
 
     func update() {
+        let levels = hub.take()
+        onLevels?(levels)
+        // A remote can keep this going while the window is hidden, and then there is nothing to draw.
+        guard isVisible else { return }
         let now = CACurrentMediaTime()
         let elapsed = now - last
         last = now
-        let levels = hub.take()
-        onLevels?(levels)
         for (bar, key) in bars.values {
             let level = switch key {
             case let .source(source): levels.sources[source.rawValue]
