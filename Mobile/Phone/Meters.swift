@@ -35,6 +35,8 @@ struct Meter: UIViewRepresentable {
 
 final class MeterBar: UIView {
     private let track = CAShapeLayer()
+    /// Clips `signal` on the GPU so moving meters don't re-rasterize the dashed stroke 30 times a second.
+    private let signalClip = CALayer()
     private let signal = CAShapeLayer()
     private let clip = CALayer()
     private weak var meters: Meters?
@@ -50,9 +52,11 @@ final class MeterBar: UIView {
         super.init(frame: .zero)
         for bar in [track, signal] {
             bar.lineDashPattern = [3, 1]
-            layer.addSublayer(bar)
         }
-        signal.strokeEnd = 0
+        layer.addSublayer(track)
+        signalClip.masksToBounds = true
+        signalClip.addSublayer(signal)
+        layer.addSublayer(signalClip)
         clip.backgroundColor = UIColor.systemRed.cgColor
         clip.isHidden = true
         layer.addSublayer(clip)
@@ -75,6 +79,7 @@ final class MeterBar: UIView {
                 bar.path = line
                 bar.lineWidth = thickness
             }
+            signalClip.frame = CGRect(x: 0, y: 0, width: bounds.width * shown, height: bounds.height)
             // The last whole segment.
             let end = max(0, (bounds.width / 4).rounded(.down) * 4 - 4)
             clip.frame = CGRect(x: end, y: bounds.midY - thickness / 2, width: 3, height: thickness)
@@ -82,6 +87,7 @@ final class MeterBar: UIView {
     }
 
     func setColors(lit: CGColor, unlit: CGColor) {
+        guard track.strokeColor != unlit || signal.strokeColor != lit else { return }
         withoutAnimation {
             track.strokeColor = unlit
             signal.strokeColor = lit
@@ -102,10 +108,14 @@ final class MeterBar: UIView {
         id = nil
         shown = 0
         clippedUntil = 0
-        withoutAnimation { signal.strokeEnd = 0 }
+        withoutAnimation {
+            signalClip.frame = CGRect(x: 0, y: 0, width: 0, height: bounds.height)
+            clip.isHidden = true
+        }
     }
 
-    /// Rise at once and fall gradually, as a mixing desk does. Returns whether it is still moving.
+    /// Rise at once and fall gradually, as a mixing desk does. Called inside a disabled-actions transaction.
+    /// Returns whether it is still moving.
     func show(_ target: Double, isClipped: Bool, elapsed: Double, now: Double) -> Bool {
         // Levels arrive less often than the screen draws, so climb over a few frames instead of in steps.
         let next = target > shown ? shown + (target - shown) * min(1, elapsed / 0.04)
@@ -114,10 +124,8 @@ final class MeterBar: UIView {
         let showsClip = now < clippedUntil
         if abs(next - shown) > 0.0005 || clip.isHidden == showsClip {
             shown = next
-            withoutAnimation {
-                signal.strokeEnd = next
-                clip.isHidden = !showsClip
-            }
+            signalClip.frame = CGRect(x: 0, y: 0, width: bounds.width * next, height: bounds.height)
+            clip.isHidden = !showsClip
         }
         return shown > 0.001 || showsClip
     }
@@ -163,15 +171,31 @@ final class Meters {
 
     /// Let every meter fall, as when the connection is lost.
     func clear() {
-        levels = [:]
+        levels.removeAll(keepingCapacity: true)
     }
 
     private func receive(_ ids: [String], _ frame: MeterFrame) {
         onFrame?(frame)
         let new = frame.levels
-        levels = Dictionary(zip(ids, new), uniquingKeysWith: max)
         lastFrame = CACurrentMediaTime()
-        guard link == nil, !bars.isEmpty, new.contains(where: { $0 > 0 }) else { return }
+        let hasSignal = new.contains(where: { $0 > 0 })
+        if link == nil {
+            guard !bars.isEmpty, hasSignal else {
+                if !levels.isEmpty { levels.removeAll(keepingCapacity: true) }
+                return
+            }
+        }
+        levels.removeAll(keepingCapacity: true)
+        if hasSignal {
+            for (id, level) in zip(ids, new) where level > 0 {
+                if let existing = levels[id] {
+                    if level > existing { levels[id] = level }
+                } else {
+                    levels[id] = level
+                }
+            }
+        }
+        guard link == nil, !bars.isEmpty, hasSignal else { return }
         last = lastFrame
         let link = CADisplayLink(target: self, selector: #selector(draw))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
@@ -186,11 +210,14 @@ final class Meters {
         // A Mac that has gone quiet may be gone.
         if now - lastFrame > 1 { clear() }
         var isMoving = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for (bar, id) in bars.values {
             let level = levels[id] ?? 0
             isMoving = bar.show(MeterFrame.position(of: level), isClipped: level == MeterFrame.clipped,
                                 elapsed: elapsed, now: now) || isMoving
         }
+        CATransaction.commit()
         if !isMoving { stop() }
     }
 
