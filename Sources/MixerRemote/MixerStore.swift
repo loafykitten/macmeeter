@@ -19,6 +19,17 @@ public final class MixerStore {
         }
     }
 
+    /// One app's icon, so an arriving icon only redraws its own row.
+    @MainActor
+    @Observable
+    public final class Icon {
+        public fileprivate(set) var data: Data?
+
+        fileprivate init(_ data: Data?) {
+            self.data = data
+        }
+    }
+
     /// A command the Mac hasn't answered.
     private struct Pending {
         let number: Int
@@ -30,7 +41,8 @@ public final class MixerStore {
     public private(set) var mix: RemoteMix?
     public private(set) var options = RemoteOptions()
     /// App icons as PNG, by bundle identifier. An app without one is here with no data.
-    public private(set) var icons: [String: Data] = [:]
+    /// Views should read `icon(for:)` instead of observing this whole dictionary.
+    @ObservationIgnored public private(set) var icons: [String: Data] = [:]
     /// Why the Mac didn't do what was asked, until the user has seen it.
     public var refusal: String?
 
@@ -59,6 +71,7 @@ public final class MixerStore {
     /// `confirmed` with everything pending done to it, levels included.
     @ObservationIgnored private var shown: RemoteMix?
     @ObservationIgnored private var levels: [RemoteLevel: Level] = [:]
+    @ObservationIgnored private var iconBoxes: [String: Icon] = [:]
     /// The last command, and the last one the Mac has answered.
     @ObservationIgnored private(set) var lastNumber = 0
     @ObservationIgnored private(set) var acknowledged = 0
@@ -84,6 +97,13 @@ public final class MixerStore {
         let level = Level(shown?.level(key) ?? 0)
         levels[key] = level
         return level
+    }
+
+    public func icon(for bundleID: String) -> Icon {
+        if let icon = iconBoxes[bundleID] { return icon }
+        let icon = Icon(icons[bundleID])
+        iconBoxes[bundleID] = icon
+        return icon
     }
 
     /// The whole mix as it is right now, levels included. Reading it doesn't make a view follow it.
@@ -189,7 +209,9 @@ public final class MixerStore {
             settle(acknowledged)
         case let .options(new): if new != options { options = new }
         case let .icon(bundleID, data):
-            icons[bundleID] = data ?? Data()
+            let payload = data ?? Data()
+            icons[bundleID] = payload
+            iconBoxes[bundleID]?.data = payload
             wantedIcons.remove(bundleID)
         case let .refused(reason): refusal = reason
         }

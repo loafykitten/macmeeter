@@ -13,7 +13,8 @@ struct SourceIcon: View {
 
     var body: some View {
         Group {
-            if let bundleID, let data = store.icons[bundleID], let icon = IconCache.image(for: bundleID, data) {
+            if let bundleID, let data = store.icon(for: bundleID).data,
+               let icon = IconCache.image(for: bundleID, data) {
                 // Mac icons have a margin of their own.
                 Image(uiImage: icon).resizable().interpolation(.high).frame(width: size * 1.19, height: size * 1.19)
             } else {

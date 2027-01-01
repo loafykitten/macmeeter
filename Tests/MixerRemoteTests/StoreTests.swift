@@ -209,3 +209,19 @@ private func connectedStore() -> (store: MixerStore, sent: () -> [RemoteMessage]
     #expect(sent().count == 1)
     store.release()
 }
+
+@MainActor
+@Test func onlyMatchingIconRedrawsOnArrival() {
+    let store = MixerStore()
+    var firstChanged = false
+    var secondChanged = false
+    withObservationTracking { _ = store.icon(for: "app.one").data } onChange: {
+        MainActor.assumeIsolated { firstChanged = true }
+    }
+    withObservationTracking { _ = store.icon(for: "app.two").data } onChange: {
+        MainActor.assumeIsolated { secondChanged = true }
+    }
+    store.receive(.icon(bundleID: "app.one", Data([1, 2, 3])))
+    #expect(firstChanged && !secondChanged)
+    #expect(store.icon(for: "app.one").data == Data([1, 2, 3]))
+}
