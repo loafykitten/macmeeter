@@ -254,10 +254,10 @@ final class RemoteControl {
         case let .showMeters(show):
             remote.showsMeters = show
             updateMeters()
-        case let .icon(bundleID): remote.channel.send(MacMessage.icon(
-                bundleID: bundleID,
-                RemoteIcons.png(for: bundleID)
-            ))
+        case let .icon(bundleID):
+            RemoteIcons.load(for: bundleID) { [weak remote] data in
+                remote?.channel.send(MacMessage.icon(bundleID: bundleID, data))
+            }
         }
     }
 
